@@ -38,7 +38,8 @@ Privacy-Preserving Filters (Model Update DP)
 =============================================
 
 FLARE's :ref:`filter mechanism <filters>` lets you apply privacy transformations to model updates
-before they leave the client. These filters are configured in the job definition and run automatically.
+before they leave the client. You can configure these filters in the site privacy policy or in
+the job definition. Site filters run first.
 
 **Built-in privacy filters** (in ``nvflare.app_common.filters``):
 
@@ -56,14 +57,23 @@ before they leave the client. These filters are configured in the job definition
     accumulator can represent both the weights and the weighted sums.
 
     ``percentile`` must be in [0, 100] (default 10). ``gamma`` must be finite and positive
-    (default 0.01). Invalid settings raise a configuration error. A nonpositive or nonfinite
-    step count or a nonfinite value in any layer blocks the entire update.
+    (default 0.01). Invalid settings raise a configuration error. The step count must be
+    a finite, nonnegative number. An invalid step count or a nonfinite value in any
+    layer blocks the entire update.
+
+    A client can report zero steps when training stops before the first optimizer step
+    or when submitting a model without training. The filter still masks and clips the
+    weights using a scale of 1. It preserves ``NUM_STEPS_CURRENT_ROUND=0`` so FedAvg
+    skips the reply during aggregation.
 
     Only floating-point weights and weight differences are accepted. Integer counters
     and boolean flags block the entire update because clipping can corrupt them and
     sending them unchanged could expose private state. Keep these buffers local. For
     example, to exclude a PyTorch BatchNorm counter named ``bn.num_batches_tracked``,
-    run ``ExcludeVars(exclude_vars=["bn.num_batches_tracked"])`` before ``PercentilePrivacy``.
+    run ``ExcludeVars(exclude_vars=["bn.num_batches_tracked"])`` before ``PercentilePrivacy``
+    in the same filter chain. If the site enforces ``PercentilePrivacy``, the site
+    administrator must configure the exclusion in ``local/privacy.json``. Job filters
+    run too late. See the :ref:`site policy example <site_percentile_privacy>`.
     If the receiver loads a full state dictionary with strict key checks, merge the
     filtered weights into its local state dictionary before loading.
 

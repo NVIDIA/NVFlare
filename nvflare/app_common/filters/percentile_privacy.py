@@ -36,8 +36,9 @@ class PercentilePrivacy(ModelParameterFilter):
 
         Shokri and Shmatikov, Privacy-preserving deep learning, CCS '15
 
+        Zero-step replies are filtered at unit scale and retain their zero step count.
         Only floating-point weights and weight differences are accepted. Keep integer
-        and boolean buffers local or remove them with ExcludeVars before this filter.
+        and boolean buffers local or run ExcludeVars earlier in the same filter chain.
 
         Args:
             percentile: Global percentile of absolute updates per step, in [0, 100].
@@ -64,9 +65,11 @@ class PercentilePrivacy(ModelParameterFilter):
         """Mask and clip all layers together. Block the update if filtering cannot be completed."""
         # The policy can be changed after construction. Returning None here would release the input.
         self._validate_parameters()
-        total_steps = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1)
-        if not _finite_real(total_steps) or total_steps <= 0:
-            raise ContentBlockedException("The number of steps must be finite and positive")
+        steps = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1)
+        if not _finite_real(steps) or steps < 0:
+            raise ContentBlockedException("The number of steps must be finite and nonnegative")
+        # Zero-step replies can still carry model weights. Preserve the zero aggregation weight in metadata.
+        step_scale = 1 if steps == 0 else steps
 
         # A native tensor already requires PyTorch to be loaded. Keep NumPy-only jobs independent of it.
         torch = sys.modules.get("torch")
@@ -88,12 +91,13 @@ class PercentilePrivacy(ModelParameterFilter):
                 if weights.dtype.kind != "f":
                     raise ContentBlockedException(
                         "PercentilePrivacy requires floating-point weights. "
-                        f"Keep {name!r} local or remove it with ExcludeVars before PercentilePrivacy."
+                        f"Keep {name!r} local or put ExcludeVars before PercentilePrivacy in the same filter chain. "
+                        "For a site policy, configure both in local/privacy.json. Site filters run before job filters."
                     )
                 # FP16 cannot represent large step counts such as 100,000. Promote before division.
                 original_dtypes[name] = weights.dtype
                 working_dtype = np.promote_types(weights.dtype, np.float32)
-                delta_w[name] = np.asarray(np.divide(weights, total_steps, dtype=working_dtype))
+                delta_w[name] = np.asarray(np.divide(weights, step_scale, dtype=working_dtype))
 
             magnitudes = np.concatenate([np.abs(layer.ravel()) for layer in delta_w.values()])
             if not magnitudes.size or not np.isfinite(magnitudes).all():
@@ -106,7 +110,7 @@ class PercentilePrivacy(ModelParameterFilter):
             for name, layer in delta_w.items():
                 layer[np.abs(layer) < cutoff] = 0
                 np.clip(layer, -gamma, gamma, out=layer)
-                layer *= total_steps
+                layer *= step_scale
                 layer = layer.astype(original_dtypes[name], copy=False)
                 if not np.isfinite(layer).all():
                     raise ContentBlockedException("Nonfinite result after rescaling")

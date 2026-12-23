@@ -61,10 +61,25 @@ def test_one_invalid_coordinate_blocks_the_whole_update(kind, bad):
     assert update.get_filter_history() is None
 
 
-@pytest.mark.parametrize("steps", [0, -1, np.nan, np.inf, None, True])
+@pytest.mark.parametrize("steps", [-1, np.nan, np.inf, None, True, False, "0"])
 def test_invalid_step_count_blocks_update(steps):
     update = DXO(DataKind.WEIGHT_DIFF, {"x": np.ones(2)}, {MetaKey.NUM_STEPS_CURRENT_ROUND: steps})
     with pytest.raises(ContentBlockedException, match="steps"):
+        PercentilePrivacy().process(update.to_shareable(), FLContext())
+
+
+@pytest.mark.parametrize("kind", [DataKind.WEIGHTS, DataKind.WEIGHT_DIFF])
+def test_zero_steps_filters_with_unit_scale_and_preserves_zero_weight(kind):
+    update = DXO(kind, {"layer": np.array([1.0, -2.0, 5.0])}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    out = from_shareable(PercentilePrivacy(percentile=50, gamma=3).process(update.to_shareable(), FLContext()))
+
+    np.testing.assert_array_equal(out.data["layer"], [0.0, -2.0, 3.0])
+    assert out.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) == 0
+
+
+def test_zero_steps_still_blocks_nonfinite_weights():
+    update = DXO(DataKind.WEIGHTS, {"layer": np.array([1.0, np.nan])}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    with pytest.raises(ContentBlockedException, match="finite updates"):
         PercentilePrivacy().process(update.to_shareable(), FLContext())
 
 
