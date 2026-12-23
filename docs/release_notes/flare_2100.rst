@@ -7,26 +7,36 @@ What's New in FLARE v2.10.0
 Highlights
 ==========
 
-- **Resource efficiency** — Slurm and Kubernetes can release GPU workers
-  between tasks while a lightweight coordinator stays connected.
-- **Cost estimation** — resource reports show capacity, resource time,
-  and usage for individual jobs and across a study.
-- **Memory and large models** — opt in to disk-backed FedAvg and FedProx
-  aggregation, task inputs, and result uploads.
-- **Reliability** — eligible client jobs can recover after infrastructure
-  failures such as scheduler wall-time limits.
-- **Developer experience** — try the NVIDIA Verified FLARE plugin, five
-  Agent Skills exercises, the example catalog, and refreshed self-paced
-  chapters.
-- **Training and evaluation** — a new Lightning training mode spans
-  multiple federated rounds in one ``fit()`` call. More PyTorch recipes
-  support final global evaluation, and FedCE can measure contributions
-  during FedAvg training.
-- **Security and identity** — secure deployments require per-job certificates.
-  Administrators can opt in to OpenID Connect single sign-on and
-  certificate-derived study memberships.
-- **Networking and deployment** — configure outbound HTTP proxies, reserve
-  GPUs for Docker jobs, and stage clients before upgrading the server.
+- `Task-scoped execution`_ — Slurm and Kubernetes can release GPUs between
+  tasks while the site stays connected.
+- `Lightning step-level sync <PyTorch Lightning Training with Step-Level Sync_>`_
+  — a new training mode keeps the optimizer and data loader running
+  across federated rounds in one ``fit()`` call.
+- `Client staging for system upgrades <Staging Clients Before a System Upgrade_>`_
+  — sites can start 2.10 clients while 2.9 jobs continue. Staged clients
+  join automatically after the server cutover.
+- `Disk-backed aggregation`_ — PyTorch FedAvg and FedProx can aggregate
+  large models one tensor at a time to reduce server memory use.
+- `Automatic client job recovery`_ — FLARE can restart an eligible job
+  after a Slurm wall-time limit. The application restores its checkpoint.
+- `Job and study resource reports <Cost Estimation_>`_ — use
+  ``nvflare resources`` to compare CPU, memory, and GPU capacity over time
+  and estimate costs.
+- `Final global evaluation <PyTorch Recipes_>`_ — evaluate the server model
+  on participating sites after PyTorch SCAFFOLD, Cyclic, or disk-backed
+  FedAvg and FedProx training.
+- `FedCE contribution estimates <PyTorch Recipes_>`_ — measure each site's
+  contribution while keeping FedAvg's step-based weighting.
+- :ref:`Asynchronous FedBuff training <fedbuff_recipe>` — buffer updates
+  as they arrive with the Collab API and replay their order in simulations.
+- `Per-job certificates and single sign-on <Security and Identity_>`_ —
+  secure jobs use short-lived credentials. Administrators can opt in to
+  OpenID Connect sign-in and certificate-based study memberships.
+- `Deployment options <Networking and Deployment_>`_ — sites can use
+  outbound HTTP proxies and reserve GPUs for Docker jobs.
+- `NVFLARE Agent Skills <Developer Experience_>`_ — the NVIDIA Verified
+  plugin bundles nine skills. Five self-paced exercises cover training
+  conversion and federated statistics.
 
 See the :ref:`migration_guide` before upgrading from 2.9. The
 :ref:`open milestone proposals <flare_2100_proposals>` are listed separately.
@@ -422,9 +432,6 @@ Hardening
 Networking and Deployment
 =========================
 
-- **Upgrade path.** A 2.10 client can be staged before a server upgrade: it
-  waits, using a transport-only probe at a configurable interval (default 60
-  seconds), until it sees a compatible server.
 - **TLS verification.** Outbound F3 connections trust the configured CA
   bundle. Set ``tls_verify_hostname`` to ``true`` in ``local/comm_config.json``
   to verify the listener name across all drivers. See :ref:`communication_security`.
@@ -639,11 +646,26 @@ Research
 Upgrade and Compatibility
 =========================
 
-.. warning::
+Staging Clients Before a System Upgrade
+---------------------------------------
 
-   FLARE 2.10 rejects connections from 2.9 peers. Upgrade the federation
-   together. The :ref:`migration_guide` explains how to stage clients
-   before the server cutover.
+FLARE 2.10 takes a first step toward staged system upgrades. Each site can
+prepare its 2.10 client on its own schedule while its 2.9 client continues
+to run jobs. The new client uses the same endpoint and a copy of the
+existing kit in a separate workspace. It checks for a compatible server
+or relay without registering or displacing the active client. Once the
+upgrade is complete, staged clients join automatically, so site operators
+can do their setup ahead of the maintenance window.
+
+.. important::
+
+   Plan for a server outage. FLARE 2.9 and 2.10 peers cannot participate
+   in the same federation. Finish or abort running jobs before switching
+   servers, then start upgraded relays once the 2.10 server is ready.
+   See the :ref:`migration_guide` for the upgrade procedure.
+
+Other Compatibility Changes
+---------------------------
 
 - FLARE supports Python 3.11 through 3.15. Rebuild environments and
   containers that use Python 3.10.

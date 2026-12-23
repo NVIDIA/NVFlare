@@ -9,10 +9,11 @@ This guide covers API and configuration changes when upgrading between FLARE rel
 Upgrading from 2.9 to 2.10
 ==========================
 
-FLARE 2.10 checks the transport protocol version during each handshake.
-It rejects peers with a missing or incompatible version, including 2.9
-peers. Plan one cutover for the server, clients, relays, and admin
-environments. You can stage clients ahead of time.
+Sites can stage their 2.10 clients independently while the 2.9 federation
+continues to run. This moves client setup outside the maintenance window.
+Plan a coordinated cutover for the server, relays, and admin environments.
+FLARE 2.10 rejects 2.9 peers during the transport handshake. Running jobs
+cannot resume across the upgrade.
 
 Upgrade Procedure
 -----------------
@@ -24,16 +25,18 @@ Upgrade Procedure
 2. To stage a client, copy its kit to a **separate workspace** and start it in
    a 2.10 environment while the 2.9 client runs. Sharing a workspace causes
    PID and shutdown file conflicts. The staged client probes under a distinct
-   name without registering. It waits for a compatible server, retrying every
-   60 seconds by default (``client.upgrade_probe_interval``). Stop the staged
-   process to cancel the wait.
+   name without registering. It checks its server or relay every 60 seconds
+   by default (``client.upgrade_probe_interval``). Stop the staged process
+   to cancel the wait.
 3. Finish or abort jobs and issue ``shutdown all`` from the 2.9 admin console.
    Exit the old server, then start the 2.10 server using its prepared kit.
    Switch to the 2.10 admin environment. Start upgraded relays **after the
-   server is ready**. A relay handshake identifies the relay's protocol.
-4. Staged clients join on a subsequent probe. Verify the federation with
-   ``nvflare system version``. A remaining 2.9 peer cannot replace a 2.10
-   connection. Plan for a server outage and resubmit any interrupted work.
+   server is ready**. A client behind a relay can check only the relay's
+   protocol version.
+4. Staged clients join automatically on the next successful probe. Sites
+   that missed the cutover can join when they start their 2.10 clients.
+   Verify the federation with ``nvflare system version`` and resubmit any
+   interrupted work.
 
 Python Version
 --------------
