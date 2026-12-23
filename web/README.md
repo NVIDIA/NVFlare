@@ -76,8 +76,10 @@ Keep figures local, preserve their aspect ratios, and supply descriptive alt tex
 a caption, a paper source link, and access to the original image.
 
 From `web/`, run `npm test` to validate the entries and link syntax in
-`research/README.md`. These checks run offline and also run before `npm run build`
-generates the site.
+`research/README.md`. The **Check Research Catalog** PR workflow runs these tests
+when a change touches the research README, its parser or tests, the npm configuration
+or dependencies, or the workflow itself. The tests also run offline before
+`npm run build` generates the site.
 
 After edits, build the site and preview `/NVFlare/research/` on desktop and mobile.
 Check text search, area filters, the empty state, full-size figure links, and the
