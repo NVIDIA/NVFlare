@@ -14,7 +14,7 @@
 
 import argparse
 
-from stats import ImageStatistics
+from client import ImageStatistics
 
 from nvflare.recipe import SimEnv
 from nvflare.recipe.fedstats import FedStatsRecipe
@@ -29,7 +29,7 @@ def main():
         name="stats_image",
         sites=[f"site-{i}" for i in range(1, 5)],
         stats_output_path="statistics/image_stats.json",
-        statistic_configs={"count": {}, "histogram": {"*": {"bins": 20, "range": [0, 256]}}},
+        statistic_configs={"count": {}, "failure_count": {}, "histogram": {"*": {"bins": 20, "range": [0, 256]}}},
         stats_generator=ImageStatistics(args.data_root_dir),
     )
     run = recipe.execute(
