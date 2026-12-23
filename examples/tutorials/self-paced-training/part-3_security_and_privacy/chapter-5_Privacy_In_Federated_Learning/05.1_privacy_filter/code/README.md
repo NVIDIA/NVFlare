@@ -16,15 +16,15 @@ python -m pip install -r requirements.txt
 
 ## Data
 
-The server starts with `[[0.0, 0.0]]`. Each client adds a synthetic diagnostic to its outgoing result.
+The server starts with `[[0.0, 0.0]]`. Each client adds one to each weight.
 
 ## Client Code
 
-Each client receives the global array with `flare.receive()`, adds one to every element and returns a full model via `flare.send()`. The extra field is named `local_only`.
+Each client receives the global array with `flare.receive()`. It passes two fields to `flare.send()`. `numpy_key` holds the updated weights. `local_only` holds the test value `42` so you can see which field the filter removes.
 
 ## Job Recipe Code
 
-`NumpyFedAvgRecipe` attaches `ExcludeVars` with `add_client_output_filter` for the training task.
+`NumpyFedAvgRecipe` uses `add_client_output_filter` to apply `ExcludeVars` to the training result. The filter removes `local_only` before the client sends the update to the server.
 
 ## Run Job
 
