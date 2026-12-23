@@ -357,14 +357,21 @@ class TestRemoveStudySiteOrgValidation:
         assert "error_code" not in conn.last_reply
         assert "site-existing" in conn.last_reply.get("removed", [])
 
-    def test_project_admin_valid_site_org_succeeds(self):
+    @pytest.mark.parametrize("remaining", [[], ["site-kept"]])
+    def test_project_admin_removal_keeps_only_nonempty_orgs(self, remaining):
+        config = deepcopy(_REGISTRY_WITH_STUDY)
+        config["studies"]["study1"]["site_orgs"]["org_a"].extend(remaining)
         engine = _make_engine({"site-existing": "org_a"})
         conn = _FakeConnection(role="project_admin", org="project", engine=engine)
-        with _mutation_ctx(_REGISTRY_WITH_STUDY):
+        with _mutation_ctx_with_write_tracker(config) as write:
             self._module().cmd_remove_study_site(
                 conn, ["remove_study_site", "study1", "--site-org", "org_a:site-existing"]
             )
-        assert "error_code" not in conn.last_reply
+        expected = {"org_a": remaining} if remaining else {}
+        assert conn.last_reply["site_orgs"] == expected
+        saved = write.call_args.args[1]
+        assert saved["studies"]["study1"] == {"site_orgs": expected, "admins": ["admin@example.com"]}
+        assert StudyRegistry(saved).get_sites("study1") == set(remaining)
 
     def test_project_admin_site_in_different_engine_org_still_succeeds(self):
         # Engine reports site-existing under org_b, but admin requests removal from org_a.
@@ -664,6 +671,7 @@ class TestListStudiesVisibility:
             {
                 "study-alpha": {"site_orgs": {"org_a": ["site-a"]}},
                 "study-beta": {"site_orgs": {"org_b": ["site-b"]}},
+                "study-removed": {"site_orgs": {"org_a": [], "org_b": ["site-b"]}},
             }
         )
         conn = _FakeConnection(role="org_admin", org="org_a")
@@ -879,6 +887,7 @@ class TestUserMembership:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("empty_org", [False, True])
 @pytest.mark.parametrize("entitled", [False, True])
 @pytest.mark.parametrize(
     "command, arguments",
@@ -891,7 +900,10 @@ class TestUserMembership:
         ("remove_study_user", ["admin@example.com"]),
     ],
 )
-def test_certificate_membership_for_study_commands(command, arguments, entitled):
+def test_certificate_membership_for_study_commands(command, arguments, entitled, empty_org):
+    config = deepcopy(_REGISTRY_WITH_STUDY)
+    if empty_org:
+        config["studies"]["study1"]["site_orgs"]["org_b"] = []
     conn = _FakeConnection(
         role="org_admin", org="org_b", user="cert-only@example.com", engine=_make_engine({"site-new": "org_b"})
     )
@@ -900,10 +912,10 @@ def test_certificate_membership_for_study_commands(command, arguments, entitled)
     args = [command, "study1", *arguments]
     assert module.authorize_study_admin(conn, args) == PreAuthzReturnCode.OK
     with (
-        _mutation_ctx_with_write_tracker(_REGISTRY_WITH_STUDY) as write,
+        _mutation_ctx_with_write_tracker(config) as write,
         patch(
             "nvflare.private.fed.server.study_cmds.StudyRegistryService.get_registry",
-            return_value=_make_registry(_REGISTRY_WITH_STUDY["studies"]),
+            return_value=StudyRegistry(config),
         ),
     ):
         getattr(module, f"cmd_{command}")(conn, args)

@@ -75,7 +75,8 @@ class StudyRegistry:
                     seen_sites.add(site)
                     normalized_sites.append(site)
                     sites.add(site)
-                normalized_site_orgs[org] = normalized_sites
+                if normalized_sites:
+                    normalized_site_orgs[org] = normalized_sites
 
             self._admins[study_name] = set(admin_list)
             self._site_orgs[study_name] = normalized_site_orgs

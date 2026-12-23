@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import ssl
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -148,13 +149,13 @@ class _Pki:
         return str(path)
 
 
-def _tls_handshake(pki, host, ca_cert=None):
+def _tls_handshake(pki, host, **client_certs):
     """Handshake between the contexts F3 builds for a client and a listener, with no socket in between.
 
     Raises what the client raises when it must not accept the server certificate for this host.
     """
     tls = {DriverParams.SCHEME.value: "stcp", DriverParams.CONNECTION_SECURITY.value: "tls"}
-    client_ctx = get_ssl_context({**tls, DriverParams.CA_CERT.value: ca_cert or pki.ca_cert}, ssl_server=False)
+    client_ctx = get_ssl_context({**tls, DriverParams.CA_CERT.value: pki.ca_cert, **client_certs}, ssl_server=False)
     server_ctx = get_ssl_context(
         {
             **tls,
@@ -198,6 +199,27 @@ class TestHostnameVerification:
             ctx = get_ssl_context(dict(self.CLIENT), ssl_server=False)
         assert ctx.check_hostname is True
         assert ctx.verify_mode == ssl.CERT_REQUIRED
+
+    @pytest.mark.parametrize("ca_param", ["ca_cert", "custom_ca_cert"])
+    def test_matching_hostname_does_not_allow_an_ambient_issuer(self, pki, tmp_path_factory, monkeypatch, ca_param):
+        other_ca = _Pki(tmp_path_factory.mktemp("other_ca")).ca_cert
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_cert)
+        issuer = ssl.PEM_cert_to_DER_cert(Path(pki.ca_cert).read_text())
+        assert issuer in ssl.create_default_context().get_ca_certs(binary_form=True)
+
+        with _site_option(True):
+            _tls_handshake(pki, "fl.example.com", ca_cert=other_ca, custom_ca_cert=pki.ca_cert)
+            with pytest.raises(ssl.SSLCertVerificationError):
+                _tls_handshake(pki, "fl.example.com", **{ca_param: other_ca})
+
+    def test_mtls_trusts_only_the_provisioned_bundle(self, pki, tmp_path_factory, monkeypatch):
+        roots = [Path(_Pki(tmp_path_factory.mktemp("root")).ca_cert).read_text() for _ in range(2)]
+        bundle = pki.folder / "bundle.pem"
+        bundle.write_text("".join(roots))
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_cert)
+        params = {"scheme": "stcp", "ca_cert": str(bundle), "custom_ca_cert": pki.ca_cert}
+        ctx = get_ssl_context(params, ssl_server=False)
+        assert set(ctx.get_ca_certs(binary_form=True)) == {ssl.PEM_cert_to_DER_cert(root) for root in roots}
 
     def test_listener_context_does_not_check_hostnames(self, pki):
         params = {
