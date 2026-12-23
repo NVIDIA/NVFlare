@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -111,3 +113,25 @@ def test_tls_verify_hostname_reads_the_site_setting(tmp_path, configured):
     finally:
         ConfigService.reset()
         CommConfigurator.reset()
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("nvflare.fuel.f3.comm_config", "nvflare.fuel.f3.drivers.net_utils"),
+        ("nvflare.fuel.f3.drivers.net_utils", "nvflare.fuel.f3.comm_config"),
+    ],
+)
+def test_comm_config_and_net_utils_import_in_either_order(first, second):
+    script = (
+        f"import {first} as a, {second} as b; "
+        "from nvflare.fuel.f3.drivers import driver_params, net_utils; "
+        "from nvflare.fuel.f3 import comm_config; "
+        "assert net_utils.MAX_FRAME_SIZE == driver_params.MAX_FRAME_SIZE; "
+        "assert net_utils.MAX_HEADER_SIZE == driver_params.MAX_HEADER_SIZE; "
+        "assert net_utils.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE; "
+        "assert comm_config.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE; "
+        "assert comm_config.DEFAULT_MAX_MSG_SIZE == driver_params.MAX_PAYLOAD_SIZE"
+    )
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

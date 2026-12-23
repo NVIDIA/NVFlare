@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import queue
+import subprocess
+import sys
 from datetime import datetime
 from typing import Any
 
@@ -189,6 +191,23 @@ class TestFobs:
 
         assert data["blob"] == expected
         assert not network_chunks
+
+    @pytest.mark.parametrize(
+        "first,second",
+        [
+            ("nvflare.fuel.utils.fobs", "nvflare.fuel.utils.fobs.lobs"),
+            ("nvflare.fuel.utils.fobs.lobs", "nvflare.fuel.utils.fobs"),
+        ],
+    )
+    def test_fobs_and_lobs_import_in_either_order(self, first, second):
+        script = (
+            f"import {first}, {second}; "
+            "from nvflare.fuel.utils import fobs; "
+            "from nvflare.fuel.utils.fobs import lobs; "
+            "assert fobs.dumps is lobs.dump_to_bytes"
+        )
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
 
 
 class ExampleClass:

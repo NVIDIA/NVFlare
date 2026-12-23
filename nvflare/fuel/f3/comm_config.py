@@ -14,7 +14,7 @@
 import os
 from typing import Optional
 
-from nvflare.fuel.f3.drivers.net_utils import MAX_PAYLOAD_SIZE
+from nvflare.fuel.f3.drivers.driver_params import MAX_PAYLOAD_SIZE
 from nvflare.fuel.utils.config_service import ENV_VAR_PREFIX, ConfigService
 
 _comm_config_files = ["comm_config.json", "comm_config.json.default"]
