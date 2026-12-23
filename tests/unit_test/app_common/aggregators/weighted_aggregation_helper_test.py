@@ -648,14 +648,14 @@ class TestNumericValidation:
         assert helper.get_len() == 0
         assert helper.get_result() == {}
 
-    def test_oversized_torch_weight_does_not_change_the_running_total(self):
+    def test_weighted_torch_contribution_overflow_does_not_change_the_running_total(self):
         helper = WeightedAggregationHelper()
         value = torch.tensor([1.0], dtype=torch.float16)
         helper.add({"w": value}, 1.0, "first", 0)
 
-        # The weight is finite in Python but cannot be represented by the
-        # accumulator's dtype when torch.add_ uses it as alpha.
-        with pytest.raises(AggregationValidationError, match="accumulator dtype range"):
+        # Even when multiplication can use a wider scalar, the resulting
+        # product must fit in the accumulator dtype.
+        with pytest.raises(AggregationValidationError, match="weighted sum"):
             helper.add({"w": value}, 1e6, "bad", 0)
 
         assert helper.counts == {"w": 1.0}

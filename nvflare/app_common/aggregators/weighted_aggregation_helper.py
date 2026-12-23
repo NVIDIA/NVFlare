@@ -18,7 +18,7 @@ import re
 import sys
 import threading
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from numbers import Real
 from typing import Any, Callable, Dict, Optional, Set
 
@@ -136,9 +136,10 @@ def validate_aggregation_weight(value, name, *, allow_zero=False) -> float:
         raise AggregationValidationError(message)
     try:
         result = float(value)
-    except (TypeError, ValueError, OverflowError):
+        is_allowed_zero = result == 0 and allow_zero and not _underflowed(value)
+    except (TypeError, ValueError, OverflowError, InvalidOperation):
         raise AggregationValidationError(message) from None
-    if not math.isfinite(result) or result < 0 or (result == 0 and (not allow_zero or _underflowed(value))):
+    if not math.isfinite(result) or (result <= 0 and not is_allowed_zero):
         raise AggregationValidationError(message)
     return result
 
@@ -345,9 +346,14 @@ class WeightedAggregationHelper(object):
             if self._is_pytorch_tensor(current):
                 if self.weigh_by_local_iter:
                     torch = _torch_module_for(current)
-                    if torch is not None and (current.is_floating_point() or current.is_complex()):
-                        if weight > torch.finfo(torch.result_type(current, value)).max:
-                            raise AggregationValidationError("weight exceeds the accumulator dtype range")
+                    if (
+                        torch is not None
+                        and (current.is_floating_point() or current.is_complex())
+                        and weight > torch.finfo(torch.result_type(current, value)).max
+                    ):
+                        # mul accepts a wider scalar than add_'s alpha for narrow dtypes.
+                        # Use the same product as for the first contribution and validate the sum.
+                        return current.clone().add_(value.mul(weight))
                     # Preserve PyTorch's existing accumulation dtype without changing the live total.
                     return current.clone().add_(value, alpha=weight)
                 return current.clone().add_(value)

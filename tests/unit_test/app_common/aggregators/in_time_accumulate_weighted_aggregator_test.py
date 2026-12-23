@@ -147,6 +147,7 @@ class TestInTimeAccumulateWeightedAggregator:
             pytest.param(float("nan"), 1.0, id="nan-steps"),
             pytest.param(float("inf"), 1.0, id="infinite-steps"),
             pytest.param("invalid", 1.0, id="malformed-steps"),
+            pytest.param("1e-99999999999999999999", 1.0, id="decimal-exponent-underflow"),
             pytest.param(True, 1.0, id="boolean-steps"),
             pytest.param([1, 2], 1.0, id="nonscalar-steps"),
             pytest.param(10, float("nan"), id="nan-site-weight"),
@@ -177,6 +178,27 @@ class TestInTimeAccumulateWeightedAggregator:
         assert aggregator.accept(update(3.0, 10), "second", 0, fl_ctx)
         np.testing.assert_array_equal(aggregator.aggregate(fl_ctx).data["w"], [2.0])
         assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
+
+    @pytest.mark.parametrize("large_weight_first", [False, True])
+    def test_fp16_large_weight_contribution_is_accepted_in_either_order(self, large_weight_first):
+        torch = pytest.importorskip("torch")
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        updates = [("first", 2.0, 1), ("second", 0.0001, 100_000)]
+        if large_weight_first:
+            updates.reverse()
+
+        for site, value, steps in updates:
+            dxo = DXO(
+                DataKind.WEIGHT_DIFF,
+                {"w": torch.tensor([value], dtype=torch.float16)},
+                {MetaKey.NUM_STEPS_CURRENT_ROUND: steps},
+            )
+            assert aggregator.accept(dxo, site, 0, fl_ctx)
+        result = aggregator.aggregate(fl_ctx)
+        assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
+        torch.testing.assert_close(result.data["w"], torch.tensor([12 / 100_001], dtype=torch.float16))
 
     @pytest.mark.parametrize("bad_steps", [0, 10])
     def test_collection_with_nonfinite_member_can_be_retried(self, bad_steps):

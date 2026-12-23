@@ -134,6 +134,22 @@ def test_zero_step_contribution_with_disjoint_key_is_skipped(tmp_path):
     assert result.params["a"].materialize().item() == 2.0
 
 
+@pytest.mark.parametrize("ignored_metrics", [None, {"loss": 100.0}], ids=["no-metrics", "with-metrics"])
+def test_zero_configured_weight_discards_disk_contribution(tmp_path, ignored_metrics):
+    aggr = aggregator(tmp_path, aggregation_weights={"excluded": 0})
+    accepted = refs(tmp_path, "accepted", {"w": torch.tensor([2.0])})
+    excluded = refs(tmp_path, "excluded", {"w": torch.tensor([100.0]), "extra": torch.tensor([999.0])})
+    aggr.accept_model(model(accepted, metrics={"loss": 2.0}))
+    assert aggr.accept_model(model(excluded, client="excluded", metrics=ignored_metrics)) is False
+    assert not (tmp_path / "excluded").exists()
+
+    result = aggr.aggregate_model()
+    assert set(result.params) == {"w"}
+    torch.testing.assert_close(result.params["w"].materialize(), torch.tensor([2.0]))
+    assert result.metrics == {"loss": 2.0}
+    assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["contributors"] == ["site-1"]
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("kind", [ParamsType.FULL, ParamsType.DIFF])
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])

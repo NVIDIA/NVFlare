@@ -36,6 +36,7 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    validate_aggregation_weight,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -115,19 +116,30 @@ class DiskFedAvgAggregator(ModelAggregator):
             raise
 
     def accept_model(self, model):
+        contributor = _get_client_name(model)
         if _is_zero_step_result(model):
-            self.warning(f"Skipping result from client {_get_client_name(model)}: 0 steps.")
+            self.warning(f"Skipping result from client {contributor}: 0 steps.")
             _release_params(model)
             self._zero_step_skipped = True
             return False
         try:
-            self._accept_model(model)
+            site_weight = validate_aggregation_weight(
+                self.aggregation_weights.get(contributor, 1.0), "Site aggregation weight", allow_zero=True
+            )
+            if site_weight == 0:
+                self.warning(f"Skipping result from client {contributor}: configured aggregation weight is 0.")
+                _release_params(model)
+                return False
+            weight = validate_aggregation_weight(
+                site_weight * _get_num_steps_weight(model), "Effective aggregation weight"
+            )
+            self._accept_model(model, contributor, weight)
         except Exception:
             self._rejected_nonzero = True
             _release_params(model)
             raise
 
-    def _accept_model(self, model):
+    def _accept_model(self, model, contributor, weight):
         if model.params_type not in (ParamsType.FULL, ParamsType.DIFF):
             raise ValueError("disk-backed FedAvg requires FULL or DIFF parameters")
         if self._params_type is not None and model.params_type != self._params_type:
@@ -148,8 +160,6 @@ class DiskFedAvgAggregator(ModelAggregator):
                 raise ValueError(f"tensor '{key}' has different shape or dtype across contributions")
             metadata[key] = item
 
-        contributor = _get_client_name(model)
-        weight = self.aggregation_weights.get(contributor, 1.0) * _get_num_steps_weight(model)
         # Validate the complete contribution before changing accepted state.
         self._contributions.append((model.params, weight, contributor))
         self._metadata.update(metadata)

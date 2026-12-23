@@ -181,8 +181,9 @@ def accumulate_fedavg_result(
     """
     client_name = _get_client_name(result)
     skipped_metrics = []
-    try:
-        with ExitStack() as stack:
+    rejection = None
+    with ExitStack() as stack:
+        try:
             # Check parameter shapes before preparing metrics, then validate metrics
             # before loading any lazy parameter values.
             params_helper.validate_shapes(result.params, client_name, current_round)
@@ -192,15 +193,20 @@ def accumulate_fedavg_result(
                     result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
                 )
                 if metrics:
-                    commit_metrics = stack.enter_context(metrics_helper.prepare_add(metrics, weight, client_name, current_round))
+                    commit_metrics = stack.enter_context(
+                        metrics_helper.prepare_add(metrics, weight, client_name, current_round)
+                    )
             commit_params = stack.enter_context(
                 params_helper.prepare_add(result.params, weight, client_name, current_round)
             )
-            commit_params()
+        except AggregationValidationError as e:
+            rejection = str(e)
+        else:
             if commit_metrics is not None:
                 commit_metrics()
-    except AggregationValidationError as e:
-        warning(f"Discarding result from client {client_name}: {e}")
+            commit_params()
+    if rejection is not None:
+        warning(f"Discarding result from client {client_name}: {rejection}")
         return False
 
     for key, type_name in skipped_metrics:

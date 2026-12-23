@@ -191,6 +191,22 @@ def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component, di
     assert aggregator._cosine_counts == {"a": 1, "b": 1}
 
 
+@pytest.mark.parametrize("bad_member", ["params", "metrics"])
+def test_estimate_only_rejects_nonfinite_result_without_changing_either_accumulator(bad_member):
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    aggregator.accept_model(_result("a", [2.0], 0.5, metrics={"loss": 2.0}))
+    bad_param = float("nan") if bad_member == "params" else 100.0
+    bad_metric = float("nan") if bad_member == "metrics" else 100.0
+
+    assert aggregator.accept_model(_result("b", [bad_param], 0.5, metrics={"loss": bad_metric})) is False
+    aggregator.accept_model(_result("b", [4.0], 0.5, metrics={"loss": 4.0}))
+
+    result = aggregator.aggregate_model()
+    torch.testing.assert_close(result.params["weight"], torch.tensor([3.0]))
+    assert result.metrics == {"loss": 3.0}
+    assert result.meta["nr_aggregated"] == 2
+
+
 def test_estimate_only_missing_metrics_disable_shape_checks_until_reset():
     aggregator = FedCEModelAggregator(estimate_only=True)
     for rnd in (0, 1):
