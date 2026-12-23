@@ -100,14 +100,14 @@ Federated Learning (FL) enables decentralized model training while preserving da
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
-This section explores advanced topics and techniques in federated learning using NVIDIA FLARE. You will learn about cutting-edge algorithms, workflows, large language model (LLM) training, secure XGBoost, and the distinction between high-level and low-level APIs.
+Explore training algorithms and language models, then use NVFlare 2.10 to build custom workflows and train federated XGBoost models. The low-level API and XGBoost recordings follow the earlier 2.6 course.
 
 #### What You'll Learn
 
 - Advanced federated learning algorithms: FedOpt, FedProx, and more
 - Workflows: cyclic, split learning, swarm learning
 - Training and fine-tuning large language models (LLMs) with NVIDIA FLARE
-- Secure federated XGBoost
+- Tree-based XGBoost training and the privacy of shared models
 - High-level vs. low-level APIs in NVIDIA FLARE
 
 #### Federated Learning Algorithms and Workflows [[Open notebooks](./part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb)]
@@ -117,10 +117,10 @@ This section explores advanced topics and techniques in federated learning using
 - Learn how to train and fine-tune large language models in a federated setting with NVIDIA FLARE
 
 #### NVIDIA FLARE Low-level APIs [[Open notebooks](./part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb)]
-- Discover the power and flexibility of NVIDIA FLARE's low-level APIs
+- Build a controller and an executor, collect counts from three sites and compute a mean with peer messages
 
 #### Federated XGBoost [[Open notebooks](./part-4_advanced_federated_learning/chapter-10_federated_XGBoost/10.0_introduction/introduction.ipynb)]
-- Step-by-step guide to secure federated XGBoost with NVIDIA FLARE
+- Compare bagging and cyclic training on the same payments and inspect the information a shared tree reveals
 
 ### [Federated Learning Applications in Industries](./part-5_federated_learning_applications_in_industries/part-5_introduction.ipynb)
 This section demonstrates how NVIDIA FLARE is applied in real-world industry settings, focusing on healthcare, life sciences, and financial services. Learn how federated learning enables collaboration, privacy, and innovation across organizations.

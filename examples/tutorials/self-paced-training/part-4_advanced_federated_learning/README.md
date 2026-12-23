@@ -1,5 +1,16 @@
-# Advanced Topics in Federated Learning
+# Advanced federated learning
 
-> **Migration status:** This section is awaiting its NVFlare 2.10 update and has not yet been validated with 2.10. The [archived 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) provides the original release. For validated 2.10 Recipe API lessons, start with [Running Federated Learning Applications](../part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md).
+Start with [the two payment questions](part-4_introduction.ipynb). The NVFlare 2.10 lessons run on a CPU with synthetic records. No accounts or dataset downloads are needed.
 
-Start with the [introduction notebook](./part-4_introduction.ipynb). For the full course outline, see the [self-paced-training README](../README.md).
+## Run an exercise with NVFlare 2.10
+
+- [Low-level APIs and peer communication](chapter-9_flare_low_level_apis/README.md) guides you through a controller, an executor, counting payments and computing a mean with neighbors.
+- [Federated XGBoost](chapter-10_federated_XGBoost/README.md) compares two training schedules and inspects the information a shared tree carries.
+
+Each guide includes setup instructions. Use a separate virtual environment for each chapter. On macOS, PyTorch and XGBoost can load conflicting OpenMP libraries in the same process.
+
+## Earlier lessons
+
+[Algorithms and workflows](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) and [federated language models](chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb) still use the earlier course workflow. See the [matching 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) for those exercises and the original recordings.
+
+[Full course outline](../README.md)

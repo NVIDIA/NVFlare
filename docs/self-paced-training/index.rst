@@ -144,14 +144,14 @@ Federated learning enables decentralized model training while preserving data pr
 Part 4: Advanced Topics in Federated Learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This section explores advanced topics and techniques in federated learning using NVIDIA FLARE. You will learn about cutting-edge algorithms, workflows, large language model (LLM) training, secure XGBoost, and the distinction between high-level and low-level APIs.
+Explore training algorithms and language models, then use NVFlare 2.10 to build custom workflows and train federated XGBoost models. The low-level API and XGBoost recordings follow the earlier 2.6 course.
 
 **What You'll Learn**
 
 - Advanced federated learning algorithms: FedOpt, FedProx, and more
 - Workflows: cyclic, split learning, swarm learning
 - Training and fine-tuning large language models (LLMs) with NVIDIA FLARE
-- Secure federated XGBoost
+- Tree-based XGBoost training and the privacy of shared models
 - High-level vs. low-level APIs in NVIDIA FLARE
 
 **Chapter 7: Federated Learning Algorithms and Workflows**
@@ -174,7 +174,7 @@ This section explores advanced topics and techniques in federated learning using
 
 **Chapter 9: NVIDIA FLARE Low-level APIs**
 
-- Discover the power and flexibility of NVIDIA FLARE's low-level APIs
+- Build a controller and an executor, collect counts from three sites and compute a mean with peer messages
 
 .. tip::
 
@@ -183,7 +183,7 @@ This section explores advanced topics and techniques in federated learning using
 
 **Chapter 10: Federated XGBoost**
 
-- Step-by-step guide to secure federated XGBoost with NVIDIA FLARE
+- Compare bagging and cyclic training on the same payments and inspect the information a shared tree reveals
 
 .. tip::
 
