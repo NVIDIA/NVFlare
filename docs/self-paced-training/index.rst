@@ -7,7 +7,6 @@ Federated Learning with NVIDIA FLARE: Notebooks and Videos
 ----------------------------------------------------------
 Welcome to the five-part course on Federated Learning with NVIDIA FLARE!
 This course covers everything from the fundamentals to advanced applications, system deployment, privacy, security, and real-world industry use cases.
-It has **100+** notebooks and **80** videos.
 
 .. note::
 
@@ -28,8 +27,7 @@ What You'll Learn
   Discover real-world use in healthcare, life sciences, and finance.
 - **Practical Skills:**  
   Transition from standard ML code to federated workflows; customize client/server logic, job structure, and configuration.
-- **Comprehensive Resources:**  
-  Access over 100 notebooks and 88 videos for a thorough learning experience.
+- **Course materials** include more than 100 notebooks. The videos accompany the original 2.6 edition.
 
 .. tip::
 

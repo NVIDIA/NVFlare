@@ -15,6 +15,7 @@
 """Check the self-paced systems lessons without starting services."""
 
 import json
+import re
 import runpy
 import shutil
 import sys
@@ -22,7 +23,28 @@ from pathlib import Path
 
 import pytest
 
-PART = Path(__file__).resolve().parents[3] / "examples/tutorials/self-paced-training/part-2_federated_learning_system"
+ROOT = Path(__file__).resolve().parents[3]
+PART = ROOT / "examples/tutorials/self-paced-training/part-2_federated_learning_system"
+
+
+def test_course_links_resolve_in_the_checkout():
+    docs = "https://nvflare.readthedocs.io/en/main/"
+    examples = "https://github.com/NVIDIA/NVFlare/blob/main/examples/"
+    for page in [*PART.rglob("*.ipynb"), *PART.rglob("README.md")]:
+        text = page.read_text(encoding="utf-8")
+        if page.suffix == ".ipynb":
+            text = "\n".join("".join(c["source"]) for c in json.loads(text)["cells"] if c["cell_type"] == "markdown")
+        for link in re.findall(r"\]\(([^)\s]+)\)", text):
+            path = link.partition("#")[0]
+            if path.startswith(examples):
+                target = ROOT / "examples" / path.removeprefix(examples)
+            elif path.startswith(docs) and path.endswith(".html"):
+                target = ROOT / "docs" / (path.removeprefix(docs).removesuffix(".html") + ".rst")
+            elif path and "://" not in path:
+                target = page.parent / path
+            else:
+                continue
+            assert target.exists(), f"{page}: {link}"
 
 
 @pytest.mark.parametrize("section", ["03.2", "03.3", "03.4", "04.3"])
