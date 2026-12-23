@@ -206,7 +206,7 @@ class TestFobs:
             "from nvflare.fuel.utils.fobs import lobs; "
             "assert fobs.dumps is lobs.dump_to_bytes"
         )
-        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
 
 

@@ -133,5 +133,5 @@ def test_comm_config_and_net_utils_import_in_either_order(first, second):
         "assert comm_config.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE; "
         "assert comm_config.DEFAULT_MAX_MSG_SIZE == driver_params.MAX_PAYLOAD_SIZE"
     )
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr

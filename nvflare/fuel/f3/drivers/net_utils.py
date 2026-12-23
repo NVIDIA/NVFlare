@@ -22,7 +22,7 @@ from typing import Any, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse
 
 from nvflare.apis.fl_constant import ConnectionSecurity
-from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3 import comm_config
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.drivers.driver_params import (  # noqa: F401
     MAX_FRAME_SIZE,
@@ -136,7 +136,7 @@ def hostname_verification_enabled(default=False, params: Optional[dict] = None, 
         configured = params[policy_key]
         enabled = default if configured is None else configured
     else:
-        enabled = CommConfigurator().get_tls_verify_hostname(default=default)
+        enabled = comm_config.CommConfigurator().get_tls_verify_hostname(default=default)
     if enabled or required:
         return True
     if not _hostname_check_off_logged:
