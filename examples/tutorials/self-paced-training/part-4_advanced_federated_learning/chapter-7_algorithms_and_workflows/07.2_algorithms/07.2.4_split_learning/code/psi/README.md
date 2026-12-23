@@ -1,6 +1,6 @@
-# Match synthetic identifiers
+# Match records with private set intersection (PSI)
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -16,7 +16,7 @@ requirements.txt    # Runtime dependencies
 
 ## Data
 
-Each site generates five unique strings. The second range starts one item later.
+Site 1 generates IDs from `item-101` through `item-105`. Site 2 generates `item-102` through `item-106`.
 
 ## Client Code
 

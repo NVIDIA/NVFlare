@@ -1,6 +1,6 @@
-# Compare optimization on skewed labels
+# Compare FedAvg, FedProx, FedOpt and SCAFFOLD
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -22,15 +22,15 @@ Each site generates 200 training images and 100 balanced test images. The positi
 
 ## Model
 
-[model.py](model.py) defines the network. A seeded convolutional network predicts the patch position.
+[model.py](model.py) defines the network. A convolutional network predicts the patch position. A fixed random seed gives both sites the same starting weights.
 
 ## Client Code
 
-The [Client API script](client.py) scores the incoming weights, applies the selected local rule and reports its seven SGD steps. FedOpt and SCAFFOLD return differences. SCAFFOLD also returns control differences.
+The [Client API script](client.py) evaluates the model it receives and trains for seven steps of stochastic gradient descent (SGD). FedAvg and FedProx return the updated weights. FedOpt and SCAFFOLD return the change in each weight. SCAFFOLD also reports changes to its correction terms.
 
 ## Job Recipe Code
 
-Open [job.py](job.py) to inspect the configuration. FedAvg is the baseline. Select FedProx to penalize local drift, FedOpt for server momentum or SCAFFOLD for persistent client controls.
+Open [job.py](job.py) to inspect the configuration. FedAvg is the baseline. FedProx penalizes changes that move the local model away from its starting weights. FedOpt applies momentum on the server. SCAFFOLD uses correction terms that clients keep across rounds.
 
 ## Run Job
 
@@ -40,7 +40,7 @@ python job.py
 
 ## Output
 
-The simulator prints the result folder. Compare final per-site accuracy for `SRV_FL_global_model.pt` across the runs. The round metrics score earlier states.
+The simulator prints the result folder. Compare final per-site accuracy for `SRV_FL_global_model.pt` across the runs. The accuracy reported during a round describes the model each site received before training.
 
 ## Customize the Run
 

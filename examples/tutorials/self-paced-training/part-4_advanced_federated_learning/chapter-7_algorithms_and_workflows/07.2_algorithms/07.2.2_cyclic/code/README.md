@@ -1,6 +1,6 @@
-# Follow a cyclic model transfer
+# Cyclic weight transfer between two sites
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -22,7 +22,7 @@ Each site generates 200 training images and 100 balanced test images. The positi
 
 ## Model
 
-[model.py](model.py) defines the network. A seeded convolutional network predicts the patch position.
+[model.py](model.py) defines the network. A convolutional network predicts the patch position. A fixed random seed gives both sites the same starting weights.
 
 ## Client Code
 
@@ -30,7 +30,7 @@ The [Client API script](client.py) records the first output bias before and afte
 
 ## Job Recipe Code
 
-Open [job.py](job.py) to inspect the configuration. `CyclicRecipe` relays the model for three passes and schedules a final global evaluation.
+Open [job.py](job.py) to inspect the configuration. `CyclicRecipe` has the sites take turns training the model for three rounds. Both sites then evaluate the same final model.
 
 ## Run Job
 
@@ -40,7 +40,7 @@ python job.py
 
 ## Output
 
-The simulator prints the result folder. Read `site-*/log.txt` under the result folder. Match the outgoing bias of one client with the incoming bias of the next. Compare final per-site accuracy.
+The simulator prints the result folder. Read `site-*/log.txt` under the result folder. Check that site 2 starts each round with the bias that site 1 returned. Compare final per-site accuracy.
 
 ## Export and Deploy
 
