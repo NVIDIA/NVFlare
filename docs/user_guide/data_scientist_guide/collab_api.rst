@@ -226,15 +226,17 @@ Both ``ProxyList`` (group calls) and an individual ``Proxy`` (single-site
 calls) accept call options by calling them before the method name, for
 example ``collab.clients(blocking=False, timeout=30).train(weights)``:
 
-* ``blocking`` (group calls only, default ``True``) -- ``True`` waits for
-  every result and returns a re-iterable snapshot; ``False`` returns
-  immediately with a live, single-pass result stream you iterate as
-  results arrive. Exhaust the stream before treating its ``failures``
-  collection as complete.
+* ``blocking`` (group calls with ``expect_result=True``, default ``True``)
+  -- ``True`` waits for all outcomes and response callbacks, then returns a
+  re-iterable snapshot. ``False`` returns immediately with a live,
+  single-pass result stream you iterate as results arrive. Exhaust the
+  stream before treating its ``failures`` collection as complete.
 * ``expect_result`` (default ``True``) -- ``False`` is fire-and-forget: the
   call returns ``None`` immediately without waiting on the remote method at
   all.
-* ``timeout`` (default 60s) -- maximum seconds to wait for each result.
+* ``timeout`` (default 60s) -- per-call result timeout in seconds. A method
+  can still run or finish after the caller sees a timeout. See
+  :ref:`collab_delivery_and_concurrency` for queue deadlines and retries.
 * ``optional`` (default ``False``) -- for an individual ``Proxy`` call,
   ``True`` turns a failure into a logged warning and a ``None`` result instead
   of raising ``CollabCallError``. Group calls report per-site failures through
@@ -274,6 +276,49 @@ decision:
        print(f"Warning: {client_id} failed: {error}")
    if not valid:
        raise RuntimeError("all client calls failed")
+
+.. _collab_delivery_and_concurrency:
+
+Delivery and Concurrency
+-------------------------
+
+Starting in NVFlare 2.10, Collab normally runs one delivery at a time per
+receiving object. Published calls, including fire-and-forget notifications,
+and group response callbacks share the object's queue. The runtime takes
+queued work in submission order. Different objects and sites can run in
+parallel. A bound callback uses the queue of the object it is bound to, and
+a callable instance uses its own queue. A function or closure uses the
+initiating object during a delivery and the site's primary object when
+called from orchestration code such as ``@collab.main``.
+
+**Re-entrancy while waiting.** A published method or response callback that
+waits for a blocking Collab call, or advances a live result stream, can run
+work needed by that wait inline. For example, a call that expects a result
+from the same object in the same job cell can enter another published method
+on that object before the outer handler returns. The waiting thread can
+also run the group's response callbacks on that object. Unrelated calls
+into the active object stay queued. A waiting thread can help an idle
+callback receiver process its queue in order. Avoid circular blocking calls
+between objects or sites and release locks that a nested call or callback
+will need before waiting.
+
+**Shared state.** Synchronize mutable state shared with other Collab
+objects, lifecycle code such as ``@collab.main``, or threads you start.
+Leave the object's data consistent before waiting so that a nested handler
+can use it. With ``blocking=True`` and ``expect_result=True``, a group call
+waits for its response callbacks to finish. The caller can then read state
+written solely by those callbacks for that call.
+
+**Timeouts.** For calls sent through CellNet that expect a result, the
+receiver starts its own queue deadline using the finite ``timeout`` when
+the decoded request reaches dispatch. It skips the method if that deadline
+expires before delivery. The sender's wait can expire earlier. A method
+may still execute, finish, or update state after the caller sees a timeout.
+Collab discards late results for the timed-out call. A caller running a
+same-object call inline may only observe the timeout once the method
+returns. Fire-and-forget calls have no receiver queue deadline. Make
+operations safe to repeat or check their outcome before retrying a
+timed-out call.
 
 Versioning and Authorization
 -----------------------------
