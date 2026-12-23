@@ -204,7 +204,7 @@ class WeightedAggregationHelper(object):
                 Failures during arithmetic or materialization are not rolled back.
 
         Note:
-            Integral PyTorch tensors accumulate in floating point so weighted sums
+            Integral PyTorch tensors accumulate in at least FP32 so weighted sums
             and averaging do not use integral in-place arithmetic.
 
             Contributions accumulate in call (result-arrival) order: each weighted contribution is
@@ -234,6 +234,11 @@ class WeightedAggregationHelper(object):
                     # First contribution: initialize accumulator
                     # We must create a copy to avoid mutating caller's input tensors
                     if self._is_pytorch_tensor(v):
+                        if not v.is_floating_point() and not v.is_complex():
+                            import torch
+
+                            dtype = torch.promote_types(torch.float32, torch.get_default_dtype())
+                            v = v.to(dtype=dtype)
                         if self.weigh_by_local_iter:
                             # Weigh by local iter: create weighted copy (multiply by weight)
                             self.total[k] = v.mul(float(weight))

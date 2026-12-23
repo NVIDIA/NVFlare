@@ -265,6 +265,31 @@ class TestWeightedAggregationHelper:
             assert torch.equal(value, original)
         assert helper.get_len() == 0
 
+    @pytest.mark.parametrize("default_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+    @pytest.mark.parametrize("weigh_by_local_iter", [True, False])
+    def test_integral_accumulator_ignores_low_precision_default(self, default_dtype, weigh_by_local_iter):
+        original_dtype = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(default_dtype)
+            first = torch.nn.BatchNorm1d(2).state_dict()["num_batches_tracked"]
+            first.fill_(40000)
+            second = first.clone()
+            helper = WeightedAggregationHelper(weigh_by_local_iter=weigh_by_local_iter)
+            weight = 2 if weigh_by_local_iter else 1
+            helper.add({"num_batches_tracked": first}, weight, "site-1", 0)
+            helper.add({"num_batches_tracked": second}, weight, "site-2", 0)
+            result = helper.get_result()["num_batches_tracked"]
+            assert result.dtype == (torch.float64 if default_dtype == torch.float64 else torch.float32)
+            assert result.item() == 40000
+            model = torch.nn.BatchNorm1d(2)
+            model.load_state_dict({"num_batches_tracked": result}, strict=False)
+            assert model.num_batches_tracked.item() == 40000
+            assert first.item() == second.item() == 40000
+            assert first.dtype == second.dtype == torch.int64
+            assert torch.get_default_dtype() == default_dtype
+        finally:
+            torch.set_default_dtype(original_dtype)
+
     def test_pytorch_batchnorm_state_with_integer_weights(self):
         first = torch.nn.BatchNorm1d(2).state_dict()
         second = torch.nn.BatchNorm1d(2).state_dict()
