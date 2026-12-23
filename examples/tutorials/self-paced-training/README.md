@@ -100,7 +100,7 @@ Federated Learning (FL) enables decentralized model training while preserving da
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
-This section explores advanced topics and techniques in federated learning using NVIDIA FLARE. You will learn about cutting-edge algorithms, workflows, large language model (LLM) training, secure XGBoost, and the distinction between high-level and low-level APIs.
+[Set up the advanced course kernel](./part-4_advanced_federated_learning/README.md) for the NVFlare 2.10 algorithms and language model labs. The low-level API and XGBoost lessons still use earlier APIs.
 
 #### What You'll Learn
 
@@ -111,10 +111,10 @@ This section explores advanced topics and techniques in federated learning using
 - High-level vs. low-level APIs in NVIDIA FLARE
 
 #### Federated Learning Algorithms and Workflows [[Open notebooks](./part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb)]
-- Explore various federated learning algorithms and workflow strategies with NVIDIA FLARE
+- Compare FedAvg, FedProx, FedOpt and SCAFFOLD on two CPU clients. Trace cyclic and Swarm updates, match records and train a split network.
 
 #### Federated LLM Training [[Open notebooks](./part-4_advanced_federated_learning/chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb)]
-- Learn how to train and fine-tune large language models in a federated setting with NVIDIA FLARE
+- Tag words with BERT, fine-tune a tiny decoder and compare LoRA, message quantization and tensor streaming without downloading a checkpoint.
 
 #### NVIDIA FLARE Low-level APIs [[Open notebooks](./part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb)]
 - Discover the power and flexibility of NVIDIA FLARE's low-level APIs
