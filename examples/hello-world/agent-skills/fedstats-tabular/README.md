@@ -15,15 +15,20 @@ python -m pip install -r requirements.txt
 
 ### One-time skill setup
 
-If you already installed the skills for this project, skip to
-[Code Structure](#code-structure). Otherwise, choose the command that
-matches how you obtained the example.
+Choose the command that matches how you obtained the example.
 
-**Repository checkout** — Run from the NVFLARE repository root, then return
-to this directory.
+**Git checkout** — Run once from the NVFLARE repository root for all five
+examples, then return to this directory.
 
 ```bash
 npx skills add ./skills --skill '*' -a codex -a claude-code -y
+```
+
+**Source ZIP** — Run once in this example directory so Codex can find the
+skills when you open it.
+
+```bash
+npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
 ```
 
 **Standalone download** — If you used `nvflare examples get`, run this

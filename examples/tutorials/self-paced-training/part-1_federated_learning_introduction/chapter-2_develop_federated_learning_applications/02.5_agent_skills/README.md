@@ -20,9 +20,17 @@ setup, prompt, and validation instructions.
 
 ## Try an example
 
-1. Use the NVFLARE 2.10 environment from the course setup. Install the
-   [NVFLARE skills](../../../../../hello-world/agent-skills/README.md#one-time-setup)
-   once for this checkout.
+1. Use the NVFLARE 2.10 environment from the course setup.
+   - **Git checkout** — Follow the [one-time skill setup](../../../../../hello-world/agent-skills/README.md#one-time-setup)
+     at the repository root.
+   - **Source ZIP** — Run the following command in each example directory
+     you use, such as `examples/hello-world/agent-skills/pytorch-conversion`,
+     so Codex can find the skills.
+
+     ```bash
+     npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
+     ```
+
 2. In the selected example directory, run `python -m pip install -r requirements.txt`.
    For either FedStats example, run `python generate_data.py` to prepare the data.
 3. Review the example's `prompt.md`. You can edit it to describe your goal

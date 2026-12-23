@@ -14,11 +14,19 @@ installed skill from the request and available source files.
 Install the Skills
 ==================
 
-Install all skills from an NVFLARE checkout:
+For a Git checkout, run this command once from the NVFLARE repository root.
 
 .. code-block:: shell
 
    npx skills add ./skills --skill '*' -a codex -a claude-code -y
+
+If you extracted the source ZIP, run the following command in each runnable
+example directory you use, such as ``examples/hello-world/agent-skills/pytorch-conversion``.
+This lets Codex find the skills when you open that directory.
+
+.. code-block:: shell
+
+   npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
 
 The generated jobs also require NVFLARE 2.9.0 or later in the Python
 environment used by the coding agent. Install the package from PyPI or use an

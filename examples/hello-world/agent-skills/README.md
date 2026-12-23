@@ -7,15 +7,23 @@ easy to try before using it with a real project or data.
 
 ## One-time setup
 
-Install the skills once per checkout by running this command from the
-NVFLARE repository root.
+**Git checkout** — Run this command once from the NVFLARE repository root
+for all five examples.
 
 ```bash
 npx skills add ./skills --skill '*' -a codex -a claude-code -y
 ```
 
-If you used `nvflare examples get`, follow the downloaded example's README
-to install the skills from its recorded revision.
+**Source ZIP** — Codex cannot discover skills installed only at the root of
+an extracted ZIP. Run this command once in each example directory you use,
+such as `examples/hello-world/agent-skills/pytorch-conversion`.
+
+```bash
+npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
+```
+
+**Standalone download** — If you used `nvflare examples get`, follow the
+downloaded example's README to install the skills from its recorded revision.
 
 ## Run an example
 
