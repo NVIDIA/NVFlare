@@ -4,11 +4,15 @@ Compare three training and release mechanisms on CPU.
 
 ## Install
 
-Follow the [course setup](../../../README.md) in a virtual environment with NVFlare 2.10. Install PyTorch for all three modes. Only Opacus mode additionally requires `python -m pip install -r requirements.txt`. Run the commands below from this directory.
+Use the [course environment](../../../README.md) or install the dependencies in a virtual environment from this directory. The full comparison uses Opacus. The baseline and SVT runs only need NVFlare with its PT extra.
+
+```bash
+python -m pip install -r requirements.txt
+```
 
 ## Code Structure
 
-[job.py](job.py) selects the recipe settings, [client.py](client.py) trains with the Client API and [model.py](model.py) defines the classifier. [requirements.txt](requirements.txt) specifies the Opacus dependency.
+[job.py](job.py) selects the recipe settings, [client.py](client.py) trains with the Client API and [model.py](model.py) defines the classifier. [requirements.txt](requirements.txt) includes the training and privacy dependencies.
 
 ## Data
 

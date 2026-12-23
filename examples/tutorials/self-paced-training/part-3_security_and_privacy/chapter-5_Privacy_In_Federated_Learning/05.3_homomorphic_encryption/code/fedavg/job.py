@@ -33,6 +33,7 @@ def main():
     )
     run = recipe.execute(PocEnv(project_conf_path="project.yml"))
     run.get_result()
+    print("Job status:", run.get_status())
     if run.get_status() != RunStatus.FINISHED_COMPLETED:
         raise RuntimeError(f"Encrypted training did not complete: {run.get_status()}")
 

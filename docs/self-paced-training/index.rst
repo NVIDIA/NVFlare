@@ -11,7 +11,7 @@ It has **100+** notebooks and **80** videos.
 
 .. note::
 
-   The course is being updated from NVFlare 2.6 to 2.10. Check each section's setup guide. Earlier videos may use different APIs and datasets.
+   These notebooks were developed with NVFlare 2.6. Not all content reflects the latest APIs; some examples may need adjustments for newer versions.
 
 What You'll Learn
 -----------------

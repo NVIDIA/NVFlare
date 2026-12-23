@@ -33,7 +33,10 @@ def main():
     if args.scope:
         set_recipe_meta(recipe, JobMetaKey.SCOPE, args.scope)
     run = recipe.execute(SimEnv(clients=["site_a", "site_b"], log_config="progress"))
-    print("Simulation results:", run.get_result())
+    result = run.get_result()
+    if not result:
+        raise RuntimeError(f"Simulation returned no result (status {run.get_status()})")
+    print("Simulation results:", result)
 
 
 if __name__ == "__main__":

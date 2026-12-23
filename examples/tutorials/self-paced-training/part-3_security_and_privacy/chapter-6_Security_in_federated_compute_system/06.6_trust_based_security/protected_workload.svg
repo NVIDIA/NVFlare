@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="310" viewBox="0 0 1000 310"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">A protected trainer still controls what it writes</title>
+  <desc id="desc">The confidential VM isolates training memory from the host. An approved application can read the records and can write data to a log outside the VM. Workload approval and output controls are both necessary.</desc>
+  <defs>
+    <marker id="data" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+    <marker id="log" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#993c27"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="310" rx="12" fill="#fff"/>
+  <rect x="268" y="14" width="718" height="282" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="627" y="46" fill="#354e67" font-size="21" font-weight="bold">Host operated by a third party</text>
+  <rect x="301" y="66" width="353" height="204" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7" stroke-dasharray="7 5"/>
+  <text x="478" y="99" fill="#155f4a" font-size="21" font-weight="bold">Confidential VM</text>
+  <rect x="14" y="120" width="211" height="111" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="119" y="155" fill="#124b80" font-size="21" font-weight="bold">Hospital</text>
+  <text x="119" y="181" fill="#1c364c" font-size="18">Releases records</text>
+  <text x="119" y="207" fill="#1c364c" font-size="18">under policy</text>
+  <rect x="331" y="120" width="293" height="111" rx="10" fill="#ffffff" stroke="#389074" stroke-width="1.7"/>
+  <text x="477" y="155" fill="#155f4a" font-size="21" font-weight="bold">Approved trainer</text>
+  <text x="477" y="181" fill="#1c364c" font-size="18">Reads the records</text>
+  <text x="477" y="207" fill="#1c364c" font-size="18">Uses the model</text>
+  <rect x="732" y="120" width="228" height="111" rx="10" fill="#fff0ec" stroke="#c5725a" stroke-width="1.7"/>
+  <text x="846" y="155" fill="#993c27" font-size="21" font-weight="bold">Host-visible log</text>
+  <text x="846" y="181" fill="#1c364c" font-size="18">Visible outside</text>
+  <text x="846" y="207" fill="#1c364c" font-size="18">the protected VM</text>
+  <path d="M225 175 H327" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#data)"/>
+  <path d="M624 175 H728" stroke="#993c27" stroke-width="2.5" fill="none" marker-end="url(#log)"/>
+  <text x="848" y="258" fill="#993c27" font-size="18" font-weight="bold">Review every output</text>
+</svg>

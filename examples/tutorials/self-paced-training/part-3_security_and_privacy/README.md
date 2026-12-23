@@ -1,26 +1,42 @@
 # Security and privacy with NVIDIA FLARE
 
-Start with the [introduction](part-3_introduction.ipynb) or open any lab below. The notebooks use NVFlare 2.10. Each job uses the Recipe API and keeps its supporting code beside its notebook. The security exercises let you inspect a decision locally before making changes to a deployment.
+Two hospitals want to train a model together. What leaves each hospital, who can start a process there, and what can the service operator see? Start with the [introduction](part-3_introduction.ipynb) or go straight to [the first filter experiment](chapter-5_Privacy_In_Federated_Learning/05.1_privacy_filter/privacy_filtering.ipynb).
 
-## Set up a notebook kernel
+The local exercises use the NVFlare 2.10 Recipe API, synthetic data and a CPU. You can read the walkthroughs without installing anything. The security labs use disposable credentials and local policy checks. They require no online account, running Keycloak service or confidential computing hardware.
 
-Use Linux or macOS and Python 3.11–3.13 for the full set of exercises. The HE extra provides TenSEAL through Python 3.13. The examples run on CPU with synthetic data. Use a disposable development environment with local process and loopback access.
+## Install the example dependencies
 
-From the root of the checkout or extracted source tree containing this course, create a virtual environment.
+Use Linux or macOS and Python 3.11–3.13 for the full set of exercises. The HE extra provides TenSEAL through Python 3.13. Use a trusted development host with permission to start local processes and use loopback connections. Start in the NVFlare checkout or extracted source tree containing these lessons.
 
 ```bash
 python3 -m venv .venv-privacy
 source .venv-privacy/bin/activate
 python -m pip install --upgrade pip
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e '.[PT,HE]'
-python -m pip install jupyterlab ipykernel matplotlib -r examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.2_differential_privacy/code/requirements.txt
-python -m ipykernel install --user --name flare-privacy --display-name 'FLARE Security and Privacy'
-python -m jupyterlab
+course=examples/tutorials/self-paced-training/part-3_security_and_privacy
 ```
 
-`NVFL_BASE_VERSION` supplies package metadata for a development source archive. It does not select a source revision. With matching published 2.10 notebooks you can use `python -m pip install 'nvflare[PT,HE]>=2.10.0,<2.11'` in place of the editable install. For just the security exercises, base NVFlare, JupyterLab and ipykernel suffice.
+For **development notebooks**, install the checkout and [course requirements](requirements.txt) together. `NVFL_BASE_VERSION` supplies version metadata for archives without Git tags. It does not select a source revision.
 
-Select **FLARE Security and Privacy**. Open a notebook in its own folder and run the cells in order. Job cells use the kernel's Python interpreter and print the command output on completion. A failure stops the cell. Each notebook creates its own temporary output directory when needed. Keep that directory while exploring results. Delete only the directories you created when you finish.
+```bash
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$course/requirements.txt"
+```
+
+For a **published 2.10 release**, use its matching notebooks and run `python -m pip install -r "$course/requirements.txt"` in place of the development install. The requirements include NVFlare.
+
+For **one example**, keep the contents of its code directory together. Each project includes its own `requirements.txt`. From the folder containing `job.py`, use `python job.py` to run the default job or `python job.py --export --export-dir ./exported` to inspect the package without starting services. See the project's README for variants and prerequisites.
+
+## Optional notebook setup
+
+If you already use Jupyter or VS Code, open the [introduction](part-3_introduction.ipynb) and select the Python environment above as the kernel. Install `ipykernel` in that environment if your editor requests it.
+
+To start a new JupyterLab session, run these commands from the checkout root with the environment active.
+
+```bash
+python -m pip install jupyterlab
+python -m jupyterlab "$course/part-3_introduction.ipynb"
+```
+
+Open a lesson in its own directory and run cells in order. The notebooks launch jobs with the kernel's Python and stop on a failed command. Allow a few minutes for local training and shutdown. Keep each printed lab folder while inspecting the results. Remove it when you finish.
 
 ## Privacy in federated learning
 
@@ -33,11 +49,11 @@ Begin with [Privacy in federated learning](chapter-5_Privacy_In_Federated_Learni
 | [Encrypted model aggregation](chapter-5_Privacy_In_Federated_Learning/05.3_homomorphic_encryption/05.3.1_privacy_with_homormorphic_encryption.ipynb) | Inspect HE filters and run two training rounds. | PyTorch, TenSEAL and free local ports 18126 and 18127 |
 | [Federated survival analysis](chapter-5_Privacy_In_Federated_Learning/05.3_homomorphic_encryption/05.3.2_kaplan_meier_survival_analysis_with_he.ipynb) | Compare the reference curve with plaintext and encrypted count aggregation. | TenSEAL and Matplotlib |
 
-The encrypted FedAvg exercise starts a local `PocEnv` with its own project. If a command-line POC is active in the configured workspace, wait for it to finish or use an isolated host. Changing ports alone will not allow the two deployments to run together. Let the job finish so the recipe can stop its services. The survival exercise uses `SimEnv` with temporary contexts on one machine. Use both exercises only with demonstration data.
+The encrypted FedAvg exercise starts a local `PocEnv` with its own project. The notebook uses a separate temporary home so the POC leaves your personal examples and startup kits alone. When running from the terminal, wait for any active CLI POC in the configured workspace to finish. Let the job finish so the recipe can stop its services. The survival exercise uses `SimEnv` with temporary contexts on one machine. Use both exercises only with demonstration data.
 
 ## Security in federated systems
 
-Begin with [Security in federated systems](chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb). The following checks use disposable credentials or constructed event contexts. They require no online account or running Keycloak service.
+Begin with [Security in federated systems](chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb). The policy and job authorization labs use exported jobs and constructed event contexts. Their simulator runs demonstrate training. Follow the linked deployment examples to verify an installed site policy.
 
 | Lab | What to observe |
 | --- | --- |
@@ -48,8 +64,6 @@ Begin with [Security in federated systems](chapter-6_Security_in_federated_compu
 | [Message serialization](chapter-6_Security_in_federated_compute_system/06.5_message_serialization/fobs.ipynb) | Round-trip a custom value with FOBS. |
 | [Federated Confidential Computing](chapter-6_Security_in_federated_compute_system/06.6_trust_based_security/confidential_federated_ai.ipynb) | Distinguish attestation, workload approval and key release. This design exercise requires no TEE hardware. |
 | [Security recap](chapter-6_Security_in_federated_compute_system/06.7_recap/recap.ipynb) | Diagnose a job that one site declined. |
-
-For a terminal run, enter the folder containing the lesson's `job.py`. Run `python job.py` to execute or `python job.py --export --export-dir ./exported` to inspect the job without starting services. The site-policy and job-authorization scripts simulate ordinary training. The notebooks separately demonstrate policy checks. Each links to the corresponding deployment example.
 
 ## Course resources
 

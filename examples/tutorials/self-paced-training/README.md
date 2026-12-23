@@ -3,9 +3,9 @@
 Welcome to the five-part course on Federated Learning with NVIDIA FLARE!  
 This course covers everything from the fundamentals to advanced applications, system deployment, privacy, security, and real-world industry use cases.
 
-> **NVFlare 2.10 course update:** [Running Federated Learning Applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) and [Security and Privacy](part-3_security_and_privacy/README.md) use the Recipe API and require NVFlare 2.10. Check each section's README for its migration status.
+> **NVFlare 2.10 course update:** [Running Federated Learning Applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) uses the Recipe API and requires NVFlare 2.10. Other sections are being migrated incrementally; consult each section's README for its migration status.
 
-> **Video notice:** All [Running Federated Learning Applications videos](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) show the earlier Job API workflow and do not match the current Recipe API notebooks. The [privacy](part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/video.md) and [security](part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/video.md) recordings also cover the earlier course. Use the current notebooks for setup, commands and code.
+> **Video notice:** All [Running Federated Learning Applications videos](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) show the earlier Job API workflow and do not match the current Recipe API notebooks. Follow the notebooks for setup, commands, and code; see the video page for the matching archived course.
 
 ---
 

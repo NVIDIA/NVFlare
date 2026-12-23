@@ -4,7 +4,11 @@ Train on CPU with two local clients and encrypted aggregation.
 
 ## Install
 
-Follow the [course setup](../../../../README.md) in a virtual environment with NVFlare 2.10. Use PyTorch and TenSEAL on Python 3.11–3.13. Use free ports 18126 and 18127 on an isolated development host. If a CLI POC is running in the configured workspace, wait for it to finish before starting the recipe. Run the commands below from this directory.
+Use the [course environment](../../../../README.md) or install the dependencies in a virtual environment from this directory. Use Python 3.11–3.13 and free ports 18126 and 18127 on an isolated development host. If a CLI POC is running in the configured workspace, wait for it to finish.
+
+```bash
+python -m pip install -r requirements.txt
+```
 
 ## Code Structure
 

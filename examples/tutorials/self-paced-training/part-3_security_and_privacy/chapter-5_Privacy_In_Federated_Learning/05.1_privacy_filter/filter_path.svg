@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="310" viewBox="0 0 1000 310"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">The four filter points in a training round</title>
+  <desc id="desc">A task crosses from server to client on the top row. On the way back, client output is the last filter before transmission. The server input filter sees the received result.</desc>
+  <defs>
+    <marker id="task" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#124b80"/>
+    </marker>
+    <marker id="result" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="310" rx="12" fill="#fff"/>
+  <text x="192" y="31" fill="#1c364c" font-size="22" font-weight="bold">Server</text>
+  <text x="808" y="31" fill="#1c364c" font-size="22" font-weight="bold">Hospital client</text>
+  <rect x="22" y="49" width="340" height="76" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="192" y="80" fill="#124b80" font-size="21" font-weight="bold">Server output</text>
+  <text x="192" y="106" fill="#1c364c" font-size="18">add_server_output_filter</text>
+  <rect x="638" y="49" width="340" height="76" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="808" y="80" fill="#124b80" font-size="21" font-weight="bold">Client input</text>
+  <text x="808" y="106" fill="#1c364c" font-size="18">add_client_input_filter</text>
+  <path d="M362 87 H634" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#task)"/>
+  <text x="500" y="73" fill="#124b80" font-size="19" font-weight="bold">Training task</text>
+  <text x="500" y="113" fill="#1c364c" font-size="18">initial weights</text>
+  <path d="M808 125 V188" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#task)"/>
+  <text x="692" y="165" fill="#1c364c" font-size="18" font-weight="bold">Train locally</text>
+  <rect x="638" y="192" width="340" height="82" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="808" y="226" fill="#155f4a" font-size="21" font-weight="bold">Client output</text>
+  <text x="808" y="252" fill="#1c364c" font-size="18">add_client_output_filter</text>
+  <rect x="22" y="192" width="340" height="82" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="192" y="226" fill="#354e67" font-size="21" font-weight="bold">Server input</text>
+  <text x="192" y="252" fill="#1c364c" font-size="18">add_server_input_filter</text>
+  <path d="M638 233 H366" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#result)"/>
+  <text x="500" y="218" fill="#155f4a" font-size="19" font-weight="bold">Filtered result</text>
+  <text x="500" y="258" fill="#1c364c" font-size="18">updated weights</text>
+  <text x="808" y="300" fill="#155f4a" font-size="18" font-weight="bold">Remove local_only here</text>
+  <text x="192" y="300" fill="#354e67" font-size="18" font-weight="bold">Already received</text>
+</svg>

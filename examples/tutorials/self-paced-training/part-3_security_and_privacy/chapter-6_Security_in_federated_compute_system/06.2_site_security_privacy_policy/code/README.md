@@ -4,7 +4,11 @@ Inspect a job’s privacy scope and test site permissions locally.
 
 ## Install
 
-Follow the [course setup](../../../README.md) in a virtual environment with NVFlare 2.10. Use the base installation. Run the commands below from this directory.
+Use the [course environment](../../../README.md) or install the dependencies in a virtual environment from this directory.
+
+```bash
+python -m pip install -r requirements.txt
+```
 
 ## Code Structure
 
