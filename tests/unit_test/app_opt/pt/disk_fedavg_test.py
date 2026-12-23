@@ -35,6 +35,7 @@ from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
+from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationValidationError
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
@@ -232,6 +233,25 @@ def test_invalid_contribution_releases_refs_without_publication(tmp_path, bad):
     assert not (tmp_path / disk.CURRENT_MODEL).exists()
     assert not (tmp_path / (disk.CURRENT_MODEL + ".next")).exists()
     assert not any((tmp_path / name).exists() for name in ("one", "bad"))
+
+
+@pytest.mark.parametrize("owned", [True, False], ids=["owned-files", "retained-files"])
+def test_invalid_metric_rejects_the_entire_disk_contribution(tmp_path, owned):
+    aggr = aggregator(tmp_path)
+    accepted = refs(tmp_path, "accepted", {"w": torch.tensor([2.0])})
+    rejected = refs(tmp_path, "rejected", {"w": torch.tensor([100.0]), "extra": torch.tensor([7.0])}, owned=owned)
+    aggr.accept_model(model(accepted, metrics={"loss": 2.0}))
+    with pytest.raises(AggregationValidationError, match="loss.*nonfinite"):
+        aggr.accept_model(model(rejected, client="site-2", metrics={"accuracy": 1.0, "loss": float("nan")}))
+    assert (tmp_path / "rejected").exists() is (not owned)
+
+    result = aggr.aggregate_model()
+    assert set(result.params) == {"w"}
+    torch.testing.assert_close(result.params["w"].materialize(), torch.tensor([2.0]))
+    assert result.metrics == {"loss": 2.0}
+    stats = aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)
+    assert stats["accepted_contributions"] == 1
+    assert stats["contributors"] == ["site-1"]
 
 
 @pytest.mark.parametrize("dtype", [torch.int64, torch.bool])

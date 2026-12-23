@@ -160,23 +160,26 @@ class DiskFedAvgAggregator(ModelAggregator):
                 raise ValueError(f"tensor '{key}' has different shape or dtype across contributions")
             metadata[key] = item
 
-        # Validate the complete contribution before changing accepted state.
+        all_metrics = self._all_metrics and model.metrics is not None
+        skipped_metrics = []
+        if all_metrics and model.metrics:
+            metrics = filter_aggregatable_metrics(
+                model.metrics, warn_skipped=lambda key, type_name: skipped_metrics.append((key, type_name))
+            )
+            if metrics:
+                # add stages the entire metric update before committing. Once it succeeds,
+                # the serialized callback can record the already-validated tensor refs.
+                self._metrics.add(metrics, weight, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+
         self._contributions.append((model.params, weight, contributor))
         self._metadata.update(metadata)
         self._skipped.update(skipped)
         self._params_type = model.params_type
-        if model.metrics is None:
-            self._all_metrics = False
-        if self._all_metrics and model.metrics:
-            metrics = filter_aggregatable_metrics(
-                model.metrics,
-                warn_skipped=lambda key, type_name: self.warning(
-                    f"Metric '{key}' ({type_name}) skipped for aggregation."
-                ),
-                warned_metric_keys=self._warned_metrics,
-            )
-            if metrics:
-                self._metrics.add(metrics, weight, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+        self._all_metrics = all_metrics
+        for key, type_name in skipped_metrics:
+            if key not in self._warned_metrics:
+                self.warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
+                self._warned_metrics.add(key)
 
     def _check_abort(self):
         signal = self.fl_ctx.get_run_abort_signal()
