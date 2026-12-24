@@ -189,67 +189,85 @@ Each scope has the following attributes:
     - Task Data Filters - filters to be applied to task data for jobs in the scope.
     - Task Result Filters - filters to be applied to the task result for jobs in the scope.
 
-The following is a sample policy:
+.. _site_percentile_privacy:
+
+Excluding model buffers before percentile filtering
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Site filters run before job filters. If a site enforces ``PercentilePrivacy``, the site
+administrator must place ``ExcludeVars`` before it in the same scope and filter list in
+``local/privacy.json``. A job-level exclusion would run after the site had already
+blocked the update.
+
+The ``public`` scope in ``local/privacy.json.sample`` shows how to keep PyTorch BatchNorm
+counters local. The pattern matches both ``num_batches_tracked`` and names such as
+``encoder.bn.num_batches_tracked``. Extend the pattern or supply a list of exact names
+for other integer or boolean buffers. Any such buffer that reaches ``PercentilePrivacy``
+blocks the whole update. Receivers that require all model keys must merge the filtered
+weights into their local state before loading.
+
+The example filters outgoing client results in ``task_result_filters``. If the server
+applies ``PercentilePrivacy`` to outgoing task data, place the same exclusion before
+it in the server's ``task_data_filters``. When updating an existing policy, keep the
+other filters required by your site.
 
 .. code-block:: json
 
     {
-        "scopes": [
+      "scopes": [
+        {
+          "name": "public",
+          "properties": {
+            "train_dataset": "/data/public/train",
+            "val_dataset": "/data/public/val"
+          },
+          "task_result_filters": [
             {
-                "name": "public",
-                "properties": {
-                "train_dataset": "/data/public/train",
-                "val_dataset": "/data/public/val"
-                },
-                "task_result_filters": [
-                {
-                    "path": "nvflare.app_common.statistics.min_max_cleanser.AddNoiseToMinMax",
-                    "args": {
-                    "min_noise_level": 0.2,
-                    "max_noise_level": 0.2
-                    }
-                },
-                {
-                    "path": "nvflare.app_common.filters.percentile_privacy.PercentilePrivacy",
-                    "args": {
-                    "percentile": 10,
-                    "gamma": 0.02
-                    }
-                }
-                ],
-                "task_data_filters": [
-                {
-                    "path": "custom_filters.BadModelDetector"
-                }
-                ]
+              "name": "StatisticsPrivacyFilter",
+              "args": {"result_cleanser_ids": ["site_public_min_max"]}
             },
             {
-                "name": "private",
-                "properties": {
-                "train_dataset": "/data/private/train",
-                "val_dataset": "/data/private/val"
-                },
-                "task_result_filters": [
-                {
-                    "path": "nvflare.app_common.statistics.min_max_cleanser.AddNoiseToMinMax",
-                    "args": {
-                    "min_noise_level": 0.1,
-                    "max_noise_level": 0.1
-                    }
-                },
-                {
-                    "path": "nvflare.app_common.filters.svt_privacy.SVTPrivacy",
-                    "args": {
-                    "fraction": 0.1,
-                    "epsilon": 0.2
-                    }
-                }
-                ]
+              "name": "ExcludeVars",
+              "args": {"exclude_vars": "(^|[.])num_batches_tracked$"}
+            },
+            {
+              "name": "PercentilePrivacy",
+              "args": {"percentile": 10, "gamma": 0.02}
             }
-        ],
-        "default_scope": "public"
+          ]
+        },
+        {
+          "name": "private",
+          "properties": {
+            "train_dataset": "/data/private/train",
+            "val_dataset": "/data/private/val"
+          },
+          "task_result_filters": [
+            {
+              "name": "StatisticsPrivacyFilter",
+              "args": {"result_cleanser_ids": ["site_private_min_max"]}
+            },
+            {
+              "name": "SVTPrivacy",
+              "args": {"fraction": 0.1, "epsilon": 0.2}
+            }
+          ]
+        }
+      ],
+      "default_scope": "public",
+      "components": [
+        {
+          "id": "site_public_min_max",
+          "name": "AddNoiseToMinMax",
+          "args": {"min_noise_level": 0.2, "max_noise_level": 0.2}
+        },
+        {
+          "id": "site_private_min_max",
+          "name": "AddNoiseToMinMax",
+          "args": {"min_noise_level": 0.1, "max_noise_level": 0.1}
+        }
+      ]
     }
-
 
 The scope of the job is specified with the meta key "scope". If the job doesn't specify scope, the default scope is used.
 
