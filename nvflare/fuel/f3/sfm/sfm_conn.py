@@ -64,6 +64,8 @@ class SfmConnection:
         self.local_endpoint = local_endpoint
         self.heartbeat_interval = heartbeat_interval
         self.sfm_endpoint = None
+        self.created_at = time.monotonic()
+        self.handshake_timeout_triggered = False
         self.last_activity = 0
         self.activity_lock = threading.Lock()
         self.receive_idle_timeout_triggered = False
@@ -169,6 +171,9 @@ class SfmConnection:
 
     def send_frame(self, prefix: Prefix, headers: Optional[dict], payload: Optional[BytesAlike]):
 
+        if isinstance(payload, memoryview):
+            payload = payload.cast("B") if payload.c_contiguous else bytes(payload)
+
         headers_bytes = self.headers_to_bytes(headers)
         header_len = len(headers_bytes) if headers_bytes else 0
 
@@ -184,7 +189,6 @@ class SfmConnection:
         use_parts = (
             bool(payload)
             and len(payload) >= _SCATTER_GATHER_THRESHOLD
-            and (not isinstance(payload, memoryview) or payload.c_contiguous)
             and isinstance(self.conn, Connection)
             and type(self.conn).send_frame_parts is not Connection.send_frame_parts
         )

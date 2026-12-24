@@ -298,6 +298,7 @@ class CertificateExchanger:
 class CoreCell(MessageReceiver, EndpointMonitor):
 
     APP_ID = 1
+    accepts_memoryview = True
     ERR_TYPE_MSG_TOO_BIG = "MsgTooBig"
     ERR_TYPE_COMM = "CommErr"
 

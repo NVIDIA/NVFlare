@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import threading
 from asyncio import CancelledError, IncompleteReadError, StreamReader, StreamWriter
 from concurrent.futures import Future
 from typing import Sequence
@@ -27,6 +28,28 @@ from nvflare.security.logging import secure_format_exception
 
 log = logging.getLogger(__name__)
 _PREALLOC_LIMIT = 4 * 1024 * 1024
+_PENDING_BYTES_LIMIT = 64 * 1024 * 1024
+_pending_bytes = 0
+_pending_lock = threading.Lock()
+
+
+def _reserve_pending_bytes(n: int):
+    global _pending_bytes
+    with _pending_lock:
+        if _pending_bytes + n > _PENDING_BYTES_LIMIT:
+            raise CommError(
+                CommError.BAD_DATA,
+                f"Pre-handshake pending bytes limit exceeded ({_pending_bytes + n} > {_PENDING_BYTES_LIMIT})",
+            )
+        _pending_bytes += n
+
+
+def _release_pending_bytes(n: int):
+    global _pending_bytes
+    if n <= 0:
+        return
+    with _pending_lock:
+        _pending_bytes = max(0, _pending_bytes - n)
 
 
 class AioConnection(Connection):
@@ -163,14 +186,14 @@ class AioConnection(Connection):
         if prefix.length > MAX_FRAME_SIZE:
             raise CommError(CommError.BAD_DATA, f"Frame exceeds limit ({prefix.length} > {MAX_FRAME_SIZE}")
 
-        if prefix.length <= _PREALLOC_LIMIT:
+        if prefix.length <= _PREALLOC_LIMIT and self.handshake_complete:
             frame = bytearray(prefix.length)
             frame[0:PREFIX_LEN] = prefix_buf
             await self._read_into_with_progress(frame, PREFIX_LEN, prefix.length - PREFIX_LEN)
             return frame
 
         frame = bytearray(prefix_buf)
-        await self._read_growing_with_progress(frame, prefix.length)
+        await self._read_growing_with_progress(frame, prefix.length, track_pending=not self.handshake_complete)
         return frame
 
     async def _read_into_with_progress(self, buffer: bytearray, offset: int, length: int):
@@ -185,13 +208,24 @@ class AioConnection(Connection):
             pos += n
             self.report_receive_progress()
 
-    async def _read_growing_with_progress(self, buffer: bytearray, total_length: int):
-        while len(buffer) < total_length:
-            chunk = await self.reader.read(total_length - len(buffer))
-            if not chunk:
-                raise IncompleteReadError(bytes(buffer), total_length)
-            buffer.extend(chunk)
-            self.report_receive_progress()
+    async def _read_growing_with_progress(self, buffer: bytearray, total_length: int, track_pending: bool = False):
+        reserved = 0
+        try:
+            if track_pending:
+                _reserve_pending_bytes(len(buffer))
+                reserved += len(buffer)
+            while len(buffer) < total_length:
+                chunk = await self.reader.read(total_length - len(buffer))
+                if not chunk:
+                    raise IncompleteReadError(bytes(buffer), total_length)
+                if track_pending:
+                    _reserve_pending_bytes(len(chunk))
+                    reserved += len(chunk)
+                buffer.extend(chunk)
+                self.report_receive_progress()
+        finally:
+            if reserved:
+                _release_pending_bytes(reserved)
 
     def _get_aio_properties(self) -> dict:
 

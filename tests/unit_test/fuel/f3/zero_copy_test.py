@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import pickle
 import threading
 import tracemalloc
 from unittest.mock import Mock
@@ -22,7 +23,9 @@ import pytest
 
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
 from nvflare.fuel.f3.cellnet.utils import decode_payload, encode_payload, make_reply, new_cell_message
+from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.connection import Connection
+from nvflare.fuel.f3.drivers import aio_conn as aio_conn_module
 from nvflare.fuel.f3.drivers.aio_conn import _PREALLOC_LIMIT, AioConnection
 from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
 from nvflare.fuel.f3.drivers.socket_conn import SocketConnection
@@ -90,11 +93,17 @@ class _CaptureReceiver(MessageReceiver):
         self.messages.append(message)
 
 
+class _ZeroCopyCaptureReceiver(_CaptureReceiver):
+    accepts_memoryview = True
+
+
 def test_process_frame_task_slices_payload_as_memoryview():
     cm = ConnManager(Endpoint("local"))
     try:
-        receiver = _CaptureReceiver()
-        cm.register_message_receiver(1, receiver)
+        default_receiver = _CaptureReceiver()
+        opt_in_receiver = _ZeroCopyCaptureReceiver()
+        cm.register_message_receiver(1, default_receiver)
+        cm.register_message_receiver(2, opt_in_receiver)
         conn = _DefaultPartsConn()
         sfm_conn = SfmConnection(conn, Endpoint("local"))
         sfm_conn.sfm_endpoint = SfmEndpoint(Endpoint("peer"))
@@ -102,18 +111,37 @@ def test_process_frame_task_slices_payload_as_memoryview():
         headers = {"k": "v", "n": 42}
         header_bytes = msgpack.packb(headers)
         payload_bytes = b"A" * 4096
-        frame = bytearray(PREFIX_LEN + len(header_bytes) + len(payload_bytes))
-        Prefix(length=len(frame), header_len=len(header_bytes), type=Types.DATA, app_id=1).to_buffer(frame, 0)
-        frame[PREFIX_LEN : PREFIX_LEN + len(header_bytes)] = header_bytes
-        frame[PREFIX_LEN + len(header_bytes) :] = payload_bytes
 
-        cm.process_frame_task(sfm_conn, frame)
+        frame_default = bytes(bytearray(PREFIX_LEN) + header_bytes + payload_bytes)
+        buf_default = bytearray(frame_default)
+        Prefix(length=len(buf_default), header_len=len(header_bytes), type=Types.DATA, app_id=1).to_buffer(
+            buf_default, 0
+        )
+        cm.process_frame_task(sfm_conn, bytes(buf_default))
 
-        assert len(receiver.messages) == 1
-        msg = receiver.messages[0]
+        assert len(default_receiver.messages) == 1
+        default_msg = default_receiver.messages[0]
+        assert default_msg.headers == headers
+        assert isinstance(default_msg.payload, bytes)
+        assert default_msg.payload == payload_bytes
+        assert sorted([default_msg.payload, b"B"]) == [payload_bytes, b"B"]
+        assert hash(default_msg.payload) == hash(payload_bytes)
+        assert pickle.loads(pickle.dumps(default_msg.payload)) == payload_bytes
+
+        frame_opt_in = bytearray(PREFIX_LEN + len(header_bytes) + len(payload_bytes))
+        Prefix(length=len(frame_opt_in), header_len=len(header_bytes), type=Types.DATA, app_id=2).to_buffer(
+            frame_opt_in, 0
+        )
+        frame_opt_in[PREFIX_LEN : PREFIX_LEN + len(header_bytes)] = header_bytes
+        frame_opt_in[PREFIX_LEN + len(header_bytes) :] = payload_bytes
+
+        cm.process_frame_task(sfm_conn, frame_opt_in)
+
+        assert len(opt_in_receiver.messages) == 1
+        msg = opt_in_receiver.messages[0]
         assert msg.headers == headers
         assert isinstance(msg.payload, memoryview)
-        assert msg.payload.obj is frame
+        assert msg.payload.obj is frame_opt_in
         assert msg.payload.tobytes() == payload_bytes
     finally:
         cm.stop()
@@ -159,12 +187,12 @@ def test_socket_conn_send_frame_parts_handles_partial_writes(monkeypatch, secure
         def __init__(self):
             self.sent = bytearray()
 
-        def sendmsg(self, buffers):
+        def sendmsg(self, buffers, ancdata=(), flags=0):
             chunk = b"".join(bytes(b) for b in buffers)[:3]
             self.sent.extend(chunk)
             return len(chunk)
 
-        def send(self, view):
+        def send(self, view, flags=0):
             chunk = bytes(view)[:3]
             self.sent.extend(chunk)
             return len(chunk)
@@ -280,10 +308,11 @@ def test_non_contiguous_memoryview_avoids_scatter_gather_buffer_error():
 
     parts_conn = _CaptureConn(override_parts=True)
     SfmConnection(parts_conn, Endpoint("local")).send_frame(Prefix(type=Types.DATA, app_id=1), {"h": 1}, non_contig)
-    assert len(parts_conn.parts) == 0
-    assert len(parts_conn.frames) == 1
-    prefix = Prefix.from_bytes(parts_conn.frames[0])
-    assert parts_conn.frames[0][PREFIX_LEN + prefix.header_len :] == non_contig.tobytes()
+    assert len(parts_conn.parts) == 1
+    assert isinstance(parts_conn.parts[0][1], bytes)
+    prefix = Prefix.from_bytes(parts_conn.parts[0][0])
+    assert prefix.length == len(parts_conn.parts[0][0]) + len(non_contig.tobytes())
+    assert parts_conn.parts[0][1] == non_contig.tobytes()
 
     captured_coros = []
 
@@ -332,6 +361,7 @@ def test_aio_conn_read_frame_above_prealloc_limit_completes():
             return out
 
     conn = AioConnection.__new__(AioConnection)
+    conn.handshake_complete = True
     conn.reader = _ChunkReader(view, chunk_size=256 * 1024)
     conn.frame_receiver = None
 
@@ -384,6 +414,7 @@ def test_aio_conn_read_frame_preallocates_bytearray():
     expected[PREFIX_LEN:] = payload
 
     conn = AioConnection.__new__(AioConnection)
+    conn.handshake_complete = True
     conn.reader = _ChunkReader(bytes(expected), chunk_size=7)
     conn.frame_receiver = None
 
@@ -411,6 +442,7 @@ def test_aio_conn_read_frame_4mib_peak_under_6mib():
             return out
 
     conn = AioConnection.__new__(AioConnection)
+    conn.handshake_complete = True
     conn.reader = _BoundedReader(data, chunk_size=64 * 1024)
     conn.frame_receiver = None
 
@@ -519,3 +551,148 @@ def test_tx_task_snapshots_reusable_mutable_short_reads(return_view):
     task.send_loop()
 
     assert sent == [b"abcdef"]
+
+
+def test_aio_conn_pre_handshake_stalled_frame_at_prealloc_limit_does_not_preallocate():
+    prefix_buf = bytearray(PREFIX_LEN)
+    Prefix(length=_PREALLOC_LIMIT, type=Types.DATA).to_buffer(prefix_buf, 0)
+
+    async def read_stalled():
+        reader = asyncio.StreamReader()
+        reader.feed_data(bytes(prefix_buf))
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = reader
+        conn.frame_receiver = None
+        task = asyncio.create_task(conn._async_read_frame())
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        current, peak = tracemalloc.get_traced_memory()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return current, peak
+
+    tracemalloc.start()
+    try:
+        current, peak = asyncio.run(read_stalled())
+    finally:
+        tracemalloc.stop()
+
+    assert current < 256 * 1024
+    assert peak < 256 * 1024
+    assert aio_conn_module._pending_bytes == 0
+
+
+def test_aio_conn_pre_handshake_pending_bytes_cap_rejects_and_releases(monkeypatch):
+    monkeypatch.setattr(aio_conn_module, "_PENDING_BYTES_LIMIT", 1024)
+    payload = b"X" * 2048
+    frame = bytearray(PREFIX_LEN + len(payload))
+    Prefix(length=len(frame), type=Types.DATA).to_buffer(frame, 0)
+    frame[PREFIX_LEN:] = payload
+
+    async def read_over_limit():
+        reader = asyncio.StreamReader()
+        reader.feed_data(bytes(frame))
+        reader.feed_eof()
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = reader
+        conn.frame_receiver = None
+        await conn._async_read_frame()
+
+    with pytest.raises(CommError) as exc_info:
+        asyncio.run(read_over_limit())
+    assert exc_info.value.code == CommError.BAD_DATA
+    assert aio_conn_module._pending_bytes == 0
+
+
+@pytest.mark.parametrize("use_parts", [False, True])
+def test_socket_conn_send_frame_parts_backpressure_timeout(monkeypatch, use_parts):
+    class _WouldBlockSock:
+        def __init__(self):
+            self.closed = False
+
+        def sendmsg(self, buffers, ancdata=(), flags=0):
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+
+        def send(self, view, flags=0):
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+
+        def shutdown(self, _how):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    sock = _WouldBlockSock()
+    conn = SocketConnection.__new__(SocketConnection)
+    conn.name = "test-bp"
+    conn.sock = sock
+    conn.secure = False
+    conn.closing = False
+    conn.send_timeout = 0.05
+    monkeypatch.setattr("nvflare.fuel.f3.drivers.socket_conn.select.select", lambda _r, _w, _x, _t: ([], [sock], []))
+
+    parts = [b"header", b"payload"] if use_parts else [b"single"]
+    with pytest.raises(CommError) as exc_info:
+        conn.send_frame_parts(parts)
+    assert exc_info.value.code == CommError.TIMEOUT
+    assert conn.closing is True
+    assert sock.closed is True
+
+
+def test_sfm_send_frame_normalizes_typed_and_multidim_views():
+    raw = bytes(i % 256 for i in range(4096))
+    typed_view = memoryview(raw).cast("I")
+    two_d_view = memoryview(raw).cast("B", shape=(64, 64))
+    non_contig = memoryview(raw)[::2]
+
+    for view, expected_len in [(typed_view, 4096), (two_d_view, 4096), (non_contig, 2048)]:
+        conn = _CaptureConn(override_parts=True)
+        sfm_conn = SfmConnection(conn, Endpoint("local"))
+        sfm_conn.send_frame(Prefix(type=Types.DATA, app_id=1), None, view)
+        assert len(conn.parts) == 1
+        header_buf, sent_payload = conn.parts[0]
+        prefix = Prefix.from_bytes(header_buf)
+        assert prefix.length == PREFIX_LEN + expected_len
+        assert len(sent_payload) == expected_len
+        assert bytes(sent_payload) == view.tobytes()
+
+
+def test_socket_conn_send_frame_parts_short_write_inside_typed_element_two_frames(monkeypatch):
+    raw = bytes(i % 256 for i in range(4096))
+    typed_payload = memoryview(raw).cast("I")
+    header = bytearray(PREFIX_LEN)
+    Prefix(length=PREFIX_LEN + len(raw), type=Types.DATA, app_id=1).to_buffer(header, 0)
+
+    class _ScriptedSock:
+        def __init__(self):
+            self.sent = bytearray()
+            self.first_write = True
+
+        def sendmsg(self, buffers, ancdata=(), flags=0):
+            flat = b"".join(bytes(b) for b in buffers)
+            n = 21 if self.first_write else len(flat)
+            self.first_write = False
+            self.sent.extend(flat[:n])
+            return n
+
+        def send(self, view, flags=0):
+            data = bytes(view)
+            self.sent.extend(data)
+            return len(data)
+
+    sock = _ScriptedSock()
+    conn = SocketConnection.__new__(SocketConnection)
+    conn.name = "test-typed"
+    conn.sock = sock
+    conn.secure = False
+    conn.closing = False
+    conn.send_timeout = 5.0
+    monkeypatch.setattr("nvflare.fuel.f3.drivers.socket_conn.select.select", lambda _r, _w, _x, _t: ([], [sock], []))
+
+    conn.send_frame_parts([header, typed_payload])
+    conn.send_frame_parts([header, typed_payload])
+
+    expected_frame = bytes(header) + raw
+    assert len(sock.sent) == len(expected_frame) * 2
+    assert bytes(sock.sent) == expected_frame + expected_frame

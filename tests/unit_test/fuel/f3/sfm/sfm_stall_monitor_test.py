@@ -25,7 +25,7 @@ from nvflare.fuel.f3.drivers.driver_params import DriverCap
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.f3.sfm.conn_manager import ConnManager
 from nvflare.fuel.f3.sfm.constants import HandshakeKeys, Types
-from nvflare.fuel.f3.sfm.heartbeat_monitor import HeartbeatMonitor
+from nvflare.fuel.f3.sfm.heartbeat_monitor import DEFAULT_HANDSHAKE_TIMEOUT, HeartbeatMonitor
 from nvflare.fuel.f3.sfm.prefix import Prefix
 from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
 from nvflare.fuel.utils.config_service import ConfigService
@@ -833,3 +833,29 @@ class TestFix3OnlyRecovery:
             monitor._check_heartbeat()
             assert conn.close.called is False
             assert sender.is_alive()
+
+
+def test_heartbeat_monitor_force_closes_stalled_handshake_once():
+    conn = FakeSfmConn(stall_sec=0, last_activity=0)
+    conn.sfm_endpoint = None
+    conn.created_at = 100.0
+    conn.handshake_timeout_triggered = False
+
+    completed = FakeSfmConn(stall_sec=0, last_activity=0)
+    completed.created_at = 100.0
+    completed.handshake_timeout_triggered = False
+
+    monitor = HeartbeatMonitor({"stalled": conn, "ready": completed})
+    monitor.curr_time = 100.0 + DEFAULT_HANDSHAKE_TIMEOUT - 1.0
+    monitor._check_heartbeat()
+    assert not conn.conn.force_close.called
+    assert not completed.conn.force_close.called
+
+    monitor.curr_time = 100.0 + DEFAULT_HANDSHAKE_TIMEOUT + 1.0
+    monitor._check_heartbeat()
+    assert conn.conn.force_close_called.wait(WAIT_TIMEOUT)
+    assert conn.conn.force_close.call_count == 1
+    assert not completed.conn.force_close.called
+
+    monitor._check_heartbeat()
+    assert conn.conn.force_close.call_count == 1

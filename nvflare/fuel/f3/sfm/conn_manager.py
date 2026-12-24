@@ -468,14 +468,17 @@ class ConnManager(ConnMonitor):
                     # READY may arrive before the concurrent handshake task finishes attaching the endpoint.
                     log.debug("Ignoring DATA before endpoint attachment")
                     return
-                if prefix.length > PREFIX_LEN + prefix.header_len:
-                    payload = mv[PREFIX_LEN + prefix.header_len :]
-                else:
-                    payload = None
-
-                message = Message(headers, payload)
                 receiver = self.receivers.get(prefix.app_id)
                 if receiver:
+                    if prefix.length > PREFIX_LEN + prefix.header_len:
+                        if getattr(receiver, "accepts_memoryview", False):
+                            payload = mv[PREFIX_LEN + prefix.header_len :]
+                        else:
+                            payload = frame[PREFIX_LEN + prefix.header_len :]
+                    else:
+                        payload = None
+
+                    message = Message(headers, payload)
                     receiver.process_message(sfm_conn.sfm_endpoint.endpoint, sfm_conn.conn, prefix.app_id, message)
                 else:
                     log.debug(f"No receiver registered for App ID {prefix.app_id}, message ignored")
@@ -584,6 +587,7 @@ class ConnManager(ConnMonitor):
             evicted = sfm_endpoint.add_connection(sfm_conn)
             sfm_endpoint.endpoint = endpoint
             sfm_conn.sfm_endpoint = sfm_endpoint
+            sfm_conn.conn.handshake_complete = True
             self.sfm_endpoints[endpoint_name] = sfm_endpoint
 
         try:

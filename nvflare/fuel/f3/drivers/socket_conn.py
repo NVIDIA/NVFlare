@@ -130,12 +130,20 @@ class SocketConnection(Connection):
         self._send_parts_with_timeout((frame,), timeout_sec)
 
     def _send_parts_with_timeout(self, parts: Sequence[BytesAlike], timeout_sec: float):
-        views = [p if isinstance(p, memoryview) else memoryview(p) for p in parts if len(p)]
+        views = []
+        for p in parts:
+            if isinstance(p, memoryview):
+                mv = p.cast("B") if p.c_contiguous else memoryview(bytes(p))
+            else:
+                mv = memoryview(p)
+            if len(mv):
+                views.append(mv)
         if not views:
             return
 
         deadline = time.monotonic() + timeout_sec
         use_sendmsg = len(views) > 1 and not self.secure and hasattr(self.sock, "sendmsg")
+        dontwait = getattr(socket, "MSG_DONTWAIT", 0) if not self.secure else 0
         idx = 0
         while idx < len(views):
             remaining = deadline - time.monotonic()
@@ -146,7 +154,21 @@ class SocketConnection(Connection):
             if not writable:
                 raise CommError(CommError.TIMEOUT, f"send_frame timeout after {timeout_sec} seconds on {self.name}")
 
-            sent = self.sock.sendmsg(views[idx:]) if use_sendmsg else self.sock.send(views[idx])
+            try:
+                if use_sendmsg:
+                    sent = self.sock.sendmsg(views[idx:], [], dontwait) if dontwait else self.sock.sendmsg(views[idx:])
+                elif dontwait:
+                    sent = self.sock.send(views[idx], dontwait)
+                else:
+                    # shortcut: SSLSocket forbids MSG_DONTWAIT; changing shared socket timeout breaks concurrent read_into
+                    sent = self.sock.send(views[idx])
+            except BlockingIOError:
+                continue
+            except OSError as ex:
+                if ex.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    continue
+                raise
+
             if sent <= 0:
                 raise CommError(CommError.CLOSED, f"Connection {self.name} is closed while sending")
 
