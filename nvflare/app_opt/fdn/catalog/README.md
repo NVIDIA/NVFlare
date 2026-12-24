@@ -35,6 +35,8 @@ Use this form for an importer and source identity verified to read metadata only
 
 Site credentials use dataset-scoped secret bindings. SQL accepts `username` and `password`; Unity Catalog accepts a bearer `token`. Site-wide `usage.catalog.limits` sets a shared deadline, call allowance and record allowance. Schema discovery runs in a site-local worker. The executor stops and reaps the worker at the deadline, then returns completed datasets. Site replies have a 16 MiB JSON limit. Source permissions and the configured metadata selection determine what the Study can discover.
 
+During Parquet directory discovery, FLARE skips linked directories and rejects symbolic links named `*.parquet`, including partition files. Use regular files under the approved directory. The Parquet importer can report a STRUCT or LIST without its child fields. Missing child types are unknown.
+
 The validator uses [Bitol’s released ODCS 3.2.0 schema](https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/schema/odcs-json-schema-v3.2.0.json). The CSV, PostgreSQL, Unity, Parquet and SQL importers ship with the optional MIT-licensed `datacontract-cli` package.
 
 For discovery, read limits apply to importer calls and returned records. Upstream calls can execute multiple database statements or API requests internally. PostgreSQL uses its information schema, which requires privileges on the selected tables. Local database file import accepts table DDL; it does not reflect views.
