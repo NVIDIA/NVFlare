@@ -491,7 +491,11 @@ class StatisticsController(Controller):
 
                     if statistic == StC.STATS_HISTOGRAM:
                         hist: Histogram = self.global_statistics[statistic][ds][feature_name]
-                        result[feature_name][statistic][StC.GLOBAL][ds] = hist.bins
+                        # the global bins are rounded like the site bins, so a client and
+                        # the global report describe the same edges at the same precision
+                        result[feature_name][statistic][StC.GLOBAL][ds] = (
+                            StatisticsController._apply_histogram_precision(hist.bins, self.precision)
+                        )
                     elif statistic == StC.STATS_QUANTILE:
                         quantiles = self.global_statistics[statistic][ds][feature_name]
                         result[feature_name][statistic][StC.GLOBAL][ds] = quantiles
@@ -504,16 +508,38 @@ class StatisticsController(Controller):
 
     @staticmethod
     def _apply_histogram_precision(bins: List[Bin], precision) -> List[Bin]:
-        buckets = []
-        for bucket in bins:
-            buckets.append(
-                Bin(
-                    round(bucket.low_value, precision),
-                    round(bucket.high_value, precision),
-                    bucket.sample_count,
-                )
-            )
-        return buckets
+        """Round the edges of every bin, unless rounding makes two of them meet.
+
+        Rounding each edge on its own can give two neighbouring edges the same value,
+        which saves a bin of zero width (e.g. ``(0.01, 0.01, 100)``) and hides the
+        samples it holds. It can also make a bin's upper edge reach the next bin's lower
+        edge when the reported bins do not touch, e.g. ``(0, 1)`` followed by ``(2, 3)``
+        rounded to whole numbers, which would count the samples of ``(1, 2)`` in a range
+        no client ever reported. Every bin therefore keeps its own upper edge, and the
+        reported edges are kept as they are whenever any two of them collide after
+        rounding.
+        """
+        if not bins:
+            return []
+
+        rounded = [(round(bucket.low_value, precision), round(bucket.high_value, precision)) for bucket in bins]
+        collides = any(low_value >= high_value for low_value, high_value in rounded)
+        if not collides:
+            for bucket, (_, high_value), next_bucket, (next_low_value, _) in zip(bins, rounded, bins[1:], rounded[1:]):
+                # bins that do not share an edge must neither overlap nor lose the gap between them
+                if high_value > next_low_value:
+                    collides = True
+                    break
+                if high_value == next_low_value and bucket.high_value != next_bucket.low_value:
+                    collides = True
+                    break
+
+        if collides:
+            return [Bin(bucket.low_value, bucket.high_value, bucket.sample_count) for bucket in bins]
+
+        return [
+            Bin(low_value, high_value, bucket.sample_count) for (low_value, high_value), bucket in zip(rounded, bins)
+        ]
 
     @staticmethod
     def _get_target_statistics(statistic_configs: dict, ordered_statistics: list) -> List[StatisticConfig]:
