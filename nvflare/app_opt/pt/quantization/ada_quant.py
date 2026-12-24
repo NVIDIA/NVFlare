@@ -36,7 +36,7 @@ class AdaQuantizer:
 
     def quantize(self, values_tensor: torch.Tensor) -> tuple[Union[torch.Tensor, np.ndarray], dict]:
         old_values_tensor = values_tensor
-        values_tensor = values_tensor.to(dtype=torch.float64).view(-1)
+        values_tensor = values_tensor.to(dtype=torch.float64).reshape(-1)
         offset = self.get_offset(values_tensor)
         values_tensor = values_tensor + offset
         res = self.get_number_of_quantization_levels(
@@ -81,6 +81,13 @@ class AdaQuantizer:
     def dequantized(self, quantized_tensor: torch.Tensor, quant_state: dict) -> torch.Tensor:
         offset = quant_state["offset"]
         if "norm" not in quant_state:
+            if (
+                quant_state.keys() != {"offset", "tensor_shape"}
+                or quantized_tensor.dtype != torch.bool
+                or quantized_tensor.shape != (1,)
+                or quantized_tensor.item()
+            ):
+                raise ValueError("Invalid AdaQuant constant encoding")
             return torch.zeros(quant_state["tensor_shape"], dtype=torch.float64) - offset
         norm = quant_state["norm"]
         quantization_level = quant_state["quantization_level"]

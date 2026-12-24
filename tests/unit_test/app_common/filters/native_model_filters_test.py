@@ -551,6 +551,68 @@ def test_native_adaquant_round_trips_small_weight_differences(backend):
         ModelDequantizer().process(shareable, fl_ctx)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+def test_native_adaquant_rejects_missing_norm_and_round_trips_constant(backend, isolated_fobs):
+    torch = pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+    from nvflare.fuel.utils import fobs
+
+    fobs.register(TensorDecomposer)
+    varying = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    constant = np.full((2, 3), 2.0, dtype=np.float32)
+    params = {"varying": varying, "constant": constant}
+    if backend == "torch":
+        params = {name: torch.from_numpy(value) for name, value in params.items()}
+    shareable = FLModelUtils.to_dxo(FLModel(params=params)).to_shareable()
+    ctx = FLContext()
+    ModelQuantizer("adaquant").process(shareable, ctx)
+    wire = shareable.to_bytes()
+
+    complete = Shareable.from_bytes(wire)
+    ModelDequantizer().process(complete, ctx)
+    decoded = FLModelUtils.from_shareable(complete).params
+    np.testing.assert_array_equal(np.asarray(decoded["constant"]), constant)
+    np.testing.assert_allclose(np.asarray(decoded["varying"]), varying, atol=0.008)
+
+    incomplete = Shareable.from_bytes(wire)
+    state = from_shareable(incomplete).data["meta"]["quant_state"]["varying"]
+    del state["norm"]
+    with pytest.raises(ValueError, match="Invalid AdaQuant constant encoding"):
+        ModelDequantizer().process(incomplete, ctx)
+    encoded = from_shareable(incomplete)
+    assert encoded.data["meta"][MetaKey.PROCESSED_ALGORITHM] == "adaquant"
+    assert encoded.get_filter_history() == ["ModelQuantizer"]
+
+
+def test_native_adaquant_round_trips_channels_last_weight(isolated_fobs):
+    torch = pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+    from nvflare.fuel.utils import fobs
+
+    fobs.register(TensorDecomposer)
+    layer = torch.nn.Conv2d(3, 4, 3, bias=False).to(memory_format=torch.channels_last)
+    with torch.no_grad():
+        layer.weight.copy_(torch.linspace(-0.5, 0.5, layer.weight.numel()).reshape(layer.weight.shape))
+    params = layer.state_dict()
+    expected = params["weight"]
+    assert expected.is_contiguous(memory_format=torch.channels_last)
+    assert not expected.is_contiguous()
+
+    shareable = FLModelUtils.to_dxo(FLModel(params=params)).to_shareable()
+    ctx = FLContext()
+    ModelQuantizer("adaquant").process(shareable, ctx)
+    state = from_shareable(shareable).data["meta"]["quant_state"]["weight"]
+    assert state["quantization_level"] > 0
+    wire = Shareable.from_bytes(shareable.to_bytes())
+    ModelDequantizer().process(wire, ctx)
+    decoded = FLModelUtils.from_shareable(wire).params["weight"]
+    torch.testing.assert_close(decoded, expected, atol=0.5 / state["quantization_level"] + 1e-7, rtol=0)
+
+
 def test_native_float16_round_trips_zero_dimensional_numpy_parameter():
     pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
     from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
