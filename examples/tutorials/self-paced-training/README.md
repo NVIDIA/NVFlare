@@ -100,7 +100,7 @@ Federated Learning (FL) enables decentralized model training while preserving da
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
-Explore training algorithms and language models, then use NVFlare 2.10 to build custom workflows and train federated XGBoost models. The low-level API and XGBoost recordings follow the earlier 2.6 course.
+Explore training algorithms and language models, then build custom workflows and train federated XGBoost models. The [setup and lesson guide](./part-4_advanced_federated_learning/README.md) covers hardware, environments and the original course recordings.
 
 #### What You'll Learn
 
