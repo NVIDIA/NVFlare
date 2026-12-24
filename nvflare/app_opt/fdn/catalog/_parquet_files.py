@@ -52,6 +52,12 @@ def table_files(root: Path, deadline: float, spend) -> list[tuple[str, list[Path
                 # _temporary and _SUCCESS, Hive's .hive-staging, and editor or OS files.
                 if path.name.startswith((".", "_")):
                     continue
+                # is_file() follows links. A linked part could publish metadata from outside
+                # the configured directory. Reject the read instead of publishing a subset.
+                if path.is_symlink():
+                    if path.suffix == ".parquet":
+                        raise CatalogSourceError("dataset contains a symbolic link to a Parquet part")
+                    continue
                 yield path
         except OSError:
             # unreadable, or removed during the walk; never the raw error, which names a local path
@@ -72,11 +78,11 @@ def table_files(root: Path, deadline: float, spend) -> list[tuple[str, list[Path
             parts = []
             add(parts, child)
             tables.append((child.stem, parts))
-        elif child.is_dir() and not child.is_symlink():
+        elif child.is_dir():
             parts, pending = [], [child]
             while pending:
                 for part in children(pending.pop()):
-                    if part.is_dir() and not part.is_symlink():
+                    if part.is_dir():
                         pending.append(part)
                     elif part.suffix == ".parquet" and part.is_file():
                         add(parts, part)

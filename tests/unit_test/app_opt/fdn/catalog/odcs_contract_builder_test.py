@@ -186,6 +186,28 @@ def test_postgres_import_connects_with_the_dataset_credential(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("relative", ["nominal.parquet", "visits/year=2026/part.parquet"])
+def test_parquet_discovery_rejects_file_links_without_publishing_a_partial_schema(tmp_path, relative):
+    pytest.importorskip("datacontract")
+    arrow = pytest.importorskip("pyarrow")
+    parquet = pytest.importorskip("pyarrow.parquet")
+    from nvflare.app_common.fdn.catalog.site.source_error import CatalogSourceError
+
+    root = tmp_path / "approved"
+    link = root / relative
+    link.parent.mkdir(parents=True)
+    outside = tmp_path / "outside.parquet"
+    parquet.write_table(arrow.table({"internal_only": [1]}), outside)
+    parquet.write_table(arrow.table({"id": [1]}), root / "safe.parquet")
+    link.symlink_to(outside)
+    dataset, secret = dataset_config(path=root)
+
+    with pytest.raises(CatalogSourceError, match="symbolic link") as error:
+        build_odcs_contract(dataset, secret, ReadBudget(LIMITS), site="one")
+    assert str(tmp_path) not in str(error.value)
+    assert outside.name not in str(error.value)
+
+
 def test_partition_parts_must_have_matching_imported_schemas(tmp_path):
     pytest.importorskip("datacontract")
     arrow = pytest.importorskip("pyarrow")
