@@ -1,69 +1,17 @@
-# Advanced topics in federated learning
+# Advanced federated learning
 
-[Introduction](part-4_introduction.ipynb) · [Algorithms and workflows](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) · [Federated LLM training](chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb) · [Full course outline](../README.md)
+[Introduction](part-4_introduction.ipynb) · [Full course outline](../README.md)
 
-Chapter 7 uses CIFAR-10 to compare federated algorithms and workflows. Chapter 8 starts with named entity recognition and then covers fine-tuning and transferring large language models. The notebooks use the [NVFlare 2.10 Recipe API](https://nvflare.readthedocs.io/en/main/user_guide/data_scientist_guide/recipe_api.html).
+Choose a topic and open its introduction. Each chapter folder contains the notebooks and supporting files. Use the setup instructions for your checkout. The [original recordings and course materials](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) follow NVFlare 2.6.
+
+| Topic | What you will do | Chapter folder |
+| --- | --- | --- |
+| [Algorithms and workflows](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) | Compare algorithms on CIFAR-10. Complete private set intersection before split learning. | [Algorithms](chapter-7_algorithms_and_workflows/) |
+| [Federated language models](chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb) | Train BERT, fine-tune GPT-Neo and compare model transfers. | [Language models](chapter-8_federated_LLM_training/) |
+| [Low-level APIs](chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb) | Build a controller and executor, exchange tasks and implement peer communication. | [Components](chapter-9_flare_low_level_apis/) |
+| [Federated XGBoost](chapter-10_federated_XGBoost/10.0_introduction/introduction.ipynb) | Compare horizontal and vertical training and examine how encryption protects intermediate results. | [XGBoost](chapter-10_federated_XGBoost/) |
 
 ## Before you run
 
-| Lessons | Data and hardware |
-| --- | --- |
-| TensorFlow algorithms | CIFAR-10 and a CUDA GPU for the eight-client comparison |
-| PyTorch workflows | CIFAR-10 and two simulated sites. A GPU speeds up training. Run private set intersection (PSI) before split learning. |
-| Named entity recognition | NCBI disease corpus, pretrained BERT and a GPU |
-| Supervised fine-tuning, LoRA and quantization | GPT-Neo-1.3B, Dolly and OpenAssistant. The original experiments used a 48 GB RTX 6000 Ada with bfloat16 support. |
-| Object streaming | GPT-Neo-1.3B, Linux with `free`, and enough RAM and disk space for the full model. The original regular transfer peaked at about 42 GB of host memory. |
-
-### Set up a notebook kernel
-
-Use Linux with Python 3.11 or 3.12 for the full course. From the root of the NVFlare checkout, create an environment for the lessons you plan to run. Use separate environments for TensorFlow and PyTorch to keep their GPU dependencies independent.
-
-```bash
-python3 -m venv .venv-advanced
-source .venv-advanced/bin/activate
-python -m pip install --upgrade pip
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . jupyterlab
-course=examples/tutorials/self-paced-training/part-4_advanced_federated_learning
-python -m jupyterlab "$course/part-4_introduction.ipynb"
-```
-
-For a published release, replace the editable install with `python -m pip install "nvflare>=2.10.0.dev0,<2.11" jupyterlab`. Select the environment as the kernel and open each lesson in its own directory.
-
-The notebook install cells use `requirements-lesson.txt` for the additional packages so they leave your NVFlare installation in place. Each lesson’s `requirements.txt` includes NVFlare for a standalone release install. Restart the kernel after installation if prompted.
-
-The simulations use local ports and write results under `/tmp/nvflare` by default. Copy results you want to keep before repeating a run.
-
-### Inspect or run a recipe from the terminal
-
-From the directory containing the linked job script, run `python job.py --export --export-dir ./exports` to inspect the generated configuration. Follow the notebook’s data preparation and training steps before running the experiment. The [cyclic](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.2_cyclic/code/README.md) and [Swarm](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.3_swarm_learning/code/README.md) lessons each include a `code/` directory. You can copy either lesson folder and run it independently.
-
-## Chapter 7 · Federated learning algorithms and workflows
-
-[Chapter introduction](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) · [Chapter guide](chapter-7_algorithms_and_workflows/README.md) · [Videos](chapter-7_algorithms_and_workflows/video.md)
-
-| Lesson | Experiment |
-| --- | --- |
-| [Workflows and controllers](chapter-7_algorithms_and_workflows/07.1_workflows/different_workflow_patterns.ipynb) | Inspect the server configuration generated by a FedAvg recipe. |
-| [Advanced algorithms](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.1_advanced_algos/advanced_fl_algorithms.ipynb) | Vary the CIFAR-10 class distribution across eight clients. Compare FedAvg, FedOpt and SCAFFOLD. |
-| [Cyclic weight transfer](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.2_cyclic/cyclic_weight_transfer_example.ipynb) | Run server-controlled and client-controlled cyclic training. |
-| [Swarm learning](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.3_swarm_learning/swarm_learning.ipynb) | Aggregate at the clients and evaluate the models across sites. |
-| [Private set intersection](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.4_split_learning/federated_private_set_intersection.ipynb) | Find the 10,000 records shared by the image and label sites. |
-| [Split learning](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.4_split_learning/split_learning.ipynb) | Use the PSI results to align records and train both halves of a convolutional network. |
-| [Recap](chapter-7_algorithms_and_workflows/07.3_recap/recap.ipynb) | Review the algorithms and workflows. |
-
-## Chapter 8 · Federated language models
-
-[Chapter introduction](chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb) · [Chapter guide](chapter-8_federated_LLM_training/README.md) · [Videos](chapter-8_federated_LLM_training/video.md)
-
-| Lesson | Experiment |
-| --- | --- |
-| [Federated NLP with BERT](chapter-8_federated_LLM_training/08.1_fed_bert/federated_nlp_with_bert.ipynb) | Train on four sites and measure precision, recall and F1 for disease names. |
-| [Supervised fine-tuning](chapter-8_federated_LLM_training/08.2_llm_sft/LLM_SFT.ipynb) | Compare centralized, iterative and federated training with the Hugging Face Trainer. |
-| [Parameter-efficient fine-tuning](chapter-8_federated_LLM_training/08.3_llm_peft/LLM_PEFT.ipynb) | Train LoRA adapters on Dolly and OpenAssistant and compare with centralized baselines. |
-| [Quantization](chapter-8_federated_LLM_training/08.4_llm_quantization/LLM_quantization.ipynb) | Compare 16-, 8- and 4-bit messages and direct tensor communication. |
-| [Object streaming](chapter-8_federated_LLM_training/08.5_llm_streaming/LLM_streaming.ipynb) | Compare peak memory and elapsed time for regular, container and file transfers. |
-| [Recap](chapter-8_federated_LLM_training/08.6_recap/recap.ipynb) | Review training and communication choices. |
-
-## More in Part 4
-
-The videos show the original course experiments. Follow the notebooks for current APIs and commands. [Chapter 9 on low-level APIs](chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb) and [Chapter 10 on XGBoost](chapter-10_federated_XGBoost/10.0_introduction/introduction.ipynb) still use earlier APIs. The [archived course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) is also available.
+- Check the training lesson's GPU, memory and data requirements first. Keep TensorFlow and PyTorch in separate environments.
+- The low-level API and XGBoost exercises for NVFlare 2.10 run on a CPU with synthetic records. Open each chapter folder for setup commands. Use separate environments for PyTorch and XGBoost to avoid conflicting OpenMP libraries on macOS.

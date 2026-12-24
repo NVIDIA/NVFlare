@@ -15,6 +15,7 @@
 """Compare TensorFlow algorithms using the same CIFAR-10 partition at each site."""
 
 import argparse
+import math
 import os
 from pathlib import Path
 
@@ -38,7 +39,7 @@ RECIPES = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--algo", choices=RECIPES, default="fedavg")
-    parser.add_argument("--fedprox_mu", type=float, default=0.0)
+    parser.add_argument("--fedprox_mu", type=float, default=0.01, help="FedProx penalty coefficient (default: 0.01)")
     parser.add_argument("--n_clients", type=int, default=8)
     parser.add_argument("--num_rounds", type=int, default=50)
     parser.add_argument("--batch_size", type=int, default=64)
@@ -47,6 +48,8 @@ def main():
     parser.add_argument("--workspace", default="/tmp")
     parser.add_argument("--gpu", default=None)
     args = parser.parse_args()
+    if args.algo == "fedprox" and (not math.isfinite(args.fedprox_mu) or args.fedprox_mu <= 0):
+        parser.error("--fedprox_mu must be finite and positive for FedProx")
 
     workspace = Path(args.workspace).resolve()
     clients = 1 if args.algo == "centralized" else args.n_clients

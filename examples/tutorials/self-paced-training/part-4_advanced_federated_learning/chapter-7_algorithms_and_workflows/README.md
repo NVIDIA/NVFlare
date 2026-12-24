@@ -2,7 +2,9 @@
 
 Use CIFAR-10 to compare training algorithms and explore how sites exchange model updates. Complete private set intersection before split learning. The two lessons share the same record IDs.
 
-[Setup and hardware requirements](../README.md) · [Videos](video.md)
+[Setup and hardware requirements](../training.md) · [Videos](video.md)
+
+To try FedProx in the TensorFlow algorithms lesson, run `python job.py --algo fedprox` in the lesson directory. Each site penalizes drift from the received model with `--fedprox_mu` (default 0.01). Use `--algo fedavg` for the comparison without the penalty.
 
 ## Lessons
 
