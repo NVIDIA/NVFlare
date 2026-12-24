@@ -615,16 +615,17 @@ def test_native_adaquant_round_trips_channels_last_weight(isolated_fobs):
 
 @pytest.mark.parametrize("dtype", [np.float16, np.float32])
 def test_native_percentile_privacy_round_trips_zero_dimensional_numpy_parameter(dtype, isolated_fobs):
-    expected = np.array(0.8, dtype=dtype)
-    shareable = FLModelUtils.to_dxo(FLModel(params={"w": expected})).to_shareable()
-    PercentilePrivacy().process(shareable, FLContext())
+    original = np.array(0.8, dtype=dtype)
+    shareable = FLModelUtils.to_dxo(FLModel(params={"w": original})).to_shareable()
+    PercentilePrivacy(gamma=0.01).process(shareable, FLContext())
 
     decoded = Shareable.from_bytes(shareable.to_bytes())
     value = FLModelUtils.from_shareable(decoded).params["w"]
     assert isinstance(value, np.ndarray)
     assert value.shape == ()
-    assert value.dtype == expected.dtype
-    np.testing.assert_array_equal(value, expected)
+    assert value.dtype == original.dtype
+    np.testing.assert_array_equal(value, np.array(0.01, dtype=dtype))
+    np.testing.assert_array_equal(original, np.array(0.8, dtype=dtype))
 
 
 def test_native_float16_round_trips_zero_dimensional_numpy_parameter():
