@@ -83,7 +83,9 @@ class PercentilePrivacy(ModelParameterFilter):
         for name in delta_w:
             diff_w = delta_w[name]
             if np.ndim(diff_w) == 0:  # single scalar, no clipping
-                delta_w[name] = diff_w * total_steps
+                value = diff_w * total_steps
+                original = model_diff[name]
+                delta_w[name] = np.asarray(value, dtype=original.dtype) if isinstance(original, np.ndarray) else value
                 continue
             selector = (diff_w > -cutoff) & (diff_w < cutoff)
             diff_w[selector] = 0.0

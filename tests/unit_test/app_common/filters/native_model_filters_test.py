@@ -613,6 +613,20 @@ def test_native_adaquant_round_trips_channels_last_weight(isolated_fobs):
     torch.testing.assert_close(decoded, expected, atol=0.5 / state["quantization_level"] + 1e-7, rtol=0)
 
 
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+def test_native_percentile_privacy_round_trips_zero_dimensional_numpy_parameter(dtype, isolated_fobs):
+    expected = np.array(0.8, dtype=dtype)
+    shareable = FLModelUtils.to_dxo(FLModel(params={"w": expected})).to_shareable()
+    PercentilePrivacy().process(shareable, FLContext())
+
+    decoded = Shareable.from_bytes(shareable.to_bytes())
+    value = FLModelUtils.from_shareable(decoded).params["w"]
+    assert isinstance(value, np.ndarray)
+    assert value.shape == ()
+    assert value.dtype == expected.dtype
+    np.testing.assert_array_equal(value, expected)
+
+
 def test_native_float16_round_trips_zero_dimensional_numpy_parameter():
     pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
     from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
