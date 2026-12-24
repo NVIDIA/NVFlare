@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -379,6 +380,25 @@ class TestGetStudyDatasetConfig:
 
 
 class TestKubernetesStudyPart:
+    def test_dataset_order_changes_revision_only_for_the_selected_study(self, tmp_path):
+        original = parse(CONFIG)
+        reordered = deepcopy(CONFIG)
+        study = reordered["studies"]["oncology"]
+        study["datasets"] = dict(reversed(study["datasets"].items()))
+
+        site = write_site_file(tmp_path, reordered)
+        snapshot = load_study_config(str(site), "oncology", missing_ok=False)
+        job = parse(yaml.safe_load(extract_study_config(str(site), "oncology")))
+        assert snapshot.list_datasets() == job.list_datasets() == ["ehr", "clinical_records"]
+        assert snapshot.revision == job.revision
+        assert snapshot.revision != original.revision
+        assert parse(reordered, "other").revision == parse(CONFIG, "other").revision
+
+    def test_revision_ignores_option_key_order(self):
+        first = with_dataset(type="sql", uri="postgresql://db/x", options={"schema": "public", "tables": ["visits"]})
+        second = with_dataset(type="sql", uri="postgresql://db/x", options={"tables": ["visits"], "schema": "public"})
+        assert parse(first).revision == parse(second).revision
+
     def test_holds_only_the_jobs_study_and_site_usage(self, tmp_path):
         other = {
             **CONFIG,

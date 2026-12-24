@@ -335,7 +335,7 @@ def parse_study_config(data, study: str, source: str, revision: str | None = Non
         if name == study:
             selected, selected_secrets = datasets, secrets
     if revision is None:
-        revision = _revision(_study_part(data, study))
+        revision = _revision(_study_part(data, study), list(selected))
     return DatasetConfigAPI(study, selected, selected_secrets, _freeze(site_usage), revision)
 
 
@@ -379,9 +379,11 @@ def _canonical(value):
     return ["other", type(value).__name__, repr(value)]  # e.g. a YAML date
 
 
-def _revision(part: dict) -> str:
+def _revision(part: dict, dataset_order: list[str]) -> str:
     """A hash of the content a job sees, so a site file and the Kubernetes copy of the same Study agree."""
-    return hashlib.sha256(json.dumps(_canonical(part)).encode("utf-8")).hexdigest()
+    # Mapping order is normally immaterial, but list_datasets() exposes the site's read order.
+    content = json.dumps([_canonical(part), dataset_order])
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 _INVALID_FOR_JOB = "the site's dataset configuration is invalid; the reason is in the site's log"
