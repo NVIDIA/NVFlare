@@ -1,9 +1,2 @@
 nvflare>=2.10.0.dev0,<2.11
-torch>=2.6
-torchvision
-tensorboard
-transformers==4.56.1
-pandas~=2.3; python_version < "3.15"
-pandas>=3.0; python_version >= "3.15"
-seqeval
-gdown>=5.2,<6
+-r requirements-lesson.txt

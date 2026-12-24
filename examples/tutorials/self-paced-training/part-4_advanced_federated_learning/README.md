@@ -22,12 +22,16 @@ Use Linux with Python 3.11 or 3.12 for the full course. From the root of the NVF
 python3 -m venv .venv-advanced
 source .venv-advanced/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e . jupyterlab
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e . jupyterlab
 course=examples/tutorials/self-paced-training/part-4_advanced_federated_learning
 python -m jupyterlab "$course/part-4_introduction.ipynb"
 ```
 
-Select this environment as the kernel. Open a lesson in its own directory and install the requirements listed there. Restart the kernel after installation if prompted. The simulations use local ports and write results under `/tmp/nvflare` by default. Copy results you want to keep before repeating a run.
+For a published release, replace the editable install with `python -m pip install "nvflare>=2.10.0.dev0,<2.11" jupyterlab`. Select the environment as the kernel and open each lesson in its own directory.
+
+The notebook install cells use `requirements-lesson.txt` for the additional packages so they leave your NVFlare installation in place. Each lesson’s `requirements.txt` includes NVFlare for a standalone release install. Restart the kernel after installation if prompted.
+
+The simulations use local ports and write results under `/tmp/nvflare` by default. Copy results you want to keep before repeating a run.
 
 ### Inspect or run a recipe from the terminal
 

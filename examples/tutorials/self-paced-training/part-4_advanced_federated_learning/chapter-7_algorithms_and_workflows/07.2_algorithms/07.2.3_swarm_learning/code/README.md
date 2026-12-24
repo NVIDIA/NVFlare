@@ -4,7 +4,7 @@ Two sites train a classifier and aggregate updates at a client. Each site then e
 
 ## Install
 
-Keep the lesson folder together. From this `code/` directory, use a virtual environment with the matching NVFlare 2.10 installation and run `python -m pip install -r ../requirements.txt`. CPU training works. A CUDA GPU is optional.
+Keep the lesson folder together. From this `code/` directory, run `python -m pip install -r ../requirements.txt` for a 2.10 release. If you installed NVFlare from an editable checkout, run `python -m pip install -r ../requirements-lesson.txt` to keep that checkout. CPU training works. A CUDA GPU is optional.
 
 ## Code Structure
 
