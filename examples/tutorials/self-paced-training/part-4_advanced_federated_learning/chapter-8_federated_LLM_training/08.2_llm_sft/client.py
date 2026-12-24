@@ -70,7 +70,6 @@ def main():
         help="message mode, numpy or tensor, default to numpy",
     )
     parser.add_argument("--local_epoch", type=int, default=1)
-    parser.add_argument("--clean_up", type=int, default=0)
     args = parser.parse_args()
 
     # Dataset
@@ -192,15 +191,8 @@ def main():
             resume_from_checkpoint_folder = trainer_utils.get_last_checkpoint(trainer.args.output_dir)
             # Replace the Trainer's weights in its own checkpoint format, retaining optimizer state.
             trainer.save_model(resume_from_checkpoint_folder)
-            # increment num_train_epochs so that the trainer will continue training
-            if args.clean_up:
-                # runner got cleaned up, set num_train_epochs with curr_round
-                trainer.args.num_train_epochs = (curr_round + 1) * args.local_epoch
-            else:
-                # runner still alive, increment num_train_epochs with local_epoch
-                trainer.args.num_train_epochs += args.local_epoch
-            print(f"Increment num_train_epochs to {trainer.args.num_train_epochs}")
-            # continue training
+            # Trainer resumes against a cumulative target, even if the simulator restarted this client.
+            trainer.args.num_train_epochs = (curr_round + 1) * args.local_epoch
             trainer.train(resume_from_checkpoint=True)
 
         # compose output model to send back to server
