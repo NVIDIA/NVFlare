@@ -15,10 +15,10 @@ python -m pip install --upgrade pip
 course=examples/tutorials/self-paced-training/part-3_security_and_privacy
 ```
 
-For **development notebooks**, install the checkout and [course requirements](requirements.txt) together. `NVFL_BASE_VERSION` supplies version metadata for archives without Git tags. It does not select a source revision.
+For **development notebooks**, install the local source with the PyTorch and HE extras, plus Opacus and Matplotlib. `NVFL_BASE_VERSION` supplies fallback metadata for source archives. Git checkouts use their own version metadata.
 
 ```bash
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$course/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e ".[PT,HE]" "opacus>=1.5,<2" matplotlib
 ```
 
 For a **published 2.10 release**, use its matching notebooks and run `python -m pip install -r "$course/requirements.txt"` in place of the development install. The requirements include NVFlare.

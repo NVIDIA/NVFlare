@@ -47,7 +47,7 @@ Both runs produce `[0.875, 0.5833, 0.3889]` in each site’s `simulate_job/curve
 python job.py --encrypted --export --export-dir ./exported
 ```
 
-Inspect the generated job under `exported/`. The encrypted export omits the temporary contexts and depends on the simulator host's shared directory. For a deployment with separately provisioned contexts, follow the [Kaplan–Meier example](../../../../../../../advanced/kaplan-meier-he).
+Use the encrypted export under `exported/` for inspection. It omits the temporary TenSEAL contexts that `python job.py --encrypted` creates for the simulator. Running the package directly requires `SURVIVAL_CONTEXT_DIR` in each process. The server reads `server.tenseal` (public context) and each client reads `client.tenseal` (contains the secret key). Keep the client context off the server and out of the job package. For deployment, follow the [Kaplan–Meier example](../../../../../../../advanced/kaplan-meier-he).
 
 ## Next Steps
 

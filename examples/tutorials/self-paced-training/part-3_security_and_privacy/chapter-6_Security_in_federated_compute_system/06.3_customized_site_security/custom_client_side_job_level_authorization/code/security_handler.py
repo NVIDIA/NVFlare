@@ -22,7 +22,7 @@ class JobPolicy(FLComponent):
     def handle_event(self, event_type, fl_ctx):
         if event_type != EventType.AUTHORIZE_COMMAND_CHECK:
             return
-        if fl_ctx.get_prop(FLContextKey.COMMAND_NAME) != "check_resources":
+        if fl_ctx.get_prop(FLContextKey.COMMAND_NAME) not in ("check_resources", "submit_job"):
             return
 
         items = fl_ctx.get_prop(FLContextKey.SECURITY_ITEMS, {})
