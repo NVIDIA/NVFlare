@@ -222,6 +222,35 @@ class TestValidation:
             parse(with_dataset(type="sql", uri=uri))
         assert "SECRET" not in str(error.value)
 
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "jdbc:mysql://reader:SECRET@db/study",
+            "jdbc:mysql://address=(host=db)(password=SECRET)/study",
+            "jdbc:sqlserver://db/study?accessToken=SECRET",
+            "JDBC:mysql://reader%3ASECRET%40db/study",
+            "jdbc:sqlserver://db:1433;databaseName=demo;user=reader;password=SECRET",
+            "jdbc:sqlserver://db;applicationName={a;b};PwD={SECRET;value}",
+            "jdbc:sqlserver://db;databaseName=x%3BPass%77ord%3DSECRET",
+            "jdbc:sqlserver://db;trustStorePassword=SECRET",
+            "jdbc:oracle:thin:reader/SECRET@db",
+        ],
+    )
+    def test_jdbc_credentials_do_not_reach_the_snapshot_or_logs(self, uri, caplog):
+        with pytest.raises(DatasetConfigError) as error:
+            parse(with_dataset(type="sql", uri=uri))
+        assert "SECRET" not in str(error.value) + caplog.text
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "jdbc:mysql://reader@db/study?sslMode=REQUIRED",
+            "jdbc:sqlserver://db:1433;databaseName={demo;one};integratedSecurity=true",
+        ],
+    )
+    def test_jdbc_address_without_secrets(self, uri):
+        assert parse(with_dataset(type="sql", uri=uri)).get_dataset("d").uri == uri
+
     def test_odbc_settings_allow_braced_attributes_and_integrated_authentication(self):
         uri = "mssql+pyodbc:///?odbc_connect=DRIVER%3D%7Bdemo%3BPWD%3Dliteral%7D%3BTrusted_Connection%3Dyes"
         assert parse(with_dataset(type="sql", uri=uri)).get_dataset("d").uri == uri

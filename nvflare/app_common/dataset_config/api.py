@@ -139,7 +139,7 @@ def _component_settings(value, label, source):
     return settings
 
 
-def _check_odbc_connect(value: str, label: str, source: str):
+def _check_connection_attributes(value: str, label: str, source: str, parameter: str):
     position = 0
     while position < len(value):
         if value[position] == ";" or value[position].isspace():
@@ -147,10 +147,11 @@ def _check_odbc_connect(value: str, label: str, source: str):
             continue
         match = _ODBC_ATTRIBUTE.match(value, position)
         if not match:
-            raise _error(source, f"{label}.uri contains an invalid odbc_connect string")
-        if match[1].strip().lower() in _CREDENTIAL_QUERY_KEYS:
+            raise _error(source, f"{label}.uri contains an invalid {parameter} string")
+        key = match[1].strip().lower()
+        if key in _CREDENTIAL_QUERY_KEYS or (parameter == "JDBC" and key.endswith(("password", "secret", "token"))):
             raise _error(
-                source, f"{label}.uri parameter 'odbc_connect' carries a credential; put credentials in secrets"
+                source, f"{label}.uri parameter '{parameter}' carries a credential; put credentials in secrets"
             )
         position = match.end()
 
@@ -161,6 +162,19 @@ def _check_uri(uri, label: str, source: str) -> str | None:
         raise _error(source, f"{label}.uri is required")
     try:
         parts = urlsplit(uri)
+        jdbc = parts.scheme == "jdbc"
+        if jdbc:
+            # urlsplit treats the entire JDBC address as a path. Validate the inner authority
+            # and SQL Server's semicolon-delimited properties before sharing the original URI.
+            address, _, attributes = uri.partition(":")[2].partition(";")
+            parts = urlsplit(address)
+            if not parts.netloc or parts.scheme in {"file", "jdbc"} or any(c in parts.netloc for c in "%()="):
+                raise _error(source, f"{label}.uri has an unsupported JDBC address")
+            if attributes:
+                _check_connection_attributes(attributes, label, source, "JDBC")
+                decoded = unquote(attributes)
+                if decoded != attributes:
+                    _check_connection_attributes(decoded, label, source, "JDBC")
     except ValueError:
         # e.g. an unclosed IPv6 host; the URI is not echoed, as it may hold credentials
         raise _error(source, f"{label}.uri is not a valid URI") from None
@@ -190,16 +204,14 @@ def _check_uri(uri, label: str, source: str) -> str | None:
     if parts.password is not None:
         raise _error(source, f"{label}.uri must not contain a password; put credentials in secrets")
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if key.lower() in _CREDENTIAL_QUERY_KEYS:  # the name only: the value may be a live credential
-            raise _error(
-                source, f"{label}.uri query parameter '{key}' carries a credential; put credentials in secrets"
-            )
+        if key.lower() in _CREDENTIAL_QUERY_KEYS or (jdbc and key.lower().endswith(("password", "secret", "token"))):
+            raise _error(source, f"{label}.uri query carries a credential, put credentials in secrets")
         if key.lower() == "odbc_connect":
             # SQLAlchemy versions differ in whether the pyodbc dialect URL-decodes the string again.
             decoded = unquote_plus(value)
             if decoded != value:
-                _check_odbc_connect(decoded, label, source)
-            _check_odbc_connect(value, label, source)
+                _check_connection_attributes(decoded, label, source, "odbc_connect")
+            _check_connection_attributes(value, label, source, "odbc_connect")
     if parts.scheme.lower() != "file":
         return None
     if parts.netloc or parts.query or parts.fragment:

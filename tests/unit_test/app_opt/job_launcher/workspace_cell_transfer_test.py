@@ -201,6 +201,22 @@ class TestWorkspaceTransferManager:
             assert set(part["studies"]) <= {study}
             assert part["usage"] == {"catalog": {"limits": {"max_records": 5}}}
 
+    @pytest.mark.parametrize("uri", ["jdbc:sqlserver://db:1433;password=SECRET", "jdbc:mysql://user:SECRET@db/study"])
+    def test_jdbc_password_is_not_bundled(self, tmp_path, uri, caplog):
+        root = tmp_path / "site"
+        _make_workspace(str(root), JOB_ID)
+        dataset = {"type": "sql", "uri": uri}
+        config = {"format_version": 1, "studies": {"oncology": {"datasets": {"echo": dataset}}}}
+        (root / "local" / "datasets.yaml").write_text(yaml.safe_dump(config))
+        bundle = tmp_path / "workspace.zip"
+
+        _zip_workspace_to_file(str(root), JOB_ID, str(bundle), "oncology")
+
+        with zipfile.ZipFile(bundle) as zf:
+            part = zf.read("local/datasets.yaml").decode()
+        assert "SECRET" not in part + caplog.text
+        assert "invalid_site_configuration" in yaml.safe_load(part)
+
     def test_an_invalid_site_file_reaches_the_job_as_a_rejected_part(self):
         with tempfile.TemporaryDirectory() as ws_root, tempfile.TemporaryDirectory() as tmp:
             _make_workspace(ws_root, JOB_ID)
