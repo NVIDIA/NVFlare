@@ -56,13 +56,13 @@ The example below runs this workflow on your computer, with two simulated client
 Run [Hello PyTorch](./examples/hello-world/hello-pt/README.md) on your CPU with two simulated clients.
 Each client generates its own training data. You don't need a GPU or a dataset download.
 
-Start in a fresh [Python virtual environment](https://nvflare.readthedocs.io/en/main/installation.html#virtual-environment-setup).
-These commands use **NVFLARE 2.10.0 or later** from [PyPI](https://pypi.org/project/nvflare/).
-For a development build, follow the [source installation guide](https://nvflare.readthedocs.io/en/main/installation.html#install-from-source)
-and start at the second command.
+In a fresh [Python virtual environment](https://nvflare.readthedocs.io/en/main/installation.html#virtual-environment-setup),
+run the following commands. The first installs NVFLARE from [PyPI](https://pypi.org/project/nvflare/)
+and accepts both 2.10 release candidates and final 2.10.x releases.
+If you already have NVFLARE 2.10 or later, skip the first line.
 
 ```bash
-python -m pip install "nvflare>=2.10.0"
+python -m pip install "nvflare~=2.10.0rc"
 nvflare examples get hello-pt
 cd hello-pt
 python -m pip install -r requirements.txt
@@ -73,10 +73,10 @@ After three rounds, look for **Completed** in the run summary. In a sample run, 
 and the final global model scored 75% on site-1 and 77% on site-2. Your results may vary.
 The **Models** directory contains the saved model, `FL_global_model.pt`.
 
-If you already have the `hello-pt` folder, run just the last two commands there.
-[Quick Start](https://nvflare.readthedocs.io/en/main/quickstart.html) explains how to interpret the results
-and adapt your own training code. For NVFLARE versions before 2.10, use the
-[Quick Start for your release](https://nvflare.readthedocs.io/en/stable/quickstart.html).
+If you already have this example's source, run just the last two commands from its `hello-pt` folder.
+The [Quick Start](https://nvflare.readthedocs.io/en/main/quickstart.html) explains the results and how to
+adapt your own code. For development builds, see [Install from Source](https://nvflare.readthedocs.io/en/main/installation.html#install-from-source).
+For earlier releases, select your installed version in the [documentation](https://nvflare.readthedocs.io/).
 
 ## Install the NVIDIA Verified Plugin
 
