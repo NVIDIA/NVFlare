@@ -24,13 +24,13 @@ clients generates its own synthetic images. You don't need a GPU or a
 dataset download.
 
 Start in a :ref:`fresh Python virtual environment <virtual_environment_setup>`.
-These commands use **NVFLARE 2.10.0 or later** from
-`PyPI <https://pypi.org/project/nvflare/>`_. For a development build, follow
-:ref:`install_from_source` and start at the second command.
+The first command installs NVFLARE from `PyPI <https://pypi.org/project/nvflare/>`_
+and accepts both 2.10 release candidates and final 2.10.x releases.
+If you already have NVFLARE 2.10 or later, skip the first line.
 
 .. code-block:: bash
 
-   python -m pip install "nvflare>=2.10.0"
+   python -m pip install "nvflare~=2.10.0rc"
    nvflare examples get hello-pt
    cd hello-pt
    python -m pip install -r requirements.txt
@@ -49,18 +49,22 @@ the saved global model on separate test images:
    site-1                      75                           70
 
 Read the ``SRV_FL_global_model.pt`` column for the final accuracy at each site.
-The training table scores the model received at the **start** of each round.
-The final model includes one more aggregation, so its accuracy can differ
-from the last training score. Find ``FL_global_model.pt`` in the **Models**
-directory under **Results**. See `Inspect the Result`_ for the full paths.
+In the training table, ``accuracy`` scores the model received at the
+**start** of each round. ``accuracy_after_local_training`` scores each
+client's updated model before aggregation. The saved global model includes
+the final aggregation, so its accuracy can differ from both values.
+
+Find ``FL_global_model.pt`` in the **Models** directory under **Results**.
+See `Inspect the Result`_ for the full paths.
 
 The first command installs the CLI. ``nvflare examples get`` downloads the
 example matching that installation. If you already have the ``hello-pt``
 folder, run only the last two commands there. The requirements file installs
 NVFLARE and PyTorch and keeps a compatible NVFLARE installation.
 
-For releases before 2.10, follow the
-`Quick Start for your release <https://nvflare.readthedocs.io/en/stable/quickstart.html>`_.
+For development builds, see :ref:`install_from_source`. For releases before
+2.10, select your installed version in the documentation version menu and
+follow its Quick Start. Those releases do not include ``nvflare examples``.
 For download errors, see the :doc:`examples CLI guide <user_guide/nvflare_cli/examples_command>`.
 The :github_nvflare_link:`Hello PyTorch README <examples/hello-world/hello-pt/README.md>`
 covers example options, data, and troubleshooting.
