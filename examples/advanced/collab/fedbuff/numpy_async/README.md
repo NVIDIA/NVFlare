@@ -6,23 +6,14 @@ PyTorch, or KD components.
 
 ## Install
 
-Create and activate a virtual environment, then install NVFlare:
+With NVFlare 2.10 or later, run `nvflare examples get collab-numpy-async`
+and enter `collab-numpy-async/collab/numpy_async`.
+In a checkout, enter `examples/advanced/collab/fedbuff/numpy_async`.
+
+From the example directory, activate a virtual environment and run the following command.
 
 ```bash
-# Stable installation
-python -m pip install nvflare
-```
-
-Get the example with `nvflare examples get collab-numpy-async`, then enter
-`collab-numpy-async/collab/numpy_async`. From a source checkout, install that
-checkout in editable mode instead, so the example and NVFlare revision stay
-aligned:
-
-```bash
-git clone https://github.com/NVIDIA/NVFlare.git
-cd NVFlare
-python -m pip install -e .
-cd examples/advanced/collab/fedbuff/numpy_async
+python -m pip install -r requirements.txt
 ```
 
 The example has no other dependencies. For other installation options, see the
@@ -33,6 +24,7 @@ The example has no other dependencies. For other installation options, see the
 ```text
 numpy_async/
 ├── job.py      # Client, model loader, observer, model operations and FedBuffRecipe entry point
+├── requirements.txt  # NVFlare
 └── README.md
 ```
 

@@ -2,40 +2,17 @@
 
 This example demonstrates how to use NVIDIA FLARE with JAX, Flax, and Optax to train an MNIST classifier with federated averaging (FedAvg). It follows the same hello-world recipe structure as `hello-pt`, while using a JAX client training loop and a flattened parameter vector for model exchange.
 
-## Get NVFlare and the Example
+## Install
 
-Install a released NVFlare package:
+If you need the example, use `nvflare examples get hello-jax` with NVFlare 2.10 or later, then
+enter `hello-jax`. In a source checkout, enter `examples/hello-world/hello-jax`.
 
-```bash
-# Stable
-python -m pip install nvflare
-```
-
-Then download the matching example revision:
-
-```bash
-nvflare examples get hello-jax
-cd hello-jax
-```
-
-For a source checkout, install that checkout before entering the example directory:
-
-```bash
-git clone https://github.com/NVIDIA/NVFlare.git
-cd NVFlare
-git switch <release branch>
-python -m pip install -e .
-cd examples/hello-world/hello-jax
-```
-
-Then install the remaining example dependencies:
+In the example folder, activate a virtual environment and install NVFlare and the example dependencies.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-The requirements file intentionally does not install NVFlare. This preserves the release, local wheel,
-or editable installation that selected the example revision.
 
 ## Code Structure
 

@@ -2,40 +2,17 @@
 
 This example demonstrates how to use NVIDIA FLARE with Flower to train an image classifier using federated averaging (FedAvg). The complete example code can be found in the `hello-flower directory <examples/hello-world/hello-flower/>`. It is recommended to create a virtual environment and run everything within a virtualenv.
 
-## Get NVFlare and the Example
+## Install
 
-Install a released NVFlare package:
+If you need the example, use `nvflare examples get hello-flower` with NVFlare 2.10 or later, then
+enter `hello-flower`. In a source checkout, enter `examples/hello-world/hello-flower`.
 
-```bash
-# Stable
-python -m pip install nvflare
-```
-
-Then download the matching example revision:
-
-```bash
-nvflare examples get hello-flower
-cd hello-flower
-```
-
-For a source checkout, install that checkout before entering the example directory:
-
-```bash
-git clone https://github.com/NVIDIA/NVFlare.git
-cd NVFlare
-git switch <release branch>
-python -m pip install -e .
-cd examples/hello-world/hello-flower
-```
-
-Then install the remaining example dependencies:
+In the example folder, activate a virtual environment and install NVFlare and the example dependencies.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-The requirements file intentionally does not install NVFlare. This preserves the release, local wheel,
-or editable installation that selected the example revision.
 
 > [!IMPORTANT]
 > This revision requires `flwr>=1.43` on the server and every client, with the same
