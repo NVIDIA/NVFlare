@@ -22,7 +22,7 @@ source .venv-components/bin/activate
 For a development checkout, install the matching source and the chapter dependencies together.
 
 ```bash
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$chapter/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e . torch matplotlib networkx numpy scipy
 ```
 
 For a 2.10 release checkout, install from the requirements file.

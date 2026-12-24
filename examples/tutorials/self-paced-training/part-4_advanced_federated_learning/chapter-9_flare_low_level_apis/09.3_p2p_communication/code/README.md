@@ -10,7 +10,7 @@ For a source checkout, start at the repository root and install the matching rev
 
 ```bash
 example=examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.3_p2p_communication/code
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$example/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e .
 cd "$example"
 ```
 
@@ -24,15 +24,15 @@ cd "$example"
 
 ## Data
 
-The task contains three site names. Each greeting carries a `DXO` with a short message such as `Hello from site-1`.
+The task contains the names of the participating sites. Each greeting carries a `DXO` with a short message such as `Hello from site-1`.
 
 ## Client Code
 
-`PeerExecutor` registers a `greeting` handler at the start of the run. During `exchange` it contacts both neighbors and checks their replies.
+`PeerExecutor` registers a `greeting` handler at the start of the run. During `exchange` it contacts every other site and checks each reply.
 
 ## Server-Side Workflow
 
-`PeerController` supplies the site list. It expects a successful task result from each client.
+`PeerController` gets the site list from the engine and uses it for both the broadcast and the peer addresses. It expects a successful task result from every participating client. The recipe requires at least three clients.
 
 ## Job Recipe Code
 

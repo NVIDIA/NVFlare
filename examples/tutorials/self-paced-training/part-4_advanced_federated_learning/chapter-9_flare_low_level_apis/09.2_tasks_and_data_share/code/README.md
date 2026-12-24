@@ -10,7 +10,7 @@ For a source checkout, start at the repository root and install the matching rev
 
 ```bash
 example=examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.2_tasks_and_data_share/code
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$example/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e .
 cd "$example"
 ```
 
@@ -24,7 +24,7 @@ cd "$example"
 
 ## Data
 
-Each site uses ten synthetic payments in [client.py](client.py). For real deployments, read the records from local storage.
+Each site uses ten synthetic payments in [client.py](client.py). The three simulator sites use the listed samples. For other sites the executor generates a repeatable sample using the site name as the seed. For real deployments, replace the synthetic samples with local records.
 
 ## Client Code
 
@@ -32,7 +32,7 @@ Each site uses ten synthetic payments in [client.py](client.py). For real deploy
 
 ## Server-Side Workflow
 
-`CountController` registers a callback to store each count under the responding site name. A missing response prevents publication of the total.
+`HelloController` checks each response and stops the sequence on a failed task or timeout. `CountController` gets the participating sites from the engine and stores each count under the responding site name. It reports a total only when every targeted site has replied, including any beyond the recipe’s minimum of three.
 
 ## Job Recipe Code
 

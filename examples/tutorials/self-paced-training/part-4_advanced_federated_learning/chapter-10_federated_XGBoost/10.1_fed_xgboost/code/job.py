@@ -28,6 +28,8 @@ def main():
     parser.add_argument("--workspace", default="/tmp/nvflare/simulation")
     parser.add_argument("--data-root", type=Path, help="Use credit card data prepared by prepare_data.py")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be at least 1")
 
     recipe = XGBBaggingRecipe(
         name=f"payments-{args.mode}",

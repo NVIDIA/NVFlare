@@ -10,7 +10,7 @@ For a source checkout, start at the repository root and install the matching rev
 
 ```bash
 example=examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.1_building_custom_components/code
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$example/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e .
 cd "$example"
 ```
 
@@ -32,7 +32,7 @@ No payment records are needed. The request is an empty `Shareable`.
 
 ## Server-Side Workflow
 
-`ReadyController` broadcasts the task. Its callback records each successful site, then the controller checks that all three answered.
+`ReadyController` gets the participating sites from the engine and broadcasts to that group. It checks for a successful reply from each site, including any beyond the recipe’s minimum of three.
 
 ## Job Recipe Code
 

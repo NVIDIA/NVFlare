@@ -10,7 +10,7 @@ For a source checkout, start at the repository root and install the matching rev
 
 ```bash
 example=examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-10_federated_XGBoost/10.1_fed_xgboost/code
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$example/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e . "numpy>=1.23" "xgboost>=3.1,<3.4"
 cd "$example"
 ```
 
@@ -93,7 +93,7 @@ python evaluate.py "$work" --threshold 0.3
 
 The evaluation script also recreates the 900 synthetic training rows to fit a pooled reference. With the defaults, each model contains nine trees. The common test set has 500 payments, including 100 positives. The highest score shows whether any payment can reach the cutoff. A payment is flagged if its score reaches the cutoff. A hit is a flagged payment that is also labeled for review. Lowering the cutoff can increase the number flagged while leaving the ROC AUC unchanged.
 
-Try `--rounds 1` for both jobs. Use a new workspace for each pair so an earlier checkpoint cannot affect the comparison.
+Both modes require at least one round. Try `--rounds 1` for both jobs. Use a new workspace for each pair so an earlier checkpoint cannot affect the comparison.
 
 ### Optional credit card fraud experiment
 

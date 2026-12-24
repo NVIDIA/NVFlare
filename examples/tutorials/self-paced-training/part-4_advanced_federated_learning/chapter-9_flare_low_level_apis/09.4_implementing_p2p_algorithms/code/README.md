@@ -10,7 +10,7 @@ For a source checkout, start at the repository root and install the matching rev
 
 ```bash
 example=examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.4_implementing_p2p_algorithms/code
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$example/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e . torch matplotlib networkx numpy scipy
 cd "$example"
 ```
 

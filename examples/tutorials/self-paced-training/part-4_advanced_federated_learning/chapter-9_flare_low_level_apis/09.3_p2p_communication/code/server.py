@@ -23,13 +23,15 @@ class PeerController(Controller):
         self.completed = set()
 
     def control_flow(self, abort_signal, fl_ctx):
-        data = Shareable({"sites": ["site-1", "site-2", "site-3"]})
+        sites = [client.name for client in fl_ctx.get_engine().get_clients()]
+        data = Shareable({"sites": sites})
         task = Task(name="exchange", data=data, timeout=60, result_received_cb=self.collect)
-        self.broadcast_and_wait(task=task, fl_ctx=fl_ctx, min_responses=0, abort_signal=abort_signal)
+        self.broadcast_and_wait(task=task, targets=sites, fl_ctx=fl_ctx, min_responses=0, abort_signal=abort_signal)
         if abort_signal.triggered:
             return
-        if len(self.completed) != 3:
-            raise RuntimeError(f"Expected three acknowledgements, received {len(self.completed)}")
+        missing = set(sites) - self.completed
+        if missing:
+            raise RuntimeError(f"Missing acknowledgements from {sorted(missing)}")
 
     def collect(self, client_task, fl_ctx):
         site = client_task.client.name
