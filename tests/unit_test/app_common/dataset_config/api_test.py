@@ -118,6 +118,25 @@ class TestSnapshot:
 
 
 class TestValidation:
+    @pytest.mark.parametrize(
+        "settings",
+        [
+            "studies: {oncology: {datasets: {d: {type: csv, uri: 'file:///x', options: {loop: &loop [*loop]}}}}}",
+            "usage: {catalog: &rules {nested: {parent: *rules}}}",
+        ],
+    )
+    def test_recursive_aliases_are_configuration_errors(self, tmp_path, settings):
+        path = tmp_path / "datasets.yaml"
+        path.write_text("format_version: 1\n" + settings)
+        with pytest.raises(DatasetConfigError, match="cycle"):
+            load_study_config(str(path), "oncology", missing_ok=False)
+        assert "invalid_site_configuration" in yaml.safe_load(extract_study_config(str(path), "oncology"))
+
+    def test_shared_aliases_have_the_same_revision_as_inline_settings(self):
+        shared = yaml.safe_load("format_version: 1\nusage: {training: &rules {limit: 5}, catalog: *rules}")
+        inline = yaml.safe_load("format_version: 1\nusage: {training: {limit: 5}, catalog: {limit: 5}}")
+        assert parse(shared).revision == parse(inline).revision
+
     def test_plaintext_importer_password_rejected_before_workspace_transfer(self, tmp_path, caplog):
         key = "DATACONTRACT_SNOWFLAKE_PASSWORD"
         opts = {"metadata_source": "host", "config": {key: "sentinel-credential"}}
