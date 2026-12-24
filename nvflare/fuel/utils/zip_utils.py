@@ -154,15 +154,25 @@ def validate_zip_member_name(name: str, *, portable: bool = True) -> None:
 def validate_canonical_zip_paths(z: ZipFile) -> None:
     """Reject job ZIP paths that can alias another entry or shadow a default job config."""
     destinations = {}
+    directories = {}
     for info in z.infolist():
         path = info.filename.removesuffix("/")
-        if "\\" in path or any(part in ("", ".", "..") for part in path.split("/")):
+        parts = path.split("/")
+        if "\\" in path or any(part in ("", ".", "..") for part in parts):
             raise ValueError(f"non-canonical zip entry: {info.filename!r}")
         # The submitter and the extraction target can have different filesystem semantics.
         key = unicodedata.normalize("NFC", path).casefold()
         if key in destinations:
             raise ValueError(f"duplicate zip entry: {info.filename!r}")
         destinations[key] = path
+
+        # Different files may share an implicit directory, even without a ZIP entry for it.
+        children = directories
+        for name in parts if info.is_dir() else parts[:-1]:
+            folded = unicodedata.normalize("NFC", name).casefold()
+            spelling, children = children.setdefault(folded, (name, {}))
+            if spelling != name:
+                raise ValueError(f"conflicting directory spelling in zip entry: {info.filename!r}")
 
     # A case alias of a missing primary config can shadow its .default on disk.
     for key, path in destinations.items():

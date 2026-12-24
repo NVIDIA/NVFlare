@@ -332,19 +332,26 @@ class TestJobMetaValidator:
             ("json", "app/config/CONFIG_FED_SERVER.JSON", False),
             ("json", "APP/config/config_fed_server.json", False),
             ("json.default", "app/config/CONFIG_FED_SERVER.JSON", False),
+            ("json.default", "app/CONFIG/nested/config_fed_server.json", False),
+            ("json.default", "app/CONFIG/nested/config_fed_server.json", True),
+            ("json.default", "APP/config/nested/config_fed_server.json", False),
+            ("json.default", "APP/config/nested/config_fed_server.json", True),
         ],
     )
     def test_rejects_server_config_alias(self, tmp_path, extension, alias, alias_first):
         archive = tmp_path / "job.zip"
-        configs = [(f"app/config/config_fed_server.{extension}", {}), (alias, {"flower_app_path": "local/app"})]
+        members = [
+            ("app/config/", ""),
+            ("app/config/config_fed_client.json", "{}"),
+            (f"app/config/config_fed_server.{extension}", "{}"),
+            (alias, json.dumps({"flower_app_path": "local/app"})),
+        ]
         if alias_first:
-            configs.reverse()
+            members.reverse()
         with ZipFile(archive, "w") as z:
             z.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["server", "site-1"]}}))
-            z.writestr("job/app/config/", "")
-            z.writestr("job/app/config/config_fed_client.json", "{}")
-            for name, config in configs:
-                z.writestr(f"job/{name}", json.dumps(config))
+            for name, content in members:
+                z.writestr(f"job/{name}", content)
 
         valid, error, meta = self.validator.validate("job", str(archive))
 

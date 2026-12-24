@@ -186,6 +186,9 @@ class TestZipUtils:
             ("file.txt", "./file.txt"),
             ("file.txt", "FILE.TXT"),
             ("caf\u00e9.txt", "cafe\u0301.txt"),
+            ("caf\u00e9/", "cafe\u0301/file.txt"),
+            ("app/config/config_fed_server.json.default", "app/CONFIG/nested/config_fed_server.json"),
+            ("APP/config/nested/config_fed_server.json", "app/config/config_fed_server.json.default"),
         ],
     )
     def test_canonical_paths_reject_late_alias_before_extracting_any_member(self, tmp_path, original, alias):
