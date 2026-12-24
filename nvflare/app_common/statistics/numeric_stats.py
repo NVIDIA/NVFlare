@@ -59,6 +59,9 @@ def get_global_stats(
     ``withheld_features`` maps a client name to the features ``{dataset: {feature, ...}}`` whose statistics the
     client's privacy filter withheld. Such a client keeps only its count for the feature, which must not enter the
     global count: it would no longer match the global sum, mean and variance of the same feature.
+
+    Values are not rounded here, because the second round uses the first round's mean, min and max. The controller
+    rounds them when it writes the report.
     """
     withheld_features = withheld_features or {}
     # we need to calculate the metrics in specified order
@@ -73,24 +76,18 @@ def get_global_stats(
         if metric == StC.STATS_COUNT or metric == StC.STATS_FAILURE_COUNT:
             for client_name in stats:
                 client_counts = exclude_withheld_features(stats[client_name], withheld_features.get(client_name))
-                global_metrics[metric] = accumulate_metrics(client_counts, global_metrics[metric], precision)
+                global_metrics[metric] = accumulate_metrics(client_counts, global_metrics[metric])
         elif metric == StC.STATS_SUM:
             for client_name in stats:
-                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric], precision)
+                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric])
         elif metric == StC.STATS_MEAN:
-            global_metrics[metric] = get_means(
-                global_metrics[StC.STATS_SUM], global_metrics[StC.STATS_COUNT], precision
-            )
+            global_metrics[metric] = get_means(global_metrics[StC.STATS_SUM], global_metrics[StC.STATS_COUNT])
         elif metric == StC.STATS_MAX:
             for client_name in stats:
-                global_metrics[metric] = get_min_or_max_values(
-                    stats[client_name], global_metrics[metric], max, precision
-                )
+                global_metrics[metric] = get_min_or_max_values(stats[client_name], global_metrics[metric], max)
         elif metric == StC.STATS_MIN:
             for client_name in stats:
-                global_metrics[metric] = get_min_or_max_values(
-                    stats[client_name], global_metrics[metric], min, precision
-                )
+                global_metrics[metric] = get_min_or_max_values(stats[client_name], global_metrics[metric], min)
         elif metric == StC.STATS_HISTOGRAM:
             hist_config = statistic_configs.get(StC.STATS_HISTOGRAM, {})
             # the estimated min/max the controller sent to the sites come from the
@@ -103,7 +100,7 @@ def get_global_stats(
             )
         elif metric == StC.STATS_VAR:
             for client_name in stats:
-                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric], precision)
+                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric])
         elif metric == StC.STATS_STDDEV:
             ds_vars = global_metrics[StC.STATS_VAR]
             ds_stddev = {}
@@ -111,7 +108,7 @@ def get_global_stats(
                 ds_stddev[ds_name] = {}
                 feature_vars = ds_vars[ds_name]
                 for feature in feature_vars:
-                    ds_stddev[ds_name][feature] = round(sqrt(feature_vars[feature]), precision)
+                    ds_stddev[ds_name][feature] = sqrt(feature_vars[feature])
 
                 global_metrics[StC.STATS_STDDEV] = ds_stddev
         elif metric == StC.STATS_QUANTILE:
@@ -301,7 +298,7 @@ def _same_edge(want: float, got: float, width: float, outer: bool = False) -> bo
     return abs(want - got) <= tolerance
 
 
-def accumulate_metrics(metrics: dict, global_metrics: dict, precision: int) -> dict:
+def accumulate_metrics(metrics: dict, global_metrics: dict) -> dict:
     for ds_name in metrics:
         if ds_name not in global_metrics:
             global_metrics[ds_name] = {}
@@ -310,11 +307,9 @@ def accumulate_metrics(metrics: dict, global_metrics: dict, precision: int) -> d
         for feature_name in feature_metrics:
             if feature_metrics[feature_name] is not None:
                 if feature_name not in global_metrics[ds_name]:
-                    global_metrics[ds_name][feature_name] = round(feature_metrics[feature_name], precision)
+                    global_metrics[ds_name][feature_name] = feature_metrics[feature_name]
                 else:
-                    global_metrics[ds_name][feature_name] = round(
-                        global_metrics[ds_name][feature_name] + feature_metrics[feature_name], precision
-                    )
+                    global_metrics[ds_name][feature_name] += feature_metrics[feature_name]
 
     return global_metrics
 
@@ -338,7 +333,7 @@ def exclude_withheld_features(metrics: dict, withheld: Optional[Dict[str, Set[st
     }
 
 
-def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2, precision: int = 4) -> dict:
+def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2) -> dict:
     """Use 2 argument function to calculate fn2(global, client), for example, min or max.
 
     .. note::
@@ -349,7 +344,6 @@ def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2, precision: i
         metrics: client's metric
         global_metrics: global metrics
         fn2: two-argument function such as min or max
-        precision: decimal number precision
 
     Returns: Dict[dataset, Dict[feature, int]]
 
@@ -361,21 +355,19 @@ def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2, precision: i
         feature_metrics = metrics[ds_name]
         for feature_name in feature_metrics:
             if feature_name not in global_metrics[ds_name]:
-                global_metrics[ds_name][feature_name] = round(feature_metrics[feature_name], precision)
+                global_metrics[ds_name][feature_name] = feature_metrics[feature_name]
             else:
-                global_metrics[ds_name][feature_name] = round(
-                    fn2(global_metrics[ds_name][feature_name], feature_metrics[feature_name]), precision
+                global_metrics[ds_name][feature_name] = fn2(
+                    global_metrics[ds_name][feature_name], feature_metrics[feature_name]
                 )
 
     results = {}
     for ds_name in global_metrics:
         for feature_name in global_metrics[ds_name]:
             if feature_name not in results:
-                results[feature_name] = round(global_metrics[ds_name][feature_name], precision)
+                results[feature_name] = global_metrics[ds_name][feature_name]
             else:
-                results[feature_name] = round(
-                    fn2(results[feature_name], global_metrics[ds_name][feature_name]), precision
-                )
+                results[feature_name] = fn2(results[feature_name], global_metrics[ds_name][feature_name])
 
     for ds_name in global_metrics:
         for feature_name in global_metrics[ds_name]:
@@ -499,14 +491,14 @@ def accumulate_hists(
     return global_hists
 
 
-def get_means(sums: dict, counts: dict, precision: int = 4) -> dict:
+def get_means(sums: dict, counts: dict) -> dict:
     means = {}
     for ds_name in sums:
         means[ds_name] = {}
         feature_sums = sums[ds_name]
         feature_counts = counts[ds_name]
         for feature in feature_sums:
-            means[ds_name][feature] = round(feature_sums[feature] / feature_counts[feature], precision)
+            means[ds_name][feature] = feature_sums[feature] / feature_counts[feature]
     return means
 
 
