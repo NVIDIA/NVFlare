@@ -53,50 +53,30 @@ The example below runs this workflow on your computer, with two simulated client
 
 ## Try it locally
 
-Create and activate a fresh Python virtual environment as described in the
-[installation guide](https://nvflare.readthedocs.io/en/main/installation.html), then choose **one** installation:
+Run [Hello PyTorch](./examples/hello-world/hello-pt/README.md) on your CPU with two simulated clients.
+Each client generates its own training data. You don't need a GPU or a dataset download.
 
-**Released package, once NVFLARE 2.10.0 or later is available on [PyPI](https://pypi.org/project/nvflare/):**
+Start in a fresh [Python virtual environment](https://nvflare.readthedocs.io/en/main/installation.html#virtual-environment-setup).
+These commands use **NVFLARE 2.10.0 or later** from [PyPI](https://pypi.org/project/nvflare/).
+For a development build, follow the [source installation guide](https://nvflare.readthedocs.io/en/main/installation.html#install-from-source)
+and start at the second command.
 
 ```bash
 python -m pip install "nvflare>=2.10.0"
-```
-
-**Development version from `main`, including before the 2.10.0 release:**
-
-```bash
-python -m pip install "git+https://github.com/NVIDIA/NVFlare.git@main"
-```
-
-The development option requires Git; pip manages a temporary checkout. `main` is the unstable development branch.
-Use a separate virtual environment for each installation. If you use an earlier stable release, follow its
-[version of the Quick Start](https://nvflare.readthedocs.io/en/stable/quickstart.html); the `nvflare examples` command
-was introduced in 2.10.0.
-
-After either installation, retrieve the matching Hello PyTorch example, install its dependencies, and run it:
-
-```bash
 nvflare examples get hello-pt
 cd hello-pt
 python -m pip install -r requirements.txt
 python job.py --log_config progress
 ```
 
-This runs a two-client simulation on CPU using synthetic data; no dataset download is required. For other examples,
-retrieve a revision-matched copy with `nvflare examples get`. Add the extras the example's README names, such as
-`HE`, to the same NVFLARE installation, install its `requirements.txt`, then follow its README. If an older
-`requirements.txt` still has a line that installs `nvflare` or `nvflare-nightly`, skip it so the installed NVFLARE
-version is preserved.
+After three rounds, look for **Completed** in the run summary. In a sample run, accuracy started at 1%
+and the final global model scored 75% on site-1 and 77% on site-2. Your results may vary.
+The **Models** directory contains the saved model, `FL_global_model.pt`.
 
-The installed NVFLARE version selects the example version: `nvflare examples get` downloads the example from the
-source revision recorded in your installation. To reproduce a released version, pin that version when installing it.
-For download failures and GitHub rate limits, see the
-[examples CLI guide](https://nvflare.readthedocs.io/en/main/user_guide/nvflare_cli/examples_command.html#automation).
-
-Continue with the [Quick Start for main](https://nvflare.readthedocs.io/en/main/quickstart.html) to understand the run
-and inspect its results. If you use a released package, select its version in the documentation and follow the
-matching example README for dependencies, commands, and troubleshooting. The `nvflare examples` command requires
-NVFLARE 2.10.0 or later, or a development installation from `main`.
+If you already have the `hello-pt` folder, run just the last two commands there.
+[Quick Start](https://nvflare.readthedocs.io/en/main/quickstart.html) explains how to interpret the results
+and adapt your own training code. For NVFLARE versions before 2.10, use the
+[Quick Start for your release](https://nvflare.readthedocs.io/en/stable/quickstart.html).
 
 ## Install the NVIDIA Verified Plugin
 
