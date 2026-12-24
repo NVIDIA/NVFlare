@@ -2577,6 +2577,22 @@ class TestZeroStepResults:
         model = FLModel(params={"w": np.array([5.0])}, params_type=ParamsType.FULL, meta={})
         assert FLModelUtils.update_model(model, aggr_result).params["w"] == pytest.approx([5.0])
 
+    @pytest.mark.parametrize("second_weight", [0.0, 1.0])
+    def test_streaming_skips_zero_configured_site_weight(self, second_weight):
+        controller = _streaming_fedavg()
+        controller.aggregation_weights = {"site-1": 0.0, "site-2": second_weight}
+        assert controller._aggregate_one_result(_steps_result("site-1", 100.0, 1)) is False
+        assert controller._aggregate_one_result(_steps_result("site-2", 2.0, 1)) is bool(second_weight)
+        result = controller._get_aggregated_result()
+
+        if second_weight:
+            assert result.params["w"] == pytest.approx([2.0])
+            assert result.meta["nr_aggregated"] == 1
+        else:
+            initial = FLModel(params={"w": np.array([5.0])})
+            assert FLModelUtils.update_model(initial, result).params["w"] == pytest.approx([5.0])
+            assert result.meta["nr_aggregated"] == 0
+
     def test_streaming_missing_steps_keeps_weight_one(self):
         controller = _streaming_fedavg()
         controller._aggregate_one_result(_steps_result("site-1", 1.0, None))
@@ -2857,6 +2873,39 @@ def _wire_controller(controller, replies, model):
     controller.broadcast_and_wait = broadcast_and_wait
     controller.broadcast = broadcast_and_wait
     return controller
+
+
+@pytest.mark.parametrize("workflow", ["scaffold", "fedavg-lr"])
+def test_batch_workflow_reports_the_original_validation_failure(workflow):
+    from nvflare.app_common.workflows.lr.fedavg import FedAvgLR
+    from nvflare.app_common.workflows.scaffold import Scaffold
+
+    initial = FLModel(params={"w": np.array([9.0])})
+    if workflow == "scaffold":
+        controller = Scaffold(num_clients=2, num_rounds=1, persistor_id="")
+        controller.model = initial
+        controller._global_ctrl_weights = {"w": np.zeros(1)}
+        updates = [
+            FLModel(params={"w": np.array([value])}, meta={AlgorithmConstants.SCAFFOLD_CTRL_DIFF: {"w": np.ones(1)}})
+            for value in (2.0, float("nan"))
+        ]
+    else:
+        controller = FedAvgLR(num_clients=2, num_rounds=1, damping_factor=0.5, epsilon=1.0, n_features=1)
+        updates = [
+            FLModel(params={"gradient": np.array([value]), "hessian": np.ones((1, 1))}) for value in (2.0, float("nan"))
+        ]
+    _wire_controller(controller, [FLModelUtils.to_shareable(result) for result in updates], initial)
+    controller.panic = MagicMock()
+    controller.update_model = MagicMock()
+
+    controller.control_flow(controller.abort_signal, controller.fl_ctx)
+
+    controller.panic.assert_called_once()
+    assert "input contains nonfinite values" in controller.panic.call_args.args[0]
+    controller.update_model.assert_not_called()
+    controller.save_model.assert_not_called()
+    if workflow == "fedavg-lr":
+        assert controller.aggregator.get_len() == 0
 
 
 class TestServerOwnedZeroStepDecision:

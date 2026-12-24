@@ -21,7 +21,10 @@ torch = pytest.importorskip("torch")
 
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
-from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
+from nvflare.app_common.aggregators.weighted_aggregation_helper import (
+    AggregationValidationError,
+    WeightedAggregationHelper,
+)
 from nvflare.app_common.workflows.base_fedavg import _keeps_model
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_opt.pt import fedce
@@ -55,6 +58,18 @@ def test_fedce_weights_favor_higher_minus_model_score():
     assert weights["site-1"] > weights["site-2"]
     assert result.params["weight"].tolist() == pytest.approx([weights["site-1"], weights["site-2"]])
     assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == weights
+
+
+def test_weighted_fedce_fails_fast_before_publishing_new_weights():
+    aggregator = FedCEModelAggregator()
+    aggregator.accept_model(_result("site-1", [2.0, 0.0], 0.5))
+    aggregator.accept_model(_result("site-2", [float("nan"), 1.0], 0.5))
+
+    with pytest.raises(AggregationValidationError, match="site-2.*nonfinite"):
+        aggregator.aggregate_model()
+    assert aggregator._contribution_weights == {}
+    assert aggregator._cosine_counts == {}
+    assert aggregator._cosine_means == {}
 
 
 @pytest.mark.parametrize("mode, first_score", [("plus", 0.7), ("times", 0.9)])
@@ -189,6 +204,31 @@ def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component, di
     assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 0.25, "b": 0.75}
     assert result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == pytest.approx({"a": 0.5, "b": 0.5})
     assert aggregator._cosine_counts == {"a": 1, "b": 1}
+
+
+def test_estimate_only_rejects_nonfinite_parameters_without_changing_either_accumulator():
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    aggregator.accept_model(_result("a", [2.0], 0.5, metrics={"loss": 2.0}))
+    assert aggregator.accept_model(_result("b", [float("nan")], 0.5, metrics={"loss": 100.0})) is False
+    aggregator.accept_model(_result("b", [4.0], 0.5, metrics={"loss": 4.0}))
+
+    result = aggregator.aggregate_model()
+    torch.testing.assert_close(result.params["weight"], torch.tensor([3.0]))
+    assert result.metrics == {"loss": 3.0}
+    assert result.meta["nr_aggregated"] == 2
+
+
+@pytest.mark.parametrize("bad_metric", [float("nan"), torch.tensor([1.0, float("nan")])], ids=["scalar", "array"])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_estimate_only_accepts_both_orders_with_missing_and_nonfinite_metrics(bad_metric, order):
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    rows = [_result("a", [2.0], 0.5), _result("b", [100.0], 0.5, metrics={"loss": bad_metric})]
+    for index in order:
+        assert aggregator.accept_model(rows[index]) is not False
+    result = aggregator.aggregate_model()
+    torch.testing.assert_close(result.params["weight"], torch.tensor([51.0]))
+    assert result.metrics is None
+    assert result.meta["nr_aggregated"] == 2
 
 
 def test_estimate_only_missing_metrics_disable_shape_checks_until_reset():

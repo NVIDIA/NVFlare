@@ -92,7 +92,10 @@ In `nvflare/app_common/workflows/fedavg.py`:
 - built-in weighted aggregation materializes per tensor inside `WeightedAggregationHelper.add()`
   and relies on lazy-ref object lifetime / GC for temp-resource cleanup
 
-The built-in weighted path remains lazy-friendly and memory-efficient.
+During built-in FedAvg aggregation, the current totals and staged candidate totals
+can each occupy about one model's worth of memory. Allow for roughly two
+model-sized accumulators plus temporary tensors. Disk offload keeps the full
+client updates on disk while the aggregator materializes parameters as needed.
 
 ### Filter Compatibility
 
