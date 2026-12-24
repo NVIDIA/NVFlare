@@ -443,7 +443,7 @@ class SimpleJobDefManager(JobDefManagerSpec):
         if os.path.exists(job_id_dir):
             shutil.rmtree(job_id_dir)
         os.mkdir(job_id_dir)
-        unzip_all_from_bytes(data_bytes, job_id_dir)
+        unzip_all_from_bytes(data_bytes, job_id_dir, require_canonical_paths=True)
         return job_id_dir
 
     def get_content(self, meta: dict, fl_ctx: FLContext) -> Optional[bytes]:
