@@ -462,7 +462,7 @@ def _dependency_warnings(version, destination, directories):
             if path.is_symlink() or not path.is_file():
                 continue
             try:
-                with path.open(encoding="utf-8") as stream:
+                with path.open(encoding="utf-8-sig") as stream:
                     if not any(_may_replace_nvflare(line, installed) for line in stream):
                         continue
             except (OSError, UnicodeError):
