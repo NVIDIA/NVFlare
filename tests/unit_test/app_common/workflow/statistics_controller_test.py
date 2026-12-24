@@ -19,8 +19,9 @@ import pytest
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
-from nvflare.app_common.abstract.statistics_spec import StatisticConfig
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType, StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as SC
+from nvflare.app_common.statistics.numeric_stats import accumulate_hists, get_global_stats
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.fuel.utils import fobs
 from tests.timing_utils import isolate_time
@@ -223,6 +224,152 @@ class TestStatisticsController:
         wait_for_results.assert_not_called()
         controller.post_fn.assert_not_called()
         assert "✓ Federated statistics completed" not in "\n".join(call.args[1] for call in progress.call_args_list)
+
+
+def test_bad_site_histogram_stops_the_flow_before_the_report():
+    # a site that answers another grid must stop the statistics flow, so the report is
+    # never combined and never written
+    controller = StatisticsController(
+        statistic_configs={SC.STATS_HISTOGRAM: {"x": {SC.STATS_BINS: 2, SC.STATS_BIN_RANGE: [0, 2]}}},
+        writer_id="writer",
+        min_clients=2,
+    )
+    controller.pre_run_task_flow = MagicMock()
+    controller.post_fn = MagicMock()
+    controller.client_statistics = {
+        SC.STATS_HISTOGRAM: {
+            "site-A": {"train": {"x": Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 50), Bin(1.0, 2.0, 50)])}},
+            "site-B": {"train": {"x": Histogram(HistogramType.STANDARD, [Bin(0.0, 2.0, 100)])}},
+        }
+    }
+
+    def run_statistics(abort_signal, fl_ctx, statistic_task):
+        controller.global_statistics = get_global_stats(
+            controller.global_statistics,
+            controller.client_statistics,
+            statistic_task,
+            controller.statistic_configs,
+            controller.precision,
+        )
+
+    controller.statistics_task_flow = MagicMock(side_effect=run_statistics)
+
+    with (
+        patch.object(StatisticsController, "_wait_for_all_results", return_value=True),
+        patch.object(controller, "_validate_min_clients", return_value=True),
+        patch("nvflare.app_common.workflows.statistics_controller.log_progress"),
+    ):
+        with pytest.raises(
+            ValueError, match=r"site-B / train / x: expected 2 bins with boundaries \[0.0, 1.0, 2.0\], received 1 bin"
+        ):
+            controller.control_flow(Signal(), FLContext())
+
+    controller.post_fn.assert_not_called()
+
+
+def test_histogram_precision_rounds_while_edges_stay_apart():
+    bins = [Bin(0.123456, 0.654321, 5), Bin(0.654321, 0.987654, 2)]
+
+    assert StatisticsController._apply_histogram_precision(bins, 4) == [
+        Bin(0.1235, 0.6543, 5),
+        Bin(0.6543, 0.9877, 2),
+    ]
+
+
+def test_histogram_precision_keeps_the_edges_that_would_collide():
+    # the middle bin is narrower than the report precision, so rounding its two edges
+    # on their own gives them the same value and saves a bin of zero width that hides
+    # the samples it holds
+    bins = [Bin(0.0, 0.014, 50), Bin(0.014, 0.0144, 100), Bin(0.0144, 1.0, 50)]
+
+    assert StatisticsController._apply_histogram_precision(bins, 2) == bins
+
+
+def test_histogram_precision_keeps_each_bin_own_upper_edge():
+    # the reported bins do not touch, so nothing was reported over (1, 2): taking the
+    # next bin's lower edge as the upper one would count the samples of (0, 1) in a
+    # range no client ever reported
+    bins = [Bin(0, 1, 5), Bin(2, 3, 7)]
+
+    assert StatisticsController._apply_histogram_precision(bins, 0) == [Bin(0, 1, 5), Bin(2, 3, 7)]
+
+
+def test_histogram_precision_does_not_close_the_gap_between_bins():
+    # rounding each bin on its own leaves the unreported ranges unreported, and every
+    # bin keeps the samples it was reported with
+    bins = [Bin(0.0, 1.4, 5), Bin(2.6, 3.9, 7), Bin(5.1, 6.4, 11)]
+
+    rounded = StatisticsController._apply_histogram_precision(bins, 0)
+
+    assert rounded == [Bin(0.0, 1.0, 5), Bin(3.0, 4.0, 7), Bin(5.0, 6.0, 11)]
+    assert [bucket.sample_count for bucket in rounded] == [5, 7, 11]
+    boundaries = [rounded[0].low_value] + [bucket.high_value for bucket in rounded]
+    assert boundaries == sorted(set(boundaries)), f"the rounded boundaries {boundaries} are not strictly increasing"
+    for bucket, next_bucket in zip(rounded, rounded[1:]):
+        assert bucket.high_value < next_bucket.low_value, f"the gap after {bucket} was closed by rounding"
+
+
+def test_combined_histogram_keeps_the_reported_edges_of_a_narrow_bin():
+    # both sites answer the grid the controller asked for, and the report is built from
+    # the statistics the controller combined, so the saved bins must keep the counts of
+    # the sites and stay apart once the precision is applied
+    edges = [0.0, 0.014, 0.0144, 1.0]
+    site_a = Histogram(
+        HistogramType.STANDARD,
+        [Bin(edges[0], edges[1], 25), Bin(edges[1], edges[2], 60), Bin(edges[2], edges[3], 25)],
+    )
+    site_b = Histogram(
+        HistogramType.STANDARD,
+        [Bin(edges[0], edges[1], 25), Bin(edges[1], edges[2], 40), Bin(edges[2], edges[3], 25)],
+    )
+
+    global_hists = accumulate_hists({"train": {"x": site_a}}, {})
+    global_hists = accumulate_hists({"train": {"x": site_b}}, global_hists)
+
+    controller = StatisticsController(
+        statistic_configs={SC.STATS_HISTOGRAM: {"x": {SC.STATS_BINS: 3, SC.STATS_BIN_RANGE: [edges[0], edges[-1]]}}},
+        writer_id="writer",
+        precision=2,
+        min_clients=2,
+    )
+    controller.client_statistics = {
+        SC.STATS_HISTOGRAM: {"site-A": {"train": {"x": site_a}}, "site-B": {"train": {"x": site_b}}}
+    }
+    controller.global_statistics = {SC.STATS_HISTOGRAM: global_hists}
+
+    saved = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
+
+    global_bins = saved[SC.GLOBAL]["train"]
+    assert [bucket.sample_count for bucket in global_bins] == [50, 100, 50]
+
+    for reported in (saved["site-A"]["train"], saved["site-B"]["train"], global_bins):
+        boundaries = [reported[0].low_value] + [bucket.high_value for bucket in reported]
+        assert boundaries == sorted(set(boundaries)), f"the saved boundaries {boundaries} are not strictly increasing"
+        assert all(bucket.low_value < bucket.high_value for bucket in reported)
+
+
+def test_combined_histogram_rounds_the_global_edges_like_the_site_edges():
+    # three bins over [0, 1] put the first interior edge at 0.3333333333333333; the
+    # report applies the configured precision to the global bins as well, so a client
+    # and the global report describe the same edges
+    edges = [0.0, 1 / 3, 2 / 3, 1.0]
+    site = Histogram(HistogramType.STANDARD, [Bin(edges[index], edges[index + 1], 10) for index in range(3)])
+    global_hists = accumulate_hists({"train": {"x": site}}, {})
+
+    controller = StatisticsController(
+        statistic_configs={SC.STATS_HISTOGRAM: {"x": {SC.STATS_BINS: 3, SC.STATS_BIN_RANGE: [0, 1]}}},
+        writer_id="writer",
+        precision=2,
+        min_clients=1,
+    )
+    controller.client_statistics = {SC.STATS_HISTOGRAM: {"site-A": {"train": {"x": site}}}}
+    controller.global_statistics = {SC.STATS_HISTOGRAM: global_hists}
+
+    saved = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
+
+    for reported in (saved["site-A"]["train"], saved[SC.GLOBAL]["train"]):
+        boundaries = [reported[0].low_value] + [bucket.high_value for bucket in reported]
+        assert boundaries == [0.0, 0.33, 0.67, 1.0]
 
 
 @pytest.fixture(autouse=True)
