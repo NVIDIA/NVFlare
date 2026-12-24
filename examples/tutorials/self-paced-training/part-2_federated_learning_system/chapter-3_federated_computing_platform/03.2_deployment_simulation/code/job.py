@@ -39,6 +39,8 @@ def main():
     parser.add_argument("--env", choices=["sim", "poc"], default="sim")
     parser.add_argument("--workspace-root", help="Simulation workspace root (default: /tmp/nvflare/simulation)")
     args = parser.parse_args()
+    if args.num_rounds < 1:
+        parser.error("--num-rounds must be at least 1")
     if args.env == "poc" and args.workspace_root is not None:
         parser.error("--workspace-root is only available with --env sim")
 

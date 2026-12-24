@@ -87,9 +87,14 @@ def _lesson_main(section, monkeypatch):
     [
         ("03.2", ["--env", "poc", "--workspace-root", "custom"], "--workspace-root"),
         ("04.3", ["--username", "admin@nvidia.com"], "--username"),
+        *[
+            (section, ["--num-rounds", rounds], "--num-rounds must be at least 1")
+            for section in ("03.2", "03.3", "03.4", "04.3")
+            for rounds in ("0", "-1")
+        ],
     ],
 )
-def test_rejects_options_for_the_wrong_environment(section, args, message, monkeypatch, capsys):
+def test_rejects_invalid_job_options(section, args, message, monkeypatch, capsys):
     main = _lesson_main(section, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["job.py", *args])
     with pytest.raises(SystemExit) as error:

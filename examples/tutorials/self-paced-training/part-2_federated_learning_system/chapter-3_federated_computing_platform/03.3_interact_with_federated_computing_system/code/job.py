@@ -37,6 +37,8 @@ def main():
     parser = argparse.ArgumentParser(epilog="Recipe options: --export --export-dir PATH")
     parser.add_argument("--num-rounds", type=int, default=3)
     args = parser.parse_args()
+    if args.num_rounds < 1:
+        parser.error("--num-rounds must be at least 1")
     recipe = create_recipe(args.num_rounds)
     env = SimEnv(num_clients=2, log_config="progress")
 

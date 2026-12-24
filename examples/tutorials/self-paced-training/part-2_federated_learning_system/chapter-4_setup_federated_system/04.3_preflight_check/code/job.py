@@ -39,6 +39,8 @@ def main():
     parser.add_argument("--startup-kit", help="Administrator kit for an existing federation")
     parser.add_argument("--username", help="Administrator for --startup-kit (default: admin@nvidia.com)")
     args = parser.parse_args()
+    if args.num_rounds < 1:
+        parser.error("--num-rounds must be at least 1")
     if args.username is not None and not args.startup_kit:
         parser.error("--username requires --startup-kit")
 
