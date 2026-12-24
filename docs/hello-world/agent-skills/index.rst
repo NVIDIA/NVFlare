@@ -21,19 +21,19 @@ statistics across sites without training a model.
      - Prompt
    * - :github_nvflare_link:`Convert a PyTorch training loop <examples/hello-world/agent-skills/pytorch-conversion/README.md>`
      - ``skill-pytorch-conversion``
-     - :github_nvflare_link:`prompt.md <examples/hello-world/agent-skills/pytorch-conversion/prompt.md>`
+     - :ref:`View prompt <agent-skills-pytorch-conversion-prompt>`
    * - :github_nvflare_link:`Convert a Lightning Trainer <examples/hello-world/agent-skills/lightning-conversion/README.md>`
      - ``skill-lightning-conversion``
-     - :github_nvflare_link:`prompt.md <examples/hello-world/agent-skills/lightning-conversion/prompt.md>`
+     - :ref:`View prompt <agent-skills-lightning-conversion-prompt>`
    * - :github_nvflare_link:`Convert a Hugging Face Trainer <examples/hello-world/agent-skills/huggingface-conversion/README.md>`
      - ``skill-huggingface-conversion``
-     - :github_nvflare_link:`prompt.md <examples/hello-world/agent-skills/huggingface-conversion/prompt.md>`
+     - :ref:`View prompt <agent-skills-huggingface-conversion-prompt>`
    * - :github_nvflare_link:`Compute statistics from CSV files <examples/hello-world/agent-skills/fedstats-tabular/README.md>`
      - ``skill-fedstats-tabular``
-     - :github_nvflare_link:`prompt.md <examples/hello-world/agent-skills/fedstats-tabular/prompt.md>`
+     - :ref:`View prompt <agent-skills-fedstats-tabular-prompt>`
    * - :github_nvflare_link:`Compute statistics from PNG images <examples/hello-world/agent-skills/fedstats-image/README.md>`
      - ``skill-fedstats-image``
-     - :github_nvflare_link:`prompt.md <examples/hello-world/agent-skills/fedstats-image/prompt.md>`
+     - :ref:`View prompt <agent-skills-fedstats-image-prompt>`
 
 Set up the example
 ------------------
@@ -74,21 +74,61 @@ sites. The training examples already include their data.
 
    python generate_data.py
 
-Run and check the job
----------------------
+Review and send the prompt
+--------------------------
 
-Open the example directory in Codex or Claude Code. Review the prompt
-before sending it. The prompts allow local validation without further
-confirmation, and the training prompts allow downloads of public model files.
-Edit these permissions if needed.
+Open the example directory in Codex or Claude Code. Use the copy button
+on the matching prompt below and paste it into the chat. Review the text
+before sending it. Each prompt allows local validation without further
+confirmation. The training prompts also allow downloads of public model
+files. Edit these permissions as needed.
 
-If your example includes ``prompt.md``, send this message in the agent's chat.
+Each prompt comes from the example's ``prompt.md``. You can also review
+that file locally and ask the agent to read it. If you downloaded a
+different version of the example, use the prompt that came with it.
 
-.. code-block:: text
+.. _agent-skills-pytorch-conversion-prompt:
 
-   Follow the instructions in ./prompt.md
+PyTorch
+~~~~~~~
 
-If the prompt is in the README, paste it into the chat instead.
+.. literalinclude:: ../../../examples/hello-world/agent-skills/pytorch-conversion/prompt.md
+   :language: text
+
+.. _agent-skills-lightning-conversion-prompt:
+
+Lightning
+~~~~~~~~~
+
+.. literalinclude:: ../../../examples/hello-world/agent-skills/lightning-conversion/prompt.md
+   :language: text
+
+.. _agent-skills-huggingface-conversion-prompt:
+
+Hugging Face
+~~~~~~~~~~~~
+
+.. literalinclude:: ../../../examples/hello-world/agent-skills/huggingface-conversion/prompt.md
+   :language: text
+
+.. _agent-skills-fedstats-tabular-prompt:
+
+FedStats for CSV files
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. literalinclude:: ../../../examples/hello-world/agent-skills/fedstats-tabular/prompt.md
+   :language: text
+
+.. _agent-skills-fedstats-image-prompt:
+
+FedStats for PNG images
+~~~~~~~~~~~~~~~~~~~~~~~
+
+.. literalinclude:: ../../../examples/hello-world/agent-skills/fedstats-image/prompt.md
+   :language: text
+
+Check the results
+-----------------
 
 Review the generated code and open the results reported by the agent.
 
