@@ -29,7 +29,9 @@ contract = run_catalog_discovery(dataset, secret, budget, site=site_name)
 catalogs.append({"dataset": dataset.name, "contract": contract})
 ```
 
-The site publishes structural ODCS fields, including nested properties and declared keys. Importer-generated server descriptions, comments, storage locations and examples stay at the site. The wheel includes Bitol’s tagged schema; `nvflare[catalog]` installs the qualified importers and drivers.
+The site publishes the structural ODCS fields reported by the importer, including nested properties and declared keys. The viewer compares reported fields, array items and map keys and values. The Parquet importer in `datacontract-cli` 1.2.11 can omit the children of STRUCT and LIST columns. If two columns have the same outer type and no child information, their inner types are unknown. A match on the outer type alone does not establish compatibility.
+
+Importer-generated server descriptions, comments, storage locations and examples stay at the site. The wheel includes Bitol’s tagged schema; `nvflare[catalog]` installs the qualified importers and drivers.
 
 The executor continues to obtain the job’s Study configuration and handle request selection, cancellation, read budgets and per-dataset outcomes. The reader owns source access and ODCS production. The server handles results from authenticated sites. A reader failure marks that dataset unavailable and allows the site to return its other documents. A budget stop retains the existing `skipped` outcome. [Site executor in PR #5738](https://github.com/NVIDIA/NVFlare/pull/5738/files) · [Upstream import API](https://github.com/datacontract/datacontract-cli/blob/fc6452e457fc449c4bbd948db15d9cd4eccb73f2/datacontract/data_contract.py)
 
