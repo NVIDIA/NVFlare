@@ -15,10 +15,10 @@ python -m pip install --upgrade pip
 course=examples/tutorials/self-paced-training/part-2_federated_learning_system
 ```
 
-For **development notebooks**, install this source tree and the [course requirements](requirements.txt) together. `NVFL_BASE_VERSION` supplies version metadata for archives that have no Git tags. It does not download a particular revision.
+For **development notebooks**, install the local source with the PyTorch and monitoring extras. `NVFL_BASE_VERSION` supplies fallback metadata for source archives. Git checkouts use their own version metadata.
 
 ```bash
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$course/requirements.txt"
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e ".[PT,MONITORING]"
 ```
 
 For a **published 2.10 release**, use the matching release notebooks and run `python -m pip install -r "$course/requirements.txt"` in place of the development install. The requirements include NVFlare. Keep the matching source and package together when switching versions.
