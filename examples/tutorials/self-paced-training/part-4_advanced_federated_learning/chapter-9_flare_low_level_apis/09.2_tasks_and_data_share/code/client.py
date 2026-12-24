@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from random import Random
+
 from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.executor import Executor
 from nvflare.apis.fl_constant import ReturnCode
@@ -48,6 +50,10 @@ class CountExecutor(Executor):
         if abort_signal.triggered:
             return make_reply(ReturnCode.TASK_ABORTED)
         threshold = from_shareable(shareable).data["threshold"]
-        payments = PAYMENTS[fl_ctx.get_identity_name()]
+        site = fl_ctx.get_identity_name()
+        payments = PAYMENTS.get(site)
+        if payments is None:
+            # Give additional or renamed sites a repeatable synthetic sample.
+            payments = Random(site).sample(range(10, 211), 10)
         count = sum(amount >= threshold for amount in payments)
         return DXO(DataKind.APP_DEFINED, {"count": count}).to_shareable()
