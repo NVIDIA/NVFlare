@@ -197,7 +197,14 @@ def _is_finite(value) -> Optional[bool]:
     return bool(torch.isfinite(value).all())
 
 
-def _widen_low_precision_metric(value):
+def _is_fp16(value):
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.dtype == np.float16
+    torch = _torch_module_for(value)
+    return torch is not None and value.dtype == torch.float16
+
+
+def _widen_low_precision_value(value):
     if isinstance(value, (np.ndarray, np.generic)) and value.dtype == np.float16:
         return value.astype(np.float32)
     torch = _torch_module_for(value)
@@ -208,7 +215,12 @@ def _widen_low_precision_metric(value):
 
 class WeightedAggregationHelper(object):
     def __init__(
-        self, exclude_vars: Optional[str] = None, weigh_by_local_iter: bool = True, *, aggregate_metrics=False
+        self,
+        exclude_vars: Optional[str] = None,
+        weigh_by_local_iter: bool = True,
+        *,
+        aggregate_metrics=False,
+        widen_fp16_params=False,
     ):
         """Perform weighted aggregation.
 
@@ -221,12 +233,14 @@ class WeightedAggregationHelper(object):
                 The aggregated sum will still be divided by the provided weights and `aggregation_weights` for the
                 resulting weighted sum to be valid.
             aggregate_metrics: Widen low-precision metrics and skip metric values that fail numerical validation.
+            widen_fp16_params: Use at least FP32 for FP16 parameter sums and cast the normalized result back to FP16.
         """
         super().__init__()
         self.lock = threading.Lock()
         self.exclude_vars = re.compile(exclude_vars) if exclude_vars else None
         self.weigh_by_local_iter = weigh_by_local_iter
         self.aggregate_metrics = aggregate_metrics
+        self.widen_fp16_params = widen_fp16_params
         self.reset_stats()
         self.total = dict()
         self.counts = dict()
@@ -238,6 +252,7 @@ class WeightedAggregationHelper(object):
     def reset_stats(self):
         self.total = dict()
         self.counts = dict()
+        self._parameter_result_dtypes = {}
         self.history = list()
         self.key_contribution_counts = dict()
         self.skipped_keys = set()
@@ -310,6 +325,7 @@ class WeightedAggregationHelper(object):
             self._validate_shapes(data, contributor_name, contribution_round)
             totals = {}
             counts = {}
+            result_dtypes = {}
             skipped = set()
             # A shape-aware lazy mapping can materialize values as items() is iterated.
             items = () if weight == 0 and callable(getattr(data, "get_shape", None)) else data.items()
@@ -337,11 +353,16 @@ class WeightedAggregationHelper(object):
                         count = self.counts.get(key, 0.0) + weight
                         if not math.isfinite(count) or not math.isfinite(1.0 / count):
                             raise AggregationValidationError("sum of weights cannot normalize the aggregate")
-                        total = self._accumulate(
-                            key, _widen_low_precision_metric(value) if self.aggregate_metrics else value, weight
-                        )
+                        result_dtype = self._parameter_result_dtypes.get(key)
+                        fp16_parameter = self.widen_fp16_params and _is_fp16(value)
+                        if fp16_parameter and key not in self.total:
+                            result_dtype = value.dtype
+                        widen = self.aggregate_metrics or fp16_parameter
+                        total = self._accumulate(key, _widen_low_precision_value(value) if widen else value, weight)
                         finite = _is_finite(total)
-                        if finite is False or (finite and _is_finite(self._normalize(total, count)) is False):
+                        if finite is False or (
+                            finite and _is_finite(self._normalize(total, count, result_dtype=result_dtype)) is False
+                        ):
                             raise AggregationValidationError("weighted sum or normalized value is nonfinite")
                     except AggregationValidationError as e:
                         if self.aggregate_metrics:
@@ -354,12 +375,15 @@ class WeightedAggregationHelper(object):
                         ) from e
                     totals[key] = total
                     counts[key] = count
+                    if result_dtype is not None:
+                        result_dtypes[key] = result_dtype
 
             def commit():
                 if weight == 0:
                     return
                 self.total.update(totals)
                 self.counts.update(counts)
+                self._parameter_result_dtypes.update(result_dtypes)
                 self.skipped_keys.update(skipped)
                 for key in totals:
                     self.key_contribution_counts[key] = self.key_contribution_counts.get(key, 0) + 1
@@ -399,7 +423,7 @@ class WeightedAggregationHelper(object):
         except (ValueError, RuntimeError):
             return value
 
-    def _normalize(self, value, count, *, in_place=False):
+    def _normalize(self, value, count, *, in_place=False, result_dtype=None):
         if self._is_pytorch_tensor(value):
             torch = _torch_module_for(value)
             # PyTorch divides narrow dtypes in single precision. An overflowing
@@ -409,8 +433,10 @@ class WeightedAggregationHelper(object):
                 if count > float(limits.max) or count <= float(limits.smallest_subnormal) / 2:
                     raise AggregationValidationError("sum of weights is outside the division dtype range")
             if in_place and torch is not None and (value.is_floating_point() or value.is_complex()):
-                return value.div_(count)
-            return value.div(count)
+                value = value.div_(count)
+            else:
+                value = value.div(count)
+            return value.to(dtype=result_dtype) if result_dtype is not None else value
 
         scale = 1.0 / count
         normalized = value * scale
@@ -420,13 +446,16 @@ class WeightedAggregationHelper(object):
             applied_scale = normalized.dtype.type(scale)
             if not np.isfinite(applied_scale) or applied_scale == 0:
                 raise AggregationValidationError("reciprocal of the sum of weights is outside the NumPy dtype range")
-        return normalized
+        return normalized.astype(result_dtype) if result_dtype is not None else normalized
 
     def get_result(self):
         """Divide weighted sums by their validated sums of weights and reset the round."""
         with self.lock:
             aggregated_dict = {
-                key: self._normalize(value, self.counts[key], in_place=True) for key, value in self.total.items()
+                key: self._normalize(
+                    value, self.counts[key], in_place=True, result_dtype=self._parameter_result_dtypes.get(key)
+                )
+                for key, value in self.total.items()
             }
             self.last_aggregation_stats = self._compute_aggregation_stats()
             self.reset_stats()

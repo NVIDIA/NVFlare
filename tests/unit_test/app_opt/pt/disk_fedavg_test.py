@@ -172,7 +172,7 @@ def test_disk_all_zero_configured_weights_keep_the_global_model(tmp_path):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("kind", [ParamsType.FULL, ParamsType.DIFF])
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-def test_matches_existing_fedavg_rounding(tmp_path, dtype, kind, order):
+def test_matches_fedavg_parameter_rounding(tmp_path, dtype, kind, order):
     aggr = aggregator(tmp_path, aggregation_weights={"site-2": 3.0})
     generator = torch.Generator().manual_seed(731)
     values = [torch.randn(1024, generator=generator).to(dtype) for _ in range(3)]
@@ -181,9 +181,10 @@ def test_matches_existing_fedavg_rounding(tmp_path, dtype, kind, order):
     for i in order:
         aggr.accept_model(model(refs(tmp_path, str(i), {"w": values[i]}), client=f"site-{i + 1}", steps=2, kind=kind))
     weights = [2.0, 6.0]
-    expected = values[order[0]].mul(weights[order[0]])
-    expected.add_(values[order[1]], alpha=weights[order[1]])
-    expected.div_(sum(weights))
+    inputs = [value.float() for value in values[:2]] if dtype == torch.float16 else values[:2]
+    expected = inputs[order[0]].mul(weights[order[0]])
+    expected.add_(inputs[order[1]], alpha=weights[order[1]])
+    expected = expected.div_(sum(weights)).to(dtype)
     if kind == ParamsType.DIFF:
         expected = values[2] + expected
     tensor = aggr.aggregate_model().params["w"].materialize()
@@ -319,6 +320,20 @@ def test_disk_metric_overflow_keeps_valid_model_and_other_metrics(tmp_path, loss
             assert "loss" not in result.metrics
         else:
             torch.testing.assert_close(result.metrics["loss"], expected)
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_disk_fedavg_normalizes_fp16_parameter_sum_before_casting(tmp_path, order):
+    aggr = aggregator(tmp_path)
+    for index in order:
+        site = f"site-{index + 1}"
+        params = refs(tmp_path, site, {"w": torch.tensor([0.5 + index], dtype=torch.float16)})
+        assert aggr.accept_model(model(params, client=site, steps=40_000)) is not False
+
+    aggr.aggregate_model()
+    torch.testing.assert_close(load_file(tmp_path / disk.CURRENT_MODEL)["w"], torch.tensor([1.0], dtype=torch.float16))
+    stats = aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)
+    assert stats["contributors"] == ["site-1", "site-2"]
 
 
 @pytest.mark.parametrize("bad_first", [True, False])

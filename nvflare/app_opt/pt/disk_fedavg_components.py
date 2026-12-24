@@ -204,7 +204,7 @@ class DiskFedAvgAggregator(ModelAggregator):
             raise RuntimeError("disk-backed FedAvg aggregation aborted")
 
     def _aggregate_key(self, key, base):
-        helper = WeightedAggregationHelper()
+        helper = WeightedAggregationHelper(widen_fp16_params=True)
         for params, weight, contributor in self._contributions:
             ref = params.get(key)
             if ref is None:

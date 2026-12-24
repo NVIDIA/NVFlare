@@ -352,7 +352,7 @@ class BaseFedAvg(ModelController):
             return _make_unchanged_model_result(results[0].current_round)
         results = kept_results
 
-        aggr_helper = WeightedAggregationHelper()
+        aggr_helper = WeightedAggregationHelper(widen_fp16_params=True)
         for _result in results:
             aggr_helper.add(
                 data=_result.params,
