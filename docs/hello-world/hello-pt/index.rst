@@ -35,8 +35,10 @@ run both commands in the example directory.
    python -m pip install -r requirements.txt
    python job.py --log_config progress
 
-The requirements file installs NVFlare and PyTorch. Pip keeps an existing
-compatible installation. After three rounds, look for **Completed** and
+The requirements file in this checkout installs NVFlare and PyTorch.
+If you used the CLI to download the example, keep that environment active.
+
+After three rounds, look for **Completed** and
 read the ``SRV_FL_global_model.pt`` column in **Model evaluation** for the
 final accuracy on each client. The **Models** directory contains the saved
 ``FL_global_model.pt`` file.
