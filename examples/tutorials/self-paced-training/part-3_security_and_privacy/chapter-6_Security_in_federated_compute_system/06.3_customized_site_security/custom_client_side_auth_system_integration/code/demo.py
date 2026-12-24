@@ -38,11 +38,12 @@ def main():
     }
     for label, changes in cases.items():
         token = jwt.encode({**claims, **changes}, key, algorithm="RS256")
-        ctx = FLContext()
-        ctx.set_prop(FLContextKey.COMMAND_NAME, "check_resources")
-        ctx.set_prop(FLContextKey.SECURITY_ITEMS, {"access_token": token}, private=True, sticky=False)
-        handler.handle_event(EventType.AUTHORIZE_COMMAND_CHECK, ctx)
-        print(label, ctx.get_prop(FLContextKey.AUTHORIZATION_REASON, "no veto"))
+        for command in ("check_resources", "submit_job"):
+            ctx = FLContext()
+            ctx.set_prop(FLContextKey.COMMAND_NAME, command)
+            ctx.set_prop(FLContextKey.SECURITY_ITEMS, {"access_token": token}, private=True, sticky=False)
+            handler.handle_event(EventType.AUTHORIZE_COMMAND_CHECK, ctx)
+            print(label, command, ctx.get_prop(FLContextKey.AUTHORIZATION_REASON, "no veto"))
 
 
 if __name__ == "__main__":

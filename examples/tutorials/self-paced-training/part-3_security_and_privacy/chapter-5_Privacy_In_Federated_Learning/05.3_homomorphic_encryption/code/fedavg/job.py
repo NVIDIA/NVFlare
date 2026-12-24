@@ -31,8 +31,13 @@ def main():
         params_transfer_type=TransferType.DIFF,
         aggregator_data_kind=DataKind.WEIGHT_DIFF,
     )
-    run = recipe.execute(PocEnv(project_conf_path="project.yml"))
-    run.get_result()
+    env = PocEnv(project_conf_path="project.yml")
+    run = recipe.execute(env)
+    try:
+        run.get_result()
+    except KeyboardInterrupt:
+        env.stop(clean_up=True)
+        raise
     print("Job status:", run.get_status())
     if run.get_status() != RunStatus.FINISHED_COMPLETED:
         raise RuntimeError(f"Encrypted training did not complete: {run.get_status()}")
