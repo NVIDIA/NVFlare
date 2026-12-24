@@ -83,7 +83,17 @@ def test_readiness_checks_actual_file_identity_and_exact_32_slots(tmp_path):
         results.check_grid(ready, CASE_IDS, suite)
 
 
-def test_runner_probe_uses_a_disposable_project_and_its_python(tmp_path, monkeypatch):
+def test_runner_probe_requires_isolation_before_launch(tmp_path, monkeypatch):
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("The probe started the runner without isolation confirmation")
+
+    monkeypatch.setattr(probe_runner.subprocess, "run", unexpected_run)
+    with pytest.raises(ValueError, match="--confirm-isolation"):
+        probe_runner.probe_runner(tmp_path / "runner.py", tmp_path)
+
+
+@pytest.mark.parametrize("failure", [None, "initialize", "prepare", "missing_draft", "invalid_count"])
+def test_runner_probe_uses_a_disposable_project_and_its_python(tmp_path, monkeypatch, failure):
     project = tmp_path / "job"
     project.mkdir()
     inputs = {"job.py", "client.py", "train.csv", "validation.csv"}
@@ -93,13 +103,33 @@ def test_runner_probe_uses_a_disposable_project_and_its_python(tmp_path, monkeyp
     runner.write_text("fixture")
     digest = results.sha256(runner.read_bytes())
 
-    def initialize(argv, cwd, **options):
+    def run(argv, cwd, **options):
+        if argv[2] == "prepare":
+            assert argv[1:6] == [str(runner), "prepare", "./job.py", "--name", "preflight"]
+            assert (cwd / "results.tsv").is_file()
+            if failure == "prepare":
+                return SimpleNamespace(returncode=1)
+            if failure != "missing_draft":
+                candidate = cwd / ".nvflare/autofl/candidates/preflight"
+                (candidate / "source").mkdir(parents=True)
+                (candidate / "source/job.py").write_text("job.py")
+                (candidate / "candidate_manifest.json").write_text("{}")
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    dict(next_action="edit_candidate", candidate_attempts=False if failure == "invalid_count" else 0)
+                ),
+            )
+        if failure == "initialize":
+            return SimpleNamespace(returncode=2)
+
         assert argv[1:] == [
             str(runner),
             "initialize",
             "./job.py",
             "--env",
             "sim",
+            "--confirm-isolation",
             "--max-candidates",
             "2",
             "--python",
@@ -116,12 +146,14 @@ def test_runner_probe_uses_a_disposable_project_and_its_python(tmp_path, monkeyp
         )
         return SimpleNamespace(returncode=0, stdout=json.dumps(data))
 
-    monkeypatch.setattr(probe_runner.subprocess, "run", initialize)
-    proof = probe_runner.probe_runner(runner, project)
-    assert proof["runner_sha256"] == digest and proof["passed"] and proof["baseline_score"] == 0.5
-    assert {p.name for p in project.iterdir()} == inputs
-    monkeypatch.setattr(probe_runner.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=2))
-    assert probe_runner.probe_runner(runner, project)["passed"] is False
+    monkeypatch.setattr(probe_runner.subprocess, "run", run)
+    proof = probe_runner.probe_runner(runner, project, confirm_isolation=True)
+    assert proof["runner_sha256"] == digest
+    assert proof["phase"] == ("initialize" if failure == "initialize" else "prepare")
+    assert proof["passed"] is (failure is None)
+    if failure is None:
+        assert proof["baseline_score"] == 0.5
+        assert proof["draft_next_action"] == "edit_candidate"
     assert {p.name for p in project.iterdir()} == inputs
 
 
@@ -139,7 +171,8 @@ def test_fixture_preflight_checks_the_actual_runner_in_both_harnesses(tmp_path):
     ready["runtime"] = {"engine": "openshell", "openshell": {"public_read_broker": broker}}
     ready["plan_id"] = "3" * 64
     proof = dict(
-        phase="initialize",
+        phase="prepare",
+        draft_next_action="edit_candidate",
         passed=True,
         runner_sha256=digest,
         initialized=True,
@@ -187,6 +220,8 @@ def test_fixture_preflight_checks_the_actual_runner_in_both_harnesses(tmp_path):
         )
     for bad, reason in (
         ({}, "failed or missing"),
+        (dict(proof, phase="initialize"), "failed or missing"),
+        (dict(proof, draft_next_action="repair_baseline"), "failed or missing"),
         (dict(proof, runner_sha256="f" * 64), "differs"),
         (dict(proof, candidate_attempts=1), "no candidate"),
     ):

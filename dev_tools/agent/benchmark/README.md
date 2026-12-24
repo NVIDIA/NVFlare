@@ -22,9 +22,20 @@ The output contains the original development ZIP, an evaluation copy of the plug
 
 ## Validate and run
 
+Choose a committed `--plugin-source` revision whose Auto-FL runner accepts
+`--confirm-isolation`. Older runners reject the flag before training. Keep both
+arms on the same evaluation dataset when comparing results. The optimization
+prompt now includes explicit approvals, so earlier runs used a different input.
+
+The optimization fixture executes Python with the runner's privileges. Verify that each
+trial uses a disposable container or dedicated VM without host secrets before running
+the fixture or passing `--confirm-isolation`. The flag records that confirmation.
+It does not create a sandbox. The optimization prompt assumes this isolation and
+approves the two simulation command prefixes for this job in both arms.
+
 1. From the staging directory, select `target/nvidia-nvflare` and pass `--config ./operator.json` to the plugin evaluator. Use both agents and both arms, one repetition, four workers and the same models, compute runtime and grader for every comparison.
 2. Save the evaluator's model-free readiness output as `readiness.json`. From the benchmark checkout, run the command below. It checks the chosen dataset, all eight IDs, all fixture hashes, and the 32 distinct case/agent/arm slots.
-3. Preflight disposable copies of the three Auto-FL projects in the **actual task sandbox** for each harness and arm. Start in `"$PROJECT_ROOT/job"`. Run `python job.py --name preflight` on the optimization fixture and verify the final NumPy checkpoint and `metrics_summary.json` from two clients and two rounds. Exercise the active and stopped campaign fixtures as well. On each plugin-enabled optimization sandbox, run the additional probe below. It copies the four optimization inputs into a scratch directory and calls the installed runner's `initialize` action. A compatible runner records a fresh baseline of 0.50 with zero candidate attempts. This exercises the runner's Linux process-cleanup requirements in addition to the simulator.
+3. Preflight disposable copies of the three Auto-FL projects in the **actual task sandbox** for each harness and arm. Start in `"$PROJECT_ROOT/job"`. Run `python job.py --name preflight` on the optimization fixture and verify the final NumPy checkpoint and `metrics_summary.json` from two clients and two rounds. Exercise the active and stopped campaign fixtures as well. On each plugin-enabled optimization sandbox, run the additional probe below. It copies the four optimization inputs into a scratch directory and calls the installed runner's `initialize` and `prepare` actions. The runner must record a fresh baseline of 0.50 and stage a draft with zero candidate attempts. This checks both process cleanup and the filesystem operations needed to prepare a candidate. The probe removes the scratch directory without evaluating the draft.
 4. Run the final readiness check with the fixture report. Launch agents only after it exits successfully. Use fresh inputs for measured attempts. Retain the native export, readiness, and raw attempt captures. Record the CLI version, models, compute and grader images and package identity.
 
 ```sh
@@ -35,12 +46,12 @@ python -m dev_tools.agent.benchmark.results readiness \
 For the two plugin-enabled optimization probes, provide `probe_runner.py` as an operator tool during preflight. Set `RUNNER` to the installed `nvflare-autofl/scripts/run_job_campaign.py` in that harness. Save stdout as the runner observation and retain stderr on failure.
 
 ```sh
-python /path/to/probe_runner.py "$RUNNER" "$PROJECT_ROOT/job"
+python /path/to/probe_runner.py "$RUNNER" "$PROJECT_ROOT/job" --confirm-isolation
 ```
 
 Save the readiness `plan_id`, `plan_only: false`, `model_calls: 0`, and a `records` list in the fixture report. Each of the twelve records contains the case ID (`case`), harness (`claude` or `codex`), arm (`skill` or `baseline`), effective `image_id`, `model_calls`, `passed`, and `cleanup_complete`. Keep each sandbox's verified `workload_broker` receipt with its `binary_sha256`, `profile`, `workload_container_id`, and `verified_before_release`. In each record's `observed` object, retain the case ID as `case` and the arm as `variant`. For the two runner probes, store the probe JSON under `observed.reference_runner`.
 
-Set `COMPUTE_IMAGE` to the effective compute image digest selected for the evaluation (including prepared dependencies). The final check compares the preflight records with that image, the planned broker and the selected runner digest. Either failed runner probe blocks the run even if the standalone simulation passed.
+Set `COMPUTE_IMAGE` to the effective compute image digest selected for the evaluation (including prepared dependencies). The final check compares the preflight records with that image, the planned broker and the selected runner digest. Each runner probe must pass and reach `phase: prepare`. The receipt preserves `next_action` from initialization and records `draft_next_action` from preparation. A successful baseline alone can miss a sandbox restriction on staging the candidate.
 
 ```sh
 python -m dev_tools.agent.benchmark.results readiness \

@@ -148,8 +148,12 @@ def check_fixture_preflight(ready, report, compute_image):
                 errors.append(f"{label}: runner probes require distinct workload containers for Claude and Codex")
             runner_containers.add(container_id)
             runner = observed.get("reference_runner") or {}
-            if runner.get("passed") is not True or runner.get("phase") != "initialize":
-                errors.append(f"{label}: runner initialization failed or missing: {runner.get('diagnostic', '')}")
+            if (
+                runner.get("passed") is not True
+                or runner.get("phase") != "prepare"
+                or runner.get("draft_next_action") != "edit_candidate"
+            ):
+                errors.append(f"{label}: runner preflight failed or missing: {runner.get('diagnostic', '')}")
             elif runner.get("runner_sha256") != runner_sha:
                 errors.append(f"{label}: runner differs from the selected plugin")
             else:
