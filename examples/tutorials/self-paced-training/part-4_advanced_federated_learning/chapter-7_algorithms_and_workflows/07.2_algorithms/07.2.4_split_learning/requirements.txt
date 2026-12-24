@@ -1,7 +1,2 @@
 nvflare>=2.10.0.dev0,<2.11
-torch
-torchvision
-tensorboard
-openmined-psi==2.0.6
-pandas~=2.3; python_version < "3.15"
-pandas>=3.0; python_version >= "3.15"
+-r requirements-lesson.txt

@@ -1,4 +1,2 @@
 nvflare>=2.10.0.dev0,<2.11
-torch>=2.6
-transformers==4.56.1
-accelerate
+-r requirements-lesson.txt
