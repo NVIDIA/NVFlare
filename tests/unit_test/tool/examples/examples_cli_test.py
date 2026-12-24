@@ -106,7 +106,7 @@ def _mock_download(
         (content_directory / "job.py").write_text("print('example')\n")
         (content_directory / "nested").mkdir()
         (content_directory / "nested/client.py").write_text("# client\n")
-        (content_directory / "requirements.txt").write_text(requirements)
+        (content_directory / "requirements.txt").write_bytes(requirements.encode("utf-8"))
 
     monkeypatch.setattr(examples_cli, "_download_example", download)
 
@@ -132,6 +132,8 @@ def test_get_records_source_provenance(monkeypatch, tmp_path):
     "version, requirements, conflict",
     [
         ("2.10.0", "nvflare[PT]>=2.9.0", False),
+        ("2.10.0", "\ufeffnvflare<2.8", True),
+        ("2.10.0", "\ufeffnvflare>=2.8", False),
         ("2.10.0rc1+3.gabcd", "nvflare>=2.10.0rc1", False),
         ("2.10.0rc1+3.gabcd", "nvflare>=2.10.0", True),
         ("2.10.0", 'nvflare~=2.7.2; python_version < "3"', False),
@@ -152,7 +154,7 @@ def test_download_warns_only_for_active_nvflare_conflicts(monkeypatch, tmp_path,
         {**VERSION, "version": version}, CATALOG, name="hello-pt", destination=destination
     )
 
-    assert (destination / "requirements.txt").read_text() == requirements
+    assert (destination / "requirements.txt").read_bytes() == requirements.encode("utf-8")
     if conflict:
         (warning,) = result["warnings"]
         assert warning["code"] == "EXAMPLE_DEPENDENCY_GUIDANCE"
