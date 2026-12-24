@@ -219,8 +219,14 @@ class AioConnection(Connection):
                 if not chunk:
                     raise IncompleteReadError(bytes(buffer), total_length)
                 if track_pending:
-                    _reserve_pending_bytes(len(chunk))
-                    reserved += len(chunk)
+                    if self.handshake_complete:
+                        if reserved:
+                            _release_pending_bytes(reserved)
+                            reserved = 0
+                        track_pending = False
+                    else:
+                        _reserve_pending_bytes(len(chunk))
+                        reserved += len(chunk)
                 buffer.extend(chunk)
                 self.report_receive_progress()
         finally:

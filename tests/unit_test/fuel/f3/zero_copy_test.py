@@ -605,6 +605,34 @@ def test_aio_conn_pre_handshake_pending_bytes_cap_rejects_and_releases(monkeypat
     assert aio_conn_module._pending_bytes == 0
 
 
+def test_aio_conn_releases_pending_bytes_when_handshake_completes_mid_frame(monkeypatch):
+    monkeypatch.setattr(aio_conn_module, "_PENDING_BYTES_LIMIT", 1024)
+    payload = b"Y" * 2048
+    frame = bytearray(PREFIX_LEN + len(payload))
+    Prefix(length=len(frame), type=Types.DATA).to_buffer(frame, 0)
+    frame[PREFIX_LEN:] = payload
+
+    class _FlipReader:
+        def __init__(self, conn):
+            self._conn = conn
+            self._chunks = [bytes(frame[:PREFIX_LEN]), b"Y" * 512, b"Y" * 1536]
+
+        async def read(self, _n: int) -> bytes:
+            if len(self._chunks) == 1:
+                self._conn.handshake_complete = True
+            return self._chunks.pop(0) if self._chunks else b""
+
+    async def read_frame():
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = _FlipReader(conn)
+        conn.frame_receiver = None
+        return await conn._async_read_frame()
+
+    received = asyncio.run(read_frame())
+    assert received == frame
+    assert aio_conn_module._pending_bytes == 0
+
+
 @pytest.mark.parametrize("use_parts", [False, True])
 def test_socket_conn_send_frame_parts_backpressure_timeout(monkeypatch, use_parts):
     class _WouldBlockSock:
