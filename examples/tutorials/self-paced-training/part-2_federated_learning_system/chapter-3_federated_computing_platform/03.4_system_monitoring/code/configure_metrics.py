@@ -47,17 +47,22 @@ def components(site, mode):
 
 
 def configure(kits, mode):
+    # Validate every kit before modifying any of them.
+    updates = {}
     for site in ("server", "site-1", "site-2"):
         target = kits / site / "local" / "resources.json"
         # The POC server already has a job store configured for this workspace.
-        source = target if target.is_file() else target.with_suffix(".json.default")
+        source = target if target.exists() else target.with_suffix(".json.default")
         config = json.loads(source.read_text())
         additions = list(components(site, mode))
         existing = {component.get("id") for component in config["components"]}
         if any(component["id"] in existing for component in additions):
             raise ValueError(f"{site} already has monitoring components. Start with fresh course kits.")
         config["components"].extend(additions)
-        target.write_text(json.dumps(config, indent=2) + "\n")
+        updates[target] = json.dumps(config, indent=2) + "\n"
+
+    for target, contents in updates.items():
+        target.write_text(contents)
 
 
 if __name__ == "__main__":

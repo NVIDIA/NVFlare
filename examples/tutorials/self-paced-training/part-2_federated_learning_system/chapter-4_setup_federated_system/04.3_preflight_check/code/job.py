@@ -37,11 +37,14 @@ def main():
     parser = argparse.ArgumentParser(epilog="Recipe options: --export --export-dir PATH")
     parser.add_argument("--num-rounds", type=int, default=3)
     parser.add_argument("--startup-kit", help="Administrator kit for an existing federation")
-    parser.add_argument("--username", default="admin@nvidia.com")
+    parser.add_argument("--username", help="Administrator for --startup-kit (default: admin@nvidia.com)")
     args = parser.parse_args()
+    if args.username is not None and not args.startup_kit:
+        parser.error("--username requires --startup-kit")
+
     recipe = create_recipe(args.num_rounds)
     if args.startup_kit:
-        env = ProdEnv(startup_kit_location=args.startup_kit, username=args.username)
+        env = ProdEnv(startup_kit_location=args.startup_kit, username=args.username or "admin@nvidia.com")
     else:
         env = SimEnv(num_clients=2, log_config="progress")
 

@@ -20,6 +20,7 @@ import runpy
 import shutil
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -68,6 +69,59 @@ def test_standalone_recipe_packages_its_training_code(section, tmp_path, monkeyp
     assert workflows[-1]["path"].endswith(".CrossSiteModelEval")
     for name in ("client.py", "model.py", "prepare_data.py"):
         assert (package / "app/custom" / name).read_bytes() == (code / name).read_bytes()
+
+
+def _lesson_main(section, monkeypatch):
+    pytest.importorskip("torch")
+    job = next(PART.glob(f"chapter-*/{section}_*/code/job.py"))
+    monkeypatch.setitem(sys.modules, "model", Mock())
+    main = runpy.run_path(str(job))["main"]
+    # Keep argument handling and interruption tests independent of real services.
+    for name in ("create_recipe", "SimEnv", "PocEnv", "ProdEnv"):
+        monkeypatch.setitem(main.__globals__, name, Mock())
+    return main
+
+
+@pytest.mark.parametrize(
+    "section, args, message",
+    [
+        ("03.2", ["--env", "poc", "--workspace-root", "custom"], "--workspace-root"),
+        ("04.3", ["--username", "admin@nvidia.com"], "--username"),
+    ],
+)
+def test_rejects_options_for_the_wrong_environment(section, args, message, monkeypatch, capsys):
+    main = _lesson_main(section, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["job.py", *args])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert f"error: {message}" in capsys.readouterr().err
+    main.__globals__["create_recipe"].assert_not_called()
+
+
+def test_interrupt_stops_local_poc_and_preserves_workspace(monkeypatch):
+    main = _lesson_main("03.2", monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["job.py", "--env", "poc"])
+    run = main.__globals__["create_recipe"].return_value.execute.return_value
+    run.get_result.side_effect = KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        main()
+    main.__globals__["PocEnv"].return_value.stop.assert_called_once_with(clean_up=False)
+
+
+def test_invalid_last_site_leaves_earlier_monitoring_files_untouched(tmp_path):
+    configure = runpy.run_path(str(next(PART.glob("chapter-*/03.4_*/code/configure_metrics.py"))))["configure"]
+    for site in ("server", "site-1", "site-2"):
+        local = tmp_path / site / "local"
+        local.mkdir(parents=True)
+        components = [{"id": "sys_metrics_collector"}] if site == "site-2" else []
+        filename = "resources.json.default" if site == "site-1" else "resources.json"
+        (local / filename).write_text(json.dumps({"components": components}))
+
+    with pytest.raises(ValueError, match="site-2"):
+        configure(tmp_path, "direct")
+    assert json.loads((tmp_path / "server/local/resources.json").read_text()) == {"components": []}
+    assert not (tmp_path / "site-1/local/resources.json").exists()
 
 
 @pytest.mark.parametrize("mode", ["direct", "forward"])

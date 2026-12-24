@@ -37,17 +37,26 @@ def main():
     parser = argparse.ArgumentParser(epilog="Recipe options: --export --export-dir PATH")
     parser.add_argument("--num-rounds", type=int, default=3)
     parser.add_argument("--env", choices=["sim", "poc"], default="sim")
-    parser.add_argument("--workspace-root", default="/tmp/nvflare/simulation")
+    parser.add_argument("--workspace-root", help="Simulation workspace root (default: /tmp/nvflare/simulation)")
     args = parser.parse_args()
+    if args.env == "poc" and args.workspace_root is not None:
+        parser.error("--workspace-root is only available with --env sim")
+
     recipe = create_recipe(args.num_rounds)
     if args.env == "poc":
         env = PocEnv(num_clients=2)
         print("Local service workspace:", env.poc_workspace, flush=True)
     else:
-        env = SimEnv(num_clients=2, log_config="progress", workspace_root=args.workspace_root)
+        workspace = args.workspace_root or "/tmp/nvflare/simulation"
+        env = SimEnv(num_clients=2, log_config="progress", workspace_root=workspace)
 
     run = recipe.execute(env)
-    result = run.get_result(timeout=300, clean_up=False)
+    try:
+        result = run.get_result(timeout=300, clean_up=False)
+    except KeyboardInterrupt:
+        if args.env == "poc":
+            env.stop(clean_up=False)
+        raise
     status = run.get_status()
     if result is None or status != RunStatus.FINISHED_COMPLETED.value:
         raise RuntimeError(f"Job {run.get_job_id()} did not complete successfully ({status}). Results: {result}")
