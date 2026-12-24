@@ -120,6 +120,12 @@ contracts offline. It also accepts a saved snapshot JSON file or the dict return
 ``jinja2`` for these optional visualization functions; the example notebook requirements
 include them through pandas and JupyterLab.
 
+Schema and column comparisons include reported nested fields such as ``address.zip``,
+``events[].id`` and ``measures.value``. Each nested field keeps its parent column's
+position. A backslash escapes a literal dot, opening bracket or backslash in a name.
+The Parquet importer can omit child fields for STRUCT and LIST columns. Matching
+outer types alone cannot establish that the child types agree.
+
 .. code-block:: python
 
    from nvflare.app_opt.fdn.catalog.visualization import CatalogVisualization

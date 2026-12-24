@@ -411,6 +411,42 @@ def test_property_relationship_is_in_summary_and_detail(reference, display):
     assert view.get_relationships().iloc[0]["references"] == display
 
 
+def test_nested_schema_comparison_preserves_column_positions_and_literal_names():
+    sites = {}
+    for site, value_type in (("one", "INT64"), ("two", "STRING")):
+        properties = [
+            {"name": "address", "properties": [{"name": "zip", "physicalType": "STRING"}]},
+            {"name": "events", "items": {"properties": [{"name": "id", "required": True}]}},
+            {
+                "name": "measures",
+                "physicalType": "MAP",
+                "map": {"key": {"physicalType": "STRING"}, "value": {"physicalType": value_type}},
+            },
+            {"name": "measures.value", "physicalType": "DATE"},
+            {"name": "events[]", "physicalType": "BOOLEAN"},
+        ]
+        contract = {
+            "kind": "DataContract",
+            "apiVersion": "v3.2.0",
+            "version": "1",
+            "id": "a",
+            "schema": [{"name": "visits", "properties": properties}],
+        }
+        sites[site] = SiteEntry(SiteStatus.OK, catalogs=({"dataset": "ds", "contract": contract},))
+    view = CatalogVisualization(build_catalog_results("study", "job", "now", sites))
+    schema = view.get_schema("visits", site="one")
+    assert schema["position"].tolist() == [1, 1, 2, 2, 2, 3, 3, 3, 4, 5]
+    types = view.get_column_comparison("visits")
+    assert types.loc["measures.value"].tolist() == ["INT64", "STRING"]
+    assert types.loc[r"measures\.value"].tolist() == ["DATE", "DATE"]
+    assert types.loc["address.zip"].tolist() == ["STRING", "STRING"]
+    assert types.loc["events[]"].tolist() == ["unknown", "unknown"]
+    assert types.loc[r"events\[]"].tolist() == ["BOOLEAN", "BOOLEAN"]
+    assert view.get_column_comparison("visits", field="nullable").loc["events[].id"].tolist() == ["no", "no"]
+    html = view.show_column_comparison("visits").to_html()
+    assert "measures.value" in html and "#fff0c2" in html
+
+
 def test_nested_relationship_paths_in_overview_and_detail():
     target = {"name": "id", "id": "identifier"}
     previous = {"name": "previous", "relationships": [{"to": "/schema/t/properties/h/properties/identifier"}]}

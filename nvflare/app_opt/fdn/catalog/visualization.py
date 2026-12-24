@@ -116,7 +116,9 @@ def _read_entries(results) -> list[_Entry]:
 def _property_paths(element, path="", ref=""):
     """Yield each ODCS property with its display path and optional contract-local ID path."""
     for prop in element.get("properties", []):
-        name = f"{path}.{prop['name']}" if path else prop["name"]
+        # Escape literal path separators so a column named "a.b" stays distinct from b inside a.
+        segment = prop["name"].replace("\\", "\\\\").replace(".", r"\.").replace("[", r"\[")
+        name = f"{path}.{segment}" if path else segment
         prop_ref = f"{ref}/properties/{prop['id']}" if ref and prop.get("id") else ""
         yield prop, name, prop_ref
         yield from _property_paths(prop, name, prop_ref)
@@ -313,23 +315,25 @@ class CatalogVisualization:
         )
 
     def get_schema(self, table, site=None, dataset=None):
-        """One row per column, preserving each source's column order and type names."""
+        """One row per reported field. Nested fields retain their top-level column position."""
         rows = []
         for entry in self._select(site, dataset):
             if entry.tables is None:
                 continue
             for info in entry.tables:
-                if info["name"] == table:
-                    for position, column in enumerate(info.get("properties", []), start=1):
+                if info["name"] != table:
+                    continue
+                for position, column in enumerate(info.get("properties", []), start=1):
+                    for field, path, _ in _property_paths({"properties": [column]}):
                         rows.append(
                             {
                                 "site": entry.site,
                                 "dataset": entry.dataset,
                                 "position": position,
-                                "column": column["name"],
-                                "type": column.get("physicalType") or column.get("logicalType") or "unknown",
-                                "nullable": None if column.get("required") is None else not column["required"],
-                                "primary_key": column.get("primaryKey"),
+                                "column": path,
+                                "type": field.get("physicalType") or field.get("logicalType") or "unknown",
+                                "nullable": None if field.get("required") is None else not field["required"],
+                                "primary_key": field.get("primaryKey"),
                             }
                         )
         return pd.DataFrame(rows, columns=["site", "dataset", "position", "column", "type", "nullable", "primary_key"])
