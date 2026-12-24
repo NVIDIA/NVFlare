@@ -7,7 +7,7 @@ Hello PyTorch is the recommended first federated-learning example for PyTorch.
 It uses :class:`FedAvgRecipe<nvflare.app_opt.pt.recipes.fedavg.FedAvgRecipe>`
 with ordinary PyTorch model, data-loading, training, and evaluation code.
 
-The zero-argument path is deterministic, CPU-safe, and offline. The default
+Training is deterministic and runs offline on CPU. The default
 runs three federated rounds across two simulated clients using independently
 generated synthetic image data, then evaluates the persisted final global model
 on separate site-local evaluation data. CIFAR-10 remains an explicit follow-up
@@ -20,40 +20,26 @@ troubleshooting note. This page provides the guided first-run path.
 Get and install the example
 ---------------------------
 
-Create and activate a Python virtual environment. For a released NVFlare
-package, install its PyTorch extra and download the example that matches the
-installed package revision:
-
-.. code-block:: bash
-
-   python -m pip install "nvflare[PT]"
-   nvflare examples get hello-pt
-   cd hello-pt
-
-To work from source instead, clone NVFlare and install that checkout in
-editable mode so its package and example stay aligned:
-
-.. code-block:: bash
-
-   git clone https://github.com/NVIDIA/NVFlare.git
-   cd NVFlare
-   python -m pip install -e ".[PT]"
-   cd examples/hello-world/hello-pt
-
-Install the remaining example dependencies from that directory:
-
-.. code-block:: bash
-
-   python -m pip install -r requirements.txt
-
-For alternative installation methods, see :ref:`installation`.
+If you need the example, follow the :ref:`Quick Start <quickstart>` to
+install NVFlare and download the matching ``hello-pt`` directory.
+In a source checkout, enter ``examples/hello-world/hello-pt``.
 
 Run the quickstart
 ------------------
 
+With your :ref:`virtual environment <virtual_environment_setup>` active,
+run both commands in the example directory.
+
 .. code-block:: bash
 
-   python job.py
+   python -m pip install -r requirements.txt
+   python job.py --log_config progress
+
+The requirements file installs NVFlare and PyTorch. Pip keeps an existing
+compatible installation. After three rounds, look for **Completed** and
+read the ``SRV_FL_global_model.pt`` column in **Model evaluation** for the
+final accuracy on each client. The **Models** directory contains the saved
+``FL_global_model.pt`` file.
 
 The default run uses two simulated clients, three federated rounds, one local
 epoch per round, and no data download or tracking service. The SGD learning rate
