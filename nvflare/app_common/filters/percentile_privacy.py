@@ -17,12 +17,12 @@ from typing import List, Union
 import numpy as np
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
-from nvflare.apis.dxo_filter import DXOFilter
+from nvflare.apis.dxo_filter import ModelParameterFilter
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 
 
-class PercentilePrivacy(DXOFilter):
+class PercentilePrivacy(ModelParameterFilter):
     def __init__(self, percentile=10, gamma=0.01, data_kinds: List[str] = None):
         """Implementation of "largest percentile to share" privacy preserving policy.
 
@@ -83,7 +83,9 @@ class PercentilePrivacy(DXOFilter):
         for name in delta_w:
             diff_w = delta_w[name]
             if np.ndim(diff_w) == 0:  # single scalar, no clipping
-                delta_w[name] = diff_w * total_steps
+                value = diff_w * total_steps
+                original = model_diff[name]
+                delta_w[name] = np.asarray(value, dtype=original.dtype) if isinstance(original, np.ndarray) else value
                 continue
             selector = (diff_w > -cutoff) & (diff_w < cutoff)
             diff_w[selector] = 0.0
