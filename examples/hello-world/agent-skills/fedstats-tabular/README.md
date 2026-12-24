@@ -6,7 +6,15 @@ statistics job from per-site synthetic CSV files.
 
 ## Install
 
-Activate your coding agent's Python environment. Run this command from the
+Use Codex or Claude Code with a Python virtual environment. Install Node.js
+with `npx` to run the skill setup commands.
+
+- A Git checkout or source ZIP requires NVFLARE 2.9.0 or later.
+- A standalone download requires NVFLARE 2.10.0 or later for
+  `nvflare examples get` and `nvflare examples revision`. Keep the environment
+  you used to download the example active during setup.
+
+With your agent's Python environment active, run this command from the
 example directory to install NVFLARE and the example dependencies.
 
 ```bash

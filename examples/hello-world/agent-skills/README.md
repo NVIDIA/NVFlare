@@ -7,6 +7,14 @@ easy to try before using it with a real project or data.
 
 ## One-time setup
 
+Use Codex or Claude Code with a Python virtual environment. Install Node.js
+with `npx` to run the skill setup commands.
+
+- A Git checkout or source ZIP requires NVFLARE 2.9.0 or later.
+- A standalone download requires NVFLARE 2.10.0 or later for
+  `nvflare examples get` and `nvflare examples revision`. Keep the environment
+  you used to download the example active during setup.
+
 **Git checkout** — Run this command once from the NVFLARE repository root
 for all five examples.
 
@@ -29,8 +37,8 @@ downloaded example's README to install the skills from its recorded revision.
 
 1. Choose an example below. From its directory, run
    `python -m pip install -r requirements.txt` in the environment your agent
-   uses. Each file includes NVFLARE 2.9.0 or later. If you're following the
-   self-paced course, reuse your NVFLARE 2.10 environment.
+   uses. If you're following the self-paced course, reuse your NVFLARE 2.10
+   environment.
    For either FedStats example, also run `python generate_data.py`.
 2. Review the example's `prompt.md` and edit it if you want to change the task
    or permissions.

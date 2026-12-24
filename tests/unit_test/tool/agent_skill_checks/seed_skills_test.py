@@ -1065,6 +1065,26 @@ def test_hello_world_readmes_link_to_standalone_prompts():
         assert " ".join(prompt.split()) not in " ".join(readme.split()), example_name
 
 
+def test_hello_world_readmes_distinguish_runtime_and_download_requirements():
+    examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
+    for readme in (examples_root / "README.md", *examples_root.glob("*/README.md")):
+        text = " ".join(readme.read_text(encoding="utf-8").split())
+        assert "Node.js" in text and "`npx`" in text, readme
+        assert "Git checkout or source ZIP requires NVFLARE 2.9.0 or later" in text, readme
+        assert "standalone download requires NVFLARE 2.10.0 or later" in text, readme
+        assert "`nvflare examples get`" in text and "`nvflare examples revision`" in text, readme
+
+
+def test_hello_world_huggingface_prompt_preserves_local_epochs_and_site_splits():
+    examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
+    prompt = " ".join((examples_root / "huggingface-conversion" / "prompt.md").read_text(encoding="utf-8").split())
+
+    assert "2 clients and 2 rounds" in prompt
+    assert "one local epoch per client per round" in prompt
+    assert "deterministically" in prompt and "without overlap" in prompt
+    assert "two training records and one validation record per client" in prompt
+
+
 def test_skills_readme_frontmatter_example_includes_required_author():
     readme = (Path(__file__).resolve().parents[4] / "skills" / "README.md").read_text(encoding="utf-8")
     normalized = " ".join(readme.split())

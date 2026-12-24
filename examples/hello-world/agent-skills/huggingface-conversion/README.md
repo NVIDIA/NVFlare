@@ -6,7 +6,15 @@ converted to a two-site NVFLARE FedAvg job.
 
 ## Install
 
-Activate your coding agent's Python environment. Run this command from the
+Use Codex or Claude Code with a Python virtual environment. Install Node.js
+with `npx` to run the skill setup commands.
+
+- A Git checkout or source ZIP requires NVFLARE 2.9.0 or later.
+- A standalone download requires NVFLARE 2.10.0 or later for
+  `nvflare examples get` and `nvflare examples revision`. Keep the environment
+  you used to download the example active during setup.
+
+With your agent's Python environment active, run this command from the
 example directory to install NVFLARE and the example dependencies.
 
 ```bash
@@ -57,13 +65,18 @@ huggingface-conversion/
 
 The JSONL files contain synthetic text classification records. The tiny public
 model is downloaded on first run, so running the source workload requires
-Internet access or a pre-populated Hugging Face cache. The conversion must
-partition these records site-locally.
+Internet access or a pre-populated Hugging Face cache.
+
+The training file contains four records and the validation file contains two.
+The prompt asks the agent to split each file deterministically between the
+two clients without overlap. Each client gets two training records and one
+validation record so both can evaluate the global model before training.
 
 ## Model
 
 `source/train.py` constructs a Transformers `Trainer` with an accuracy metric
-and a one-epoch local training budget.
+and trains for one epoch. The federated job keeps that budget of one local
+epoch per client in each of the two rounds.
 
 ## Run Agent Conversion
 
