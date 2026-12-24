@@ -34,48 +34,24 @@ same source revision.
 Get an example
 ==============
 
-Install the optional dependency group required by the example on the same
-NVFlare distribution already in use. For example, use one of these forms for
-PyTorch support:
+In an environment with NVFlare 2.10 or later, download the example and
+follow the README shown by the command.
 
 .. code-block:: bash
 
-   # Stable installation
-   python -m pip install "nvflare[PT]"
+   nvflare examples get hello-pt
+   cd hello-pt
+   python -m pip install -r requirements.txt
+   python job.py --log_config progress
 
-   # Editable source installation, run from the NVFlare checkout
-   python -m pip install -e ".[PT]"
+Hello PyTorch's requirements include NVFlare and the PyTorch packages. Pip
+keeps a compatible NVFlare installation. If you already have the example
+folder, start there with the last two commands.
 
-Replace or combine optional groups according to the example. For example,
-experiment tracking with PyTorch requires both groups:
-
-.. code-block:: bash
-
-   # Stable installation
-   python -m pip install "nvflare[PT,TRACKING]"
-
-   # Editable source installation, run from the NVFlare checkout
-   python -m pip install -e ".[PT,TRACKING]"
-
-For a local wheel installation, add extras using the same wheel file, for
-example ``python -m pip install "/path/to/nvflare-<version>-py3-none-any.whl[PT]"``.
-Local builds use the name ``nvflare`` too, but their versions may not exist on
-PyPI. See :doc:`/installation` for build and migration instructions. Use the
-installation method that matches your environment; do not run every alternative.
-
-Other examples may use groups such as ``HE`` or ``SKLEARN``. Download the
-example, then follow its README for remaining dependencies, data download,
-preparation, and run steps:
-
-.. code-block:: bash
-
-   nvflare examples get <example-name>
-   cd <example-name>
-
-The README may direct you to a root or nested requirements file, then commands
-such as ``download_data.py``, ``prepare_data.py``, or ``prepare_model.py``
-before the example's job command. Those steps vary by example and are
-intentionally not duplicated in the catalog.
+Other examples may have several requirements files, need an optional extra
+such as ``HE``, or require data preparation. Follow the example README for
+the correct directory and steps. See :doc:`/installation` for extras, local
+wheels and editable installations.
 
 Agent Skills examples download the example inputs and prompt without copying
 the repository's shared top-level ``skills/`` directory. Install the skills
@@ -102,16 +78,6 @@ GitHub:
 
    npx skills add "<nvflare-repo>/skills" --skill '*' -a codex -a claude-code -y
 
-For Hello PyTorch, first install the ``PT`` extra on the NVFlare distribution
-already in use with the matching command above. Then run:
-
-.. code-block:: bash
-
-   nvflare examples get hello-pt
-   cd hello-pt
-   pip install -r requirements.txt
-   python job.py
-
 The advanced Hello PyTorch environments example reuses the beginner example.
 Download both at their maintained relative locations with one command:
 
@@ -119,6 +85,7 @@ Download both at their maintained relative locations with one command:
 
    nvflare examples get hello-pt-environments
    cd hello-pt-environments/advanced/hello-pt-environments
+   python -m pip install -r requirements.txt
    python job.py --env poc
 
 The download root contains ``advanced/hello-pt-environments`` and its
@@ -163,12 +130,13 @@ appropriate for that revision. A small ``.nvflare-example.json`` file records
 the example name, installed NVFlare version, Git revision, and canonical source
 path.
 
-Every successful download includes the same dependency notice in human and JSON
-output: keep the NVFlare distribution already installed, add required extras to
-that same release, local wheel, or editable installation as shown above, and skip
-any README or dependency-file instruction that installs ``nvflare`` or
-``nvflare-nightly``. Install only the remaining example dependencies. The
-command does not try to interpret each example's dependency files.
+The command warns when a direct NVFlare requirement in a downloaded
+``requirements.txt`` could replace the installed version. It checks version
+constraints and active environment markers and flags direct NVFlare URLs
+and the legacy ``nvflare-nightly`` distribution. The warning identifies the
+file in both human and JSON output. Check that file before installing.
+This check does not run pip, follow include directives, or resolve
+transitive dependencies.
 
 If the selected directory has no root README, retrieval still succeeds and
 reports a warning to inspect the downloaded files for instructions.

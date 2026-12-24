@@ -17,7 +17,7 @@ We conducted experiments on 48GB RTX 6000 Ada GPUs.
 
 ## Setup
 Please make sure you set up virtual environment following [example root readme](../../README.md).
-Install additional requirements (if you already have a specific version of nvflare installed in your environment, you may want to remove nvflare in the requirements to avoid reinstalling nvflare):
+Install NVFlare and the example dependencies in your virtual environment.
 ```
 python3 -m pip install -r requirements.txt
 ```

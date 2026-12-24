@@ -185,8 +185,6 @@ python3 -m pip install pyg_lib torch_scatter torch_sparse torch_cluster torch_sp
 
 **Alternative (Simpler):** If you encounter installation issues or don't need the performance optimizations provided by the optional packages, you can run with just the core PyTorch Geometric library (already installed in requirements.txt). Simply skip installing the optional extensions above.
 
-Note: If you already have a specific version of nvflare installed in your environment, you may want to remove nvflare from the requirements to avoid reinstalling.
-
 ### Task 1: Protein Classification
 
 Navigate to the protein directory:
