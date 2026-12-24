@@ -58,9 +58,13 @@ Find ``FL_global_model.pt`` in the **Models** directory under **Results**.
 See `Inspect the Result`_ for the full paths.
 
 The first command installs the CLI. ``nvflare examples get`` downloads the
-example matching that installation. If you already have the ``hello-pt``
-folder, run only the last two commands there. The requirements file installs
-NVFLARE and PyTorch and keeps a compatible NVFLARE installation.
+example matching that installation. Keep the same environment active when
+installing the example dependencies.
+
+If you already have the source, enter ``examples/hello-world/hello-pt``.
+When ``requirements.txt`` includes ``nvflare``, the last two commands are
+enough even in a fresh environment. For an older copy that lists only
+``torch`` and ``torchvision``, install NVFLARE first.
 
 For development builds, see :ref:`install_from_source`. For releases before
 2.10, select your installed version in the documentation version menu and

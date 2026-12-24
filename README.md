@@ -73,7 +73,9 @@ After three rounds, look for **Completed** in the run summary. In a sample run, 
 and the final global model scored 75% on site-1 and 77% on site-2. Your results may vary.
 The **Models** directory contains the saved model, `FL_global_model.pt`.
 
-If you already have this example's source, run just the last two commands from its `hello-pt` folder.
+Working from this repository? In [`examples/hello-world/hello-pt`](./examples/hello-world/hello-pt/README.md),
+run just the last two commands. Its `requirements.txt` includes NVFLARE.
+
 The [Quick Start](https://nvflare.readthedocs.io/en/main/quickstart.html) explains the results and how to
 adapt your own code. For development builds, see [Install from Source](https://nvflare.readthedocs.io/en/main/installation.html#install-from-source).
 For earlier releases, select your installed version in the [documentation](https://nvflare.readthedocs.io/).
