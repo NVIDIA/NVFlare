@@ -14,7 +14,6 @@
 
 
 import argparse
-import copy
 import os
 
 import numpy as np
@@ -102,6 +101,17 @@ def preprocess_dataset(dataset, is_training, batch_size=1):
         ).batch(batch_size)
 
 
+def compile_model(model, fedprox_mu):
+    """Compile once and keep a fixed reference to the received weights during each round."""
+    loss = losses.SparseCategoricalCrossentropy(from_logits=True)
+    global_weights = []
+    if fedprox_mu > 0:
+        global_weights = [tf.Variable(weight, trainable=False) for weight in model.trainable_variables]
+        loss = TFFedProxLoss(model.trainable_variables, global_weights, fedprox_mu, loss)
+    model.compile(optimizer=tf.keras.optimizers.SGD(learning_rate=0.01, momentum=0.9), loss=loss, metrics=["accuracy"])
+    return global_weights
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--batch_size", type=int, required=True)
@@ -109,6 +119,8 @@ def main():
     parser.add_argument("--train_idx_root")
     parser.add_argument("--fedprox_mu", type=float, default=0.0)
     args = parser.parse_args()
+    if not np.isfinite(args.fedprox_mu) or args.fedprox_mu < 0:
+        parser.error("--fedprox_mu must be finite and nonnegative")
     flare.init()
 
     (train_images, train_labels), (test_images, test_labels) = load_cifar10_with_retry()
@@ -145,10 +157,7 @@ def main():
     # Tensorboard logs for each aggregation run
     tf_summary_writer = tf.summary.create_file_writer(logdir="./logs/rounds")
 
-    # Define loss function.
-    loss = losses.SparseCategoricalCrossentropy(from_logits=True)
-
-    model.compile(optimizer=tf.keras.optimizers.SGD(learning_rate=0.01, momentum=0.9), loss=loss, metrics=["accuracy"])
+    global_weights = compile_model(model, args.fedprox_mu)
     model.summary()
 
     while flare.is_running():
@@ -164,14 +173,9 @@ def main():
         for k, v in input_model.params.items():
             model.get_layer(k).set_weights(v)
 
-        if args.fedprox_mu > 0:
-
-            local_model_weights = model.trainable_variables
-            global_model_weights = copy.deepcopy(model.trainable_variables)
-            model.loss = TFFedProxLoss(local_model_weights, global_model_weights, args.fedprox_mu, loss)
-        elif args.fedprox_mu < 0.0:
-
-            raise ValueError("mu should be no less than 0.0")
+        # Refresh the variables captured by the compiled FedProx loss without resetting SGD.
+        for reference, weight in zip(global_weights, model.trainable_variables):
+            reference.assign(weight)
 
         # (5) evaluate aggregated/received model
         _, test_global_acc = model.evaluate(x=test_ds, verbose=2)

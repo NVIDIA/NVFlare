@@ -21,7 +21,7 @@ import datasets
 import numpy as np
 import torch
 from peft import LoraConfig, get_peft_model_state_dict, set_peft_model_state_dict
-from transformers import AutoModelForCausalLM, trainer_utils
+from transformers import AutoModelForCausalLM, TrainerCallback, trainer_utils
 from trl import SFTConfig, SFTTrainer
 
 import nvflare.client as flare
@@ -29,6 +29,12 @@ import nvflare.client as flare
 torch.manual_seed(0)
 random.seed(0)
 np.random.seed(0)
+
+
+class RoundSteps(TrainerCallback):
+    def on_train_begin(self, args, state, control, **kwargs):
+        # Trainer restores the cumulative step count before this callback, even after a restart.
+        self.start = state.global_step
 
 
 def format_instruction(example):
@@ -141,7 +147,9 @@ def main():
     )
 
     # Trainer
+    steps = RoundSteps()
     trainer = SFTTrainer(
+        callbacks=[steps],
         model=model,
         train_dataset=dataset_train,
         eval_dataset=dataset_valid,
@@ -189,11 +197,13 @@ def main():
         else:
             # replace local resume weights with global weights
             resume_from_checkpoint_folder = trainer_utils.get_last_checkpoint(trainer.args.output_dir)
+            if resume_from_checkpoint_folder is None:
+                raise RuntimeError("Missing local Trainer checkpoint for the next round")
             # Replace the Trainer's weights in its own checkpoint format, retaining optimizer state.
             trainer.save_model(resume_from_checkpoint_folder)
             # Trainer resumes against a cumulative target, even if the simulator restarted this client.
             trainer.args.num_train_epochs = (curr_round + 1) * args.local_epoch
-            trainer.train(resume_from_checkpoint=True)
+            trainer.train(resume_from_checkpoint=resume_from_checkpoint_folder)
 
         # compose output model to send back to server
         if train_mode:
@@ -215,7 +225,7 @@ def main():
         output_model = flare.FLModel(
             params=out_param,
             metrics={"eval_loss": eval_loss},
-            meta={"NUM_STEPS_CURRENT_ROUND": trainer.train_dataset.num_rows},
+            meta={"NUM_STEPS_CURRENT_ROUND": trainer.state.global_step - steps.start},
         )
         # send model back to NVFlare
         flare.send(output_model)

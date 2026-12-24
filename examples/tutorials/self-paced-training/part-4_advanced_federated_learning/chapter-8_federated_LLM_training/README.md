@@ -2,7 +2,7 @@
 
 Start with named entity recognition using BERT. Then fine-tune GPT-Neo with the Hugging Face Trainer and compare ways to reduce communication and memory use.
 
-[Setup and hardware requirements](../README.md) · [Videos](video.md)
+[Setup and hardware requirements](../training.md) · [Videos](video.md)
 
 ## Lessons
 
