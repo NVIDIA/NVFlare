@@ -481,6 +481,12 @@ class ClientManager:
 
                 client = Client(client_name, token)
                 self._set_client_props(client, client_fqcn, fl_ctx)
+                # A heartbeat can restore the registration but does not carry authenticated site policy.
+                policy = self._job_log_policies_by_site.get(client_name)
+                if policy is not None:
+                    site_config = client.get_site_config() or {}
+                    client.set_site_config({**site_config, ALLOW_LOG_STREAMING_VAR: policy.allowed})
+                    self._job_log_policies_by_client[client] = policy
                 client_org = self._get_direct_peer_org(request, client_name, client_fqcn)
                 if client_org is not None:
                     client.set_prop(ClientPropKey.ORG, client_org)

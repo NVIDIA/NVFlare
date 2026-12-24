@@ -629,7 +629,8 @@ def test_surviving_log_stream_closes_when_site_reregisters_with_streaming_disabl
     assert path.read_bytes() == b"before opt-out\n"
 
 
-def test_surviving_log_stream_preserves_parent_opt_out_after_disconnect(parent_logs, tmp_path):
+@pytest.mark.parametrize("recover_parent", [False, True], ids=["disconnected", "heartbeat-recovered"])
+def test_surviving_log_stream_preserves_parent_opt_out(parent_logs, surviving_job, tmp_path, recover_parent):
     from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
 
     server, original, _, streamer, send = parent_logs
@@ -640,12 +641,35 @@ def test_surviving_log_stream_preserves_parent_opt_out_after_disconnect(parent_l
     assert not path.exists()
 
     assert server.client_manager.remove_client(stopped.token) is stopped
+    if recover_parent:
+        _, _, _, message = surviving_job
+        server.server_state = SimpleNamespace(heartbeat=lambda ctx: {})
+        server.tokens = {}
+        server.task_meta_info = MagicMock(return_value={})
+        server.admin_server = None
+        server._sync_client_jobs = MagicMock(return_value=[])
+        heartbeat = message(
+            origin=stopped.get_fqcn(),
+            token=stopped.token,
+            **{
+                MessageHeaderKey.CHANNEL: CellChannel.SERVER_MAIN,
+                MessageHeaderKey.TOPIC: CellChannelTopic.HEART_BEAT,
+            },
+        )
+        heartbeat.payload = Shareable()
+        assert server._validate_auth_headers(heartbeat) is None
+        reply = server.client_heartbeat(heartbeat)
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+        assert server.client_manager.get_client_from_name(original.name).token == stopped.token
+
     assert send("job-a", "existing-stream", 1, data=b"after disconnect\n", eof=True) == ReturnCode.OK
     assert send("job-a", "fresh-stream", 0, data=b"after disconnect\n", eof=True) == ReturnCode.OK
     assert not path.exists()
     assert not streamer.tx_table
 
     allowed = _register_site_with_log_policy(server, original, True)
+    assert send("job-a", "active-stream", 0, data=b"while opted in\n", eof=True) == ReturnCode.OK
+    assert path.read_bytes() == b"while opted in\n"
     assert server.client_manager.remove_client(allowed.token) is allowed
     assert send("job-a", "allowed-stream", 0, data=b"after opt-in\n", eof=True) == ReturnCode.OK
     assert path.read_bytes() == b"after opt-in\n"
