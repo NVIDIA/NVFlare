@@ -109,6 +109,20 @@ def _error(source: str, message: str) -> DatasetConfigError:
     return DatasetConfigError(f"invalid dataset configuration '{source}': {message}")
 
 
+def _check_for_cycles(value, source: str, ancestors: set[int]):
+    """An alias may share settings across branches, but must not refer to an ancestor."""
+    if not isinstance(value, (Mapping, list, tuple)):
+        return
+    key = id(value)
+    if key in ancestors:
+        raise _error(source, "configuration contains a cycle")
+    ancestors.add(key)
+    children = value.values() if isinstance(value, Mapping) else value
+    for child in children:
+        _check_for_cycles(child, source, ancestors)
+    ancestors.remove(key)
+
+
 def _mapping(value, label: str, source: str) -> dict:
     if value is None:
         return {}
@@ -282,6 +296,7 @@ def parse_study_config(data, study: str, source: str, revision: str | None = Non
         data = {}
     if not isinstance(data, dict):
         raise _error(source, "must be a mapping")
+    _check_for_cycles(data, source, set())
     if _INVALID_KEY in data:
         raise _error(source, str(data[_INVALID_KEY]))
     unknown = set(data) - _TOP_KEYS
