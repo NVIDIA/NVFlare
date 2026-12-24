@@ -138,6 +138,7 @@ def test_get_records_source_provenance(monkeypatch, tmp_path):
         ("2.10.0", 'NvFlare[PT]~=2.9.0; python_version >= "3"  # older series', True),
         ("2.10.0", "nvflare-nightly", True),
         ("2.10.0", "nvflare @ https://example.org/nvflare.whl", True),
+        ("2.10.0", 'nvflare @ https://example.org/nvflare.whl#sha256=abc ; python_version < "3"', False),
         ("2.10.0", "nvflare-light==2.7.2", False),
         ("2.10.0", 'nvflare???\nnvflare; sys_platform ~= "test"', False),
         ("2.10.0", "-r source/requirements.txt\nnvflare>=2.9.0", False),

@@ -432,7 +432,7 @@ def _may_replace_nvflare(line, installed):
     if not line.lstrip().lower().startswith("nvflare"):
         return False
     try:
-        requirement = Requirement(line.partition("#")[0].strip())
+        requirement = Requirement(re.split(r"\s+#", line, maxsplit=1)[0].strip())
         name = canonicalize_name(requirement.name)
         if name not in {"nvflare", "nvflare-nightly"}:
             return False

@@ -135,8 +135,9 @@ The command warns when a direct NVFlare requirement in a downloaded
 constraints and active environment markers and flags direct NVFlare URLs
 and the legacy ``nvflare-nightly`` distribution. The warning identifies the
 file in both human and JSON output. Check that file before installing.
-This check does not run pip, follow include directives, or resolve
-transitive dependencies.
+The check covers single-line PEP 508 requirements. It does not run pip,
+parse pip options such as ``--hash``, follow include directives, or
+resolve transitive dependencies.
 
 If the selected directory has no root README, retrieval still succeeds and
 reports a warning to inspect the downloaded files for instructions.
