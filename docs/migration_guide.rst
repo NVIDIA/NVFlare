@@ -9,23 +9,34 @@ This guide covers API and configuration changes when upgrading between FLARE rel
 Upgrading from 2.9 to 2.10
 ==========================
 
-Copy each existing client kit to a **separate workspace** and start it in a
-2.10 environment, keeping the 2.9 client running. Shared workspaces conflict
-on PID and shutdown files. No certificate or endpoint changes are needed.
-The staged client probes under a distinct name without registering. It waits
-for a compatible server, retrying every 60 seconds (configurable via
-``client.upgrade_probe_interval``). Stop the process to cancel waiting.
+Sites can stage their 2.10 clients independently while the 2.9 federation
+continues to run. This moves client setup outside the maintenance window.
+Plan a coordinated cutover for the server, relays, and admin environments.
+FLARE 2.10 rejects 2.9 peers during the transport handshake. Running jobs
+cannot resume across the upgrade.
 
-At cutover, finish or abort jobs and issue ``shutdown all`` from the 2.9 admin
-console. Exit the old server process, then start 2.10 using its existing kit
-and workspace. Upgrade the admin environment and any relays; start upgraded
-relays **after the 2.10 server is ready**. A relay handshake identifies the
-relay's protocol, not the root server's protocol.
+Upgrade Procedure
+-----------------
 
-Staged clients join on a subsequent probe; late sites join when installed.
-Verify with ``nvflare system version``. Leftover 2.9 peers are rejected before
-endpoint attachment and cannot replace a 2.10 connection. This procedure
-includes a server outage and does not resume running jobs across the upgrade.
+1. Prepare the 2.10 environments and review the changes below. For a secure
+   federation, prepare the :ref:`server kit with a job-signing CA
+   <per_job_certificates>` before cutover. Existing client and admin
+   certificates can be reused when the project CA and endpoints stay the same.
+2. To stage a client, copy its kit to a **separate workspace** and start it in
+   a 2.10 environment while the 2.9 client runs. Sharing a workspace causes
+   PID and shutdown file conflicts. The staged client probes under a distinct
+   name without registering. It checks its server or relay every 60 seconds
+   by default (``client.upgrade_probe_interval``). Stop the staged process
+   to cancel the wait.
+3. Finish or abort jobs and issue ``shutdown all`` from the 2.9 admin console.
+   Exit the old server, then start the 2.10 server using its prepared kit.
+   Switch to the 2.10 admin environment. Start upgraded relays **after the
+   server is ready**. A client behind a relay can check only the relay's
+   protocol version.
+4. Staged clients join automatically on the next successful probe. Sites
+   that missed the cutover can join when they start their 2.10 clients.
+   Verify the federation with ``nvflare system version`` and resubmit any
+   interrupted work.
 
 Python Version
 --------------
@@ -255,6 +266,193 @@ A job that sets ``task_check_period`` now gets that period. A job with a shorter
 period and ``wait_time_after_min_received=0``, such as XGBoost bagging, can now
 end a round sooner and include fewer results beyond ``min_clients``.
 
+Secure Server Kits and Site Policy
+----------------------------------
+
+Secure jobs require a job-signing CA on the server. A 2.9 server kit without
+one cannot deploy jobs. Each server and client job process uses a short-lived
+certificate issued for that job. There is no fallback to a site certificate.
+Setting ``enable_job_ca: false`` alone prevents secure job deployment.
+Non-secure deployments are unaffected.
+
+- With default provisioning, rerun ``nvflare provision`` in the existing
+  provisioning workspace to reuse the project CA and participant certificates.
+  Redeploy the server kit with ``job_ca.crt`` and ``job_ca.key``. Keep the
+  private key on the server. This change alone requires no client or admin
+  kit replacement.
+- Check the CA expiry and set ``job_cert_valid_days`` (default 30) for
+  the longest job you expect to run. Job certificates cannot outlive the
+  signing CA and do not renew during a run.
+- With distributed provisioning, request and approve the server credentials
+  with ``nvflare cert request`` and ``nvflare cert approve``. If your
+  deployment supplies its own job CA, follow :ref:`external_job_ca`.
+- For secure Docker and Slurm jobs connecting over TCP, provision the
+  client's internal listener with ``scheme: stcp`` and ``conn_sec: mtls``.
+  See :ref:`per_job_certificates` for certificate validity and launcher
+  requirements.
+
+Check the site's ``authorization.json`` for any commands that operators
+with the ``super`` role need. The configured policy now applies to that role,
+and an authorization error denies the command. Access derived from an
+organization ends when its last site leaves a study.
+
+Site Configuration and TLS
+--------------------------
+
+Keep communication settings in ``local/comm_config.json`` or its
+``.default`` fallback. Nested files and job folders can no longer supply
+those settings. Relays read ``startup/rootCA.pem``. If startup reports a
+configuration merge conflict, correct the conflicting key in the named
+files. Earlier releases could silently drop settings from the later file.
+See :ref:`site configuration file locations <config_file_locations>`.
+
+Verify that each outbound TLS peer's certificate chains to the configured
+CA bundle. TCP and WebSocket clients no longer add system trust roots to
+that bundle. To enable ``tls_verify_hostname`` across drivers, first ensure
+certificates cover the names clients use, including service names and aliases.
+See :ref:`communication_security`.
+
+Process Jobs Now Apply ``local/study_runtime.yaml``
+---------------------------------------------------
+
+Process jobs previously ignored ``local/study_runtime.yaml``. They now apply
+the selected study's ``env`` and ``secret_env`` before each launch. Study
+values override inherited settings, and a missing secret source fails the
+launch before the process starts. Container and mount settings are rejected in
+Process mode.
+
+Check the environment variables and secret sources on Process sites before
+upgrading.
+
+Aggregation and Zero-Step Results
+---------------------------------
+
+Weighted aggregation checks exact parameter shapes before accumulation.
+Match each client's parameter shapes to the global model. Arrays such as
+``(2,)`` and ``(1,)`` can no longer be silently broadcast together.
+Disk-backed FedAvg also checks tensor dtypes across contributions.
+
+Built-in FedAvg rejects an entire contribution for an incompatible parameter
+or metric shape and continues with the remaining valid clients. If all
+contributions are rejected for mismatches, the round fails before updating
+or saving the model.
+
+Use ``NUM_STEPS_CURRENT_ROUND=0`` to report that no local training took
+place. FedAvg and the classic ScatterAndGather weighted aggregator skip
+zero-step updates and keep the model unchanged for an all-zero-step round.
+Omitting the step count still gives it a default of one.
+
+If you use ``LazyAggregator``, allow enough time for queued contributions in
+``accept_timeout`` (default 600 seconds). Expiry raises ``TimeoutError`` and
+fails the job before aggregation. Discard the failed aggregator instance.
+
+Privacy Filters
+---------------
+
+- For ``StatisticsPrivacyFilter``, set ``result_cleanser_ids`` to a nonempty
+  list. Register and enable every required ``StatisticsPrivacyCleanser``.
+  An empty list or an unavailable or invalid cleanser blocks the client
+  result. See :ref:`federated_statistics`.
+- For ``ExcludeVars``, use a list of exact variable names, a nonempty valid
+  regular expression, or ``None`` to skip filtering. Invalid specifications
+  now fail during setup.
+
+Docker GPU Reservation
+----------------------
+
+For GPU-managed Docker clients, 2.10 reserves specific devices through the
+client's GPU resource manager and passes those device IDs to Docker, so
+concurrent jobs no longer receive the same GPUs.
+
+- Omitted job GPU counts inherit the site or study defaults at admission.
+  Explicit job counts, including zero and legacy process counts, override the
+  defaults.
+- A failed job start now cancels pending client reservations immediately.
+- Passthrough clients keep their previous behavior: job GPU counts and
+  site or study ``device_requests`` (including pinned ``DeviceIDs``) go
+  directly to Docker, with no FLARE reservation, and need no re-provisioning.
+  Server containers keep native Docker GPU requests.
+
+Review the default GPU counts on sites that use the GPU resource manager.
+
+Dashboard Changes
+-----------------
+
+- During registration, users can request ``member``, ``lead``, or
+  ``org_admin``. The project administrator approves the role and organization.
+  Only a project administrator can change an existing or approved assignment.
+- Omit ``props`` from client creation and PATCH requests. The Dashboard
+  rejects these requests with HTTP 400 if they include that field.
+- Server, site, and FLARE Console kits now use AES-256 encrypted ZIP files.
+  Open the archive with an AES-capable extractor such as 7-Zip and the
+  32-character PIN from the download dialog. Update scripts that use
+  Info-ZIP ``unzip`` or Python's ``zipfile``, which cannot extract these kits.
+
+Dashboard Dependencies Are Optional
+-----------------------------------
+
+The base ``nvflare`` package no longer installs Flask or the other Dashboard
+web dependencies. Install ``nvflare[dashboard]`` where you run the Dashboard
+and ``nvflare[edge-http]`` on HTTP routing-proxy hosts. Docker
+builds follow the same split.
+
+Collab API (Technical Preview)
+------------------------------
+
+Published calls and group response callbacks normally run one at a time
+per receiving object. Use separate objects for independent work that needs
+to run in parallel. A handler waiting on a blocking call or advancing a
+live result stream can run a nested call or callback before it returns.
+Release locks that the nested handler needs before waiting. A timeout can
+leave work running on the receiver, so check the outcome before retrying
+an operation with side effects.
+See :ref:`collab_api`.
+
+Update paths from ``async_aggregation`` to ``response_callbacks`` and run
+``job.py``. Remove calls to ``simple_logging``. The job runtime configures
+logging.
+
+Task-Scoped Execution (Opt-In)
+------------------------------
+
+Job lifetime remains the default. To opt in, select a supported recipe
+and confirm that the site runs a compatible worker launcher. A Slurm
+worker can use a Slurm, Process, or Docker coordinator. A Kubernetes worker
+requires a Kubernetes coordinator. Local simulation uses job lifetime.
+
+For one external Client API trainer per task, set
+``launch_external_process=True`` and ``launch_once=False`` on recipes that
+expose these options. This supports single-node ``torchrun``. A job-long
+external trainer and attach mode still require job lifetime.
+
+With PyTorch, unfiltered Client Job input hooks receive local tensor
+references with metadata and byte sizes. Workers receive memory-mapped
+tensors by default. Before enabling either offload option, check the
+:ref:`input requirements <task_worker_input_offload>` and
+:ref:`result callback requirements <task_result_callbacks>`. See
+:ref:`task_scoped_execution` for checkpointing and recovery by launcher.
+
+Internal Renames With Compatibility Aliases
+-------------------------------------------
+
+Client terminal reports now use job outcome names. ``REPORT_JOB_FAILURE``,
+``JobFailureMsgKey``, and ``process_job_failure`` remain as aliases.
+The wire value remains ``report_job_failure``.
+
+New in 2.10 (No Migration Required)
+-----------------------------------
+
+- Single sign-on for administrators through ``admin_cert_provider`` with the
+  built-in ``step_ca`` provider (optional; off unless configured). Static admin
+  startup kits are unchanged and can coexist with provider-backed kits.
+- Disk-backed FedAvg and FedProx aggregation (``enable_disk_aggregation``).
+- Certificate-derived study memberships (optional; registry-based study
+  access is unchanged).
+- Outbound HTTP proxy support for the HTTPS transport.
+
+See :doc:`release_notes/flare_2100` for details, and see the job clone
+deprecation under "Upcoming Main-Branch Changes" below.
+
 Upgrading from 2.7.2 to 2.8.0
 =============================
 
@@ -397,6 +595,23 @@ Impact:
   ``nvflare config use <id>``, and set the POC workspace with
   ``nvflare poc config --pw <dir>``.
 - ``nvflare job submit`` looks only for ``meta.json`` and ``config_fed_*.json``.
+
+Tensor Streaming Removed
+------------------------
+
+Remove ``TensorServerStreamer`` and ``TensorClientStreamer``
+(``nvflare.app_opt.tensor_stream``) from job configurations and remove calls
+to ``Recipe.enable_tensor_streaming()``. These APIs and the ``tensor-stream``
+example have been removed. The tensor downloader and disk offload
+(``enable_tensor_disk_offload``) remain available.
+
+Flower Integration Requires Flower 1.43 or Later
+------------------------------------------------
+
+Flower 1.40 removed the gRPC adapter protocol buffers that the previous
+integration used. The integration now uses the Flower HTTP Fleet API and
+requires ``flwr>=1.43``. Upgrade Flower on the server and clients before
+running Flower jobs. ``FlowerRecipe`` usage is unchanged.
 
 Legacy Client API Stack Removal
 -------------------------------
