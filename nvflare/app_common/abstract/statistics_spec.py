@@ -261,7 +261,7 @@ class Statistics(InitFinalComponent, ABC):
 
         raise NotImplementedError
 
-    def max_value(self, dataset_name: str, feature_name: str) -> float:
+    def max_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
         """Returns max value.
 
         This method is only needed when "histogram" statistic is configured and the histogram range is not specified.
@@ -273,7 +273,7 @@ class Statistics(InitFinalComponent, ABC):
             dataset_name: dataset name
             feature_name: feature name
 
-        Returns: local max value
+        Returns: local max value, or None if there is no finite sample for range estimation
 
         Raises:
             NotImplementedError will be raised when histogram statistic is configured and histogram range for the
@@ -284,7 +284,7 @@ class Statistics(InitFinalComponent, ABC):
 
         raise NotImplementedError
 
-    def min_value(self, dataset_name: str, feature_name: str) -> float:
+    def min_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
         """Returns min value.
 
         This method is only needed when "histogram" statistic is configured and the histogram range is not specified.
@@ -296,7 +296,7 @@ class Statistics(InitFinalComponent, ABC):
             dataset_name: dataset name
             feature_name: feature name
 
-        Returns: local min value
+        Returns: local min value, or None if there is no finite sample for range estimation
 
         Raises:
             NotImplementedError will be raised when histogram statistic is configured and histogram range for the

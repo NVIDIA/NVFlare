@@ -82,12 +82,18 @@ def get_global_stats(
                 global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric])
         elif metric == StC.STATS_MEAN:
             global_metrics[metric] = get_means(global_metrics[StC.STATS_SUM], global_metrics[StC.STATS_COUNT])
-        elif metric == StC.STATS_MAX:
-            for client_name in stats:
-                global_metrics[metric] = get_min_or_max_values(stats[client_name], global_metrics[metric], max)
-        elif metric == StC.STATS_MIN:
-            for client_name in stats:
-                global_metrics[metric] = get_min_or_max_values(stats[client_name], global_metrics[metric], min)
+        elif metric in (StC.STATS_MIN, StC.STATS_MAX):
+            op = min if metric == StC.STATS_MIN else max
+            bounds = global_metrics[metric]
+            for values in stats.values():
+                get_min_or_max_values(values, bounds, op)
+            # Standard statistics share a feature's range across datasets. A dataset with only
+            # infinities still needs that range, but withheld features have no eligible count.
+            shared = {name: value for dataset in bounds.values() for name, value in dataset.items()}
+            for ds_name, counts in global_metrics.get(StC.STATS_COUNT, {}).items():
+                for name, count in counts.items():
+                    if count and name in shared:
+                        bounds.setdefault(ds_name, {})[name] = shared[name]
         elif metric == StC.STATS_HISTOGRAM:
             hist_config = statistic_configs.get(StC.STATS_HISTOGRAM, {})
             # the estimated min/max the controller sent to the sites come from the
