@@ -156,31 +156,11 @@ Why We Need It:
 
 Hierarchical statistics in this context help optimize educational policies and resource allocation by providing detailed insights across different organizational levels.
 
-This example shows how to generate hierarchical statistics for data that can be represented as Pandas Data Frame.
+The [hierarchical statistics example](hierarchical_stats/README.md) groups seven universities
+into three states. Its [visualization notebook](hierarchical_stats/demo/visualization.ipynb)
+lets you compare pass and fail rates across universities, states and the full population.
 
-[Hierarchical Data frame statistics](hierarchical_stats)
-
-Here is an example of the generated hierarchical statistics for the students data from different universities.
-
-Expandable global and level wise stats
-
-<img src="hierarchical_stats/demo/expandable_stats.png" alt="Expandable Hierarchical stats" width="800">
-
-Expanding `Global` will show visualization of global statistics similar to the following
-
-<img src="hierarchical_stats/demo/global_stats.png" alt="Global stats" width="800">
-
-Following visualization shows example hierarchy level global statistics
-
-<img src="hierarchical_stats/demo/states_hierarchy.png" alt="States" width="800">
-
-and
-
-<img src="hierarchical_stats/demo/state_level_global_stats.png" alt="State 2 stats" width="800">
-
-And the visualization of local stats at last hierarchical level should looks similar to the following
-
-<img src="hierarchical_stats/demo/local_hierarchical_stats.png" alt="Local stats" width="800">
+<img src="hierarchical_stats/demo/expandable_stats.png" alt="Expandable global and state statistics" width="800">
 
 The main steps are
 * provide server side configuration to specify target statistics and their configurations and output location
