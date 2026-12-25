@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import inspect
+from math import isfinite, isnan
 from typing import Dict, List, Optional
 
 from nvflare.apis.fl_constant import ReturnCode
@@ -21,11 +23,28 @@ from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Feature, Histogram, HistogramType, StatisticConfig, Statistics
 from nvflare.app_common.abstract.task_handler import TaskHandler
 from nvflare.app_common.app_constant import StatisticsConstants as StC
-from nvflare.app_common.statistics.numeric_stats import filter_numeric_features
+from nvflare.app_common.statistics.numeric_stats import filter_numeric_features, native_scalar
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
-from nvflare.app_common.statistics.statistics_config_utils import get_feature_bin_range, get_target_quantiles
+from nvflare.app_common.statistics.statistics_config_utils import (
+    get_feature_bin_range,
+    get_feature_num_bins,
+    get_histogram_edges,
+    get_target_quantiles,
+)
 from nvflare.fuel.utils import fobs
 from nvflare.security.logging import secure_format_exception
+
+
+def _accepts_bin_edges(histogram, args) -> bool:
+    """Opt in only when the generator declares bin_edges alongside the five existing arguments."""
+    try:
+        signature = inspect.signature(histogram)
+        if "bin_edges" not in signature.parameters:
+            return False
+        signature.bind(*args, bin_edges=None)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 class StatisticsTaskHandler(TaskHandler):
@@ -226,24 +245,25 @@ class StatisticsTaskHandler(TaskHandler):
         fl_ctx: FLContext,
     ) -> Histogram:
 
-        if StC.STATS_MIN in inputs and StC.STATS_MAX in inputs:
+        if StC.STATS_MIN not in inputs or StC.STATS_MAX not in inputs:
+            return Histogram(HistogramType.STANDARD, [])
 
-            global_min_value = self._get_global_value_from_input(StC.STATS_MIN, dataset_name, feature_name, inputs)
-            global_max_value = self._get_global_value_from_input(StC.STATS_MAX, dataset_name, feature_name, inputs)
-            if global_min_value is not None and global_max_value is not None:
-                hist_config: dict = statistic_configs.config
-                num_of_bins: int = self.get_number_of_bins(feature_name, hist_config)
-                bin_range: List[float] = self.get_bin_range(
-                    feature_name, global_min_value, global_max_value, hist_config
-                )
-                result = self.stats_generator.histogram(
-                    dataset_name, feature_name, num_of_bins, bin_range[0], bin_range[1]
-                )
-                return result
-            else:
-                return Histogram(HistogramType.STANDARD, list())
-        else:
-            return Histogram(HistogramType.STANDARD, list())
+        low = self._get_global_value_from_input(StC.STATS_MIN, dataset_name, feature_name, inputs)
+        high = self._get_global_value_from_input(StC.STATS_MAX, dataset_name, feature_name, inputs)
+        if low is None or high is None:
+            return Histogram(HistogramType.STANDARD, [])
+
+        config = statistic_configs.config
+        if (isnan(low) or isnan(high)) and get_feature_bin_range(feature_name, config) is None:
+            # No site supplied an estimated range. Do not invent bins for an empty feature.
+            return Histogram(HistogramType.STANDARD, [])
+        num_bins = self.get_number_of_bins(feature_name, config)
+        bounds = self.get_bin_range(feature_name, low, high, config)
+        histogram = self.stats_generator.histogram
+        args = (dataset_name, feature_name, num_bins, bounds[0], bounds[1])
+        if _accepts_bin_edges(histogram, args) and all(isfinite(end) for end in bounds):
+            return histogram(*args, bin_edges=get_histogram_edges(num_bins, bounds))
+        return histogram(*args)
 
     def get_max_value(
         self,
@@ -258,11 +278,9 @@ class StatisticsTaskHandler(TaskHandler):
         """
         hist_config: dict = statistic_configs.config
         feature_bin_range = get_feature_bin_range(feature_name, hist_config)
-        if feature_bin_range is None:
-            client_max_value = self.stats_generator.max_value(dataset_name, feature_name)
-            return client_max_value
-        else:
+        if feature_bin_range is not None:
             return feature_bin_range[1]
+        return native_scalar(self.stats_generator.max_value(dataset_name, feature_name))
 
     def get_min_value(
         self,
@@ -277,43 +295,25 @@ class StatisticsTaskHandler(TaskHandler):
         """
         hist_config: dict = statistic_configs.config
         feature_bin_range = get_feature_bin_range(feature_name, hist_config)
-        if feature_bin_range is None:
-            client_min_value = self.stats_generator.min_value(dataset_name, feature_name)
-            return client_min_value
-        else:
+        if feature_bin_range is not None:
             return feature_bin_range[0]
+        return native_scalar(self.stats_generator.min_value(dataset_name, feature_name))
 
     def get_number_of_bins(self, feature_name: str, hist_config: dict) -> int:
-        err_msg = (
-            f"feature name = '{feature_name}': "
-            f"missing required '{StC.STATS_BINS}' config in histogram config = {hist_config}"
-        )
-        try:
-            num_of_bins = None
-            if feature_name in hist_config:
-                num_of_bins = hist_config[feature_name][StC.STATS_BINS]
-            else:
-                if "*" in hist_config:
-                    default_config = hist_config["*"]
-                    num_of_bins = default_config[StC.STATS_BINS]
-            if num_of_bins:
-                return num_of_bins
-            else:
-                raise Exception(err_msg)
-
-        except KeyError:
-            raise Exception(err_msg)
+        num_bins = get_feature_num_bins(feature_name, hist_config)
+        if not num_bins:
+            raise ValueError(
+                f"feature name = '{feature_name}': "
+                f"missing required '{StC.STATS_BINS}' config in histogram config = {hist_config}"
+            )
+        return num_bins
 
     def get_bin_range(
         self, feature_name: str, global_min_value: float, global_max_value: float, hist_config: dict
     ) -> List[float]:
 
-        global_bin_range = [global_min_value, global_max_value]
         bin_range = get_feature_bin_range(feature_name, hist_config)
-        if bin_range is None:
-            bin_range = global_bin_range
-
-        return bin_range
+        return bin_range if bin_range is not None else [global_min_value, global_max_value]
 
     def get_quantiles_and_centroids(
         self,

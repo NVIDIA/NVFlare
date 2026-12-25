@@ -315,6 +315,24 @@ def test_histogram_precision_does_not_close_the_gap_between_bins():
         assert bucket.high_value < next_bucket.low_value, f"the gap after {bucket} was closed by rounding"
 
 
+def test_histogram_precision_preserves_a_gap_that_would_round_away():
+    bins = [Bin(0.0, 1.1, 2), Bin(1.2, 2.0, 3)]
+    assert StatisticsController._apply_histogram_precision(bins, 0) == bins
+
+
+def test_histogram_precision_preserves_a_gap_between_python_and_numpy_edges():
+    bins = [Bin(0.0, 0.1, 1), Bin(np.float32(0.1), 1.0, 2)]
+    rounded = StatisticsController._apply_histogram_precision(bins, 2)
+    assert rounded[0].high_value < float(rounded[1].low_value)
+
+
+def test_histogram_precision_preserves_large_integer_edges():
+    edge = 2**53 + 1
+    bins = [Bin(0, np.int64(edge), 1), Bin(edge, edge + 3, 2)]
+    rounded = StatisticsController._apply_histogram_precision(bins, 2)
+    assert int(rounded[0].high_value) == int(rounded[1].low_value) == edge
+
+
 def test_combined_histogram_keeps_the_reported_edges_of_a_narrow_bin():
     # both sites answer the grid the controller asked for, and the report is built from
     # the statistics the controller combined, so the saved bins must keep the counts of
@@ -354,28 +372,50 @@ def test_combined_histogram_keeps_the_reported_edges_of_a_narrow_bin():
         assert all(bucket.low_value < bucket.high_value for bucket in reported)
 
 
-def test_combined_histogram_rounds_the_global_edges_like_the_site_edges():
-    # three bins over [0, 1] put the first interior edge at 0.3333333333333333; the
-    # report applies the configured precision to the global bins as well, so a client
-    # and the global report describe the same edges
-    edges = [0.0, 1 / 3, 2 / 3, 1.0]
-    site = Histogram(HistogramType.STANDARD, [Bin(edges[index], edges[index + 1], 10) for index in range(3)])
-    global_hists = accumulate_hists({"train": {"x": site}}, {})
+@pytest.mark.parametrize(
+    "upper, num_bins, precision, expected_edges",
+    [
+        (1.0, 3, 2, [0.0, 0.33, 0.67, 1.0]),
+        (1.0, 3, 6, [0.0, 0.333333, 0.666667, 1.0]),
+        # NumPy and Python round the binary value of 0.015 differently at two decimals.
+        (0.03, 2, 2, [0.0, 0.01, 0.03]),
+    ],
+)
+def test_combined_histogram_rounds_the_global_edges_like_the_site_edges(upper, num_bins, precision, expected_edges):
+    config = {SC.STATS_HISTOGRAM: {"x": {"bins": num_bins, "range": [0.0, upper]}}}
+    controller = StatisticsController(config, writer_id="writer", precision=precision)
+    generator = _DataFrameStatistics(pd.DataFrame({"x": [0.0, upper]}))
+    site = generator.histogram("train", "x", num_bins, 0.0, upper)
+    controller.client_statistics = {SC.STATS_HISTOGRAM: {"A": {"train": {"x": site}}}}
+    controller.global_statistics = get_global_stats({}, controller.client_statistics, SC.STATS_2nd_STATISTICS, config)
 
-    controller = StatisticsController(
-        statistic_configs={SC.STATS_HISTOGRAM: {"x": {SC.STATS_BINS: 3, SC.STATS_BIN_RANGE: [0, 1]}}},
-        writer_id="writer",
-        precision=2,
-        min_clients=1,
-    )
-    controller.client_statistics = {SC.STATS_HISTOGRAM: {"site-A": {"train": {"x": site}}}}
-    controller.global_statistics = {SC.STATS_HISTOGRAM: global_hists}
+    report = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
+    counts = [1] + [0] * (num_bins - 2) + [1]
+    expected = [Bin(lo, hi, count) for lo, hi, count in zip(expected_edges, expected_edges[1:], counts)]
+    assert report["A"]["train"] == report[SC.GLOBAL]["train"] == expected
 
-    saved = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
 
-    for reported in (saved["site-A"]["train"], saved[SC.GLOBAL]["train"]):
-        boundaries = [reported[0].low_value] + [bucket.high_value for bucket in reported]
-        assert boundaries == [0.0, 0.33, 0.67, 1.0]
+def test_histogram_precision_is_shared_per_dataset_when_an_outer_bin_extends_to_infinity():
+    config = {SC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.00012]}}}
+    controller = StatisticsController(config, writer_id="writer", precision=4)
+    finite = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00006, 1), Bin(0.00006, 0.00012, 2)])
+    extended = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00006, 3), Bin(0.00006, np.inf, 4)])
+    sites = {
+        "A": {"train": {"x": finite}, "test": {"x": extended}},
+        "B": {"train": {"x": extended}, "test": {"x": extended}},
+    }
+    controller.client_statistics = {SC.STATS_HISTOGRAM: sites}
+    controller.global_statistics = get_global_stats({}, controller.client_statistics, SC.STATS_2nd_STATISTICS, config)
+
+    report = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
+
+    # Rounding collapses A's last training bin. Keep the shared boundary for every training series.
+    assert report["A"]["train"] == finite.bins
+    assert report["B"]["train"] == extended.bins
+    assert report[SC.GLOBAL]["train"] == [Bin(0.0, 0.00006, 4), Bin(0.00006, np.inf, 6)]
+    # Both test sites saw infinity, so the last test bin can still be rounded safely.
+    assert report["A"]["test"] == report["B"]["test"] == [Bin(0.0, 0.0001, 3), Bin(0.0001, np.inf, 4)]
+    assert report[SC.GLOBAL]["test"] == [Bin(0.0, 0.0001, 6), Bin(0.0001, np.inf, 8)]
 
 
 @pytest.fixture(autouse=True)
@@ -414,6 +454,14 @@ def _run_both_rounds(site_values, precision):
             controller.global_statistics, controller.client_statistics, task, configs, precision
         )
     return controller._combine_all_statistics()["x"]
+
+
+def test_mixed_dtypes_share_the_estimated_histogram_range():
+    # First-round bounds must survive serialization, including NumPy's unsigned integer scalars.
+    sites = {"A": np.arange(206, dtype=np.uint16), "B": np.arange(206, dtype=np.float32)}
+    histograms = _run_both_rounds(sites, precision=4)[SC.STATS_HISTOGRAM]
+    assert histograms["A"]["train"] == histograms["B"]["train"]
+    assert [b.sample_count for b in histograms[SC.GLOBAL]["train"]] == [104, 102, 102, 104]
 
 
 @pytest.mark.parametrize("scale", [1e-3, 1e-2, 1.0, 1e3])

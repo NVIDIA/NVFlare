@@ -74,16 +74,23 @@ class DFStatisticsCore(Statistics, ABC):
         return _to_python_scalar(variance)
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
-
-        num_of_bins: int = num_of_bins
 
         df = self.data[dataset_name]
         feature: Series = df[feature_name]
         flattened = feature.to_numpy()
         flattened = flattened[flattened != np.array(None)]
-        buckets = get_std_histogram_buckets(flattened, num_of_bins, BinRange(global_min_value, global_max_value))
+        buckets = get_std_histogram_buckets(
+            flattened, num_of_bins, BinRange(global_min_value, global_max_value), bin_edges=bin_edges
+        )
         return Histogram(HistogramType.STANDARD, buckets)
 
     def max_value(self, dataset_name: str, feature_name: str) -> float:

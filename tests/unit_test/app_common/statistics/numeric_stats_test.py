@@ -21,7 +21,6 @@ from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, Histogram
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.numeric_stats import (
-    _shared_edges,
     accumulate_hists,
     exclude_withheld_features,
     get_global_stats,
@@ -69,6 +68,11 @@ class TestNumericStats:
 
         assert global_stats.keys() == expected_global_stats.keys()
         assert global_stats == expected_global_stats
+
+    @pytest.mark.parametrize("op", [min, max])
+    def test_nan_dataset_cannot_mask_another_datasets_bound(self, op):
+        metrics = {"train": {"x": np.nan}, "test": {"x": 0}}
+        assert get_min_or_max_values(metrics, {}, op) == {"train": {"x": 0}, "test": {"x": 0}}
 
     def test_get_min_or_max_values(self):
         client_statistics = {
@@ -277,7 +281,7 @@ class TestAggregateByBinPosition:
 
         assert [bucket.sample_count for bucket in merged["train"]["x"].bins] == [400, 400]
         _assert_shared_edges(merged["train"]["x"].bins)
-        assert _boundaries(merged["train"]["x"].bins) == _shared_edges(2, bin_range)
+        np.testing.assert_array_equal(_boundaries(merged["train"]["x"].bins), np.linspace(*bin_range, 3))
 
     def test_keeps_every_edge_of_twenty_mixed_precision_bins(self):
         # both sites bin the same range whatever their dtype, so all 20 bins share every
@@ -335,7 +339,7 @@ class TestAggregateByBinPosition:
         # the second bin reports its edges the other way round, so it spans no range
         bin_range = (1024.0, 1024.00019)
         hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2, StC.STATS_BIN_RANGE: list(bin_range)}}}
-        edges = _shared_edges(2, bin_range)
+        edges = np.linspace(*bin_range, 3)
         sites = {
             "site-A": {
                 "train": {
@@ -358,6 +362,23 @@ class TestAggregateByBinPosition:
 
         with pytest.raises(ValueError, match="site-A / train / x"):
             _aggregate_sites(hist_config, sites)
+
+    def test_numpy_scalar_edges_must_match_the_float64_grid(self):
+        # NumPy can downcast a Python float to float32 during comparison.
+        config = {StC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.2]}}}
+        mid = np.float32(0.1)
+        site = Histogram(HistogramType.STANDARD, [Bin(0.0, mid, 1), Bin(mid, 0.2, 2)])
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(config, {"site-A": {"train": {"x": site}}})
+
+    def test_integer_edge_one_unit_off_the_grid_is_rejected(self):
+        mid = 2**53
+        config = {StC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [mid - 4, mid + 4]}}}
+        site = Histogram(HistogramType.STANDARD, [Bin(mid - 4, mid + 1, 1), Bin(mid + 1, mid + 4, 2)])
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(config, {"site-A": {"train": {"x": site}}})
 
     def test_rejects_a_nan_lower_edge(self):
         sites = {"site-A": {"train": {"x": _histogram([5, 5], [float("nan"), 1.0, 2.0])}}}

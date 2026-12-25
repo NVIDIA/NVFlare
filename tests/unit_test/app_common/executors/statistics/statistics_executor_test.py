@@ -15,6 +15,8 @@
 
 from unittest.mock import Mock, patch
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from nvflare.apis.event_type import EventType
@@ -29,6 +31,7 @@ from nvflare.app_common.executors.statistics.statistics_executor import Statisti
 from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
 from nvflare.app_common.statistics.numeric_stats import get_global_stats
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
+from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
 from nvflare.fuel.utils import fobs
 from tests.unit_test.app_common.executors.statistics.mock_df_stats_executor import MockDFStatistics
 
@@ -231,6 +234,71 @@ class TestStatisticsExecutor:
         histogram = self.stats_executor.get_histogram("train", "Age", statistic_config, inputs, None)
         assert histogram.hist_type == HistogramType.STANDARD
         assert len(histogram.bins) == 3
+
+
+@pytest.mark.parametrize(
+    "config, bounds, expected",
+    [
+        ({"Age": {"bins": 2, "range": [0, 1]}}, (2, 4), [0.0, 0.5, 1.0]),
+        ({"*": {"bins": 2}}, (2, 4), [2.0, 3.0, 4.0]),
+        ({"*": {"bins": 2}}, (2, 2), [1.5, 2.0, 2.5]),
+    ],
+)
+def test_executor_supplies_shared_edges(config, bounds, expected):
+    class Generator(MockDFStatistics):
+        def histogram(self, dataset, feature, count, low, high, *, bin_edges):
+            assert bin_edges.dtype == np.float64
+            np.testing.assert_array_equal(bin_edges, expected)
+            return Histogram(HistogramType.STANDARD, [Bin(a, b, 1) for a, b in zip(bin_edges, bin_edges[1:])])
+
+    handler = StatisticsTaskHandler("")
+    handler.stats_generator = Generator(data_path="")
+    inputs = {StC.STATS_MIN: {"train": {"Age": bounds[0]}}, StC.STATS_MAX: {"train": {"Age": bounds[1]}}}
+    target = StatisticConfig(StC.STATS_HISTOGRAM, config)
+    result = handler.get_histogram("train", "Age", target, inputs, None)
+    stats = {StC.STATS_HISTOGRAM: {"site": {"train": {"Age": result}}}}
+    merged = get_global_stats(inputs, stats, StC.STATS_2nd_STATISTICS, {target.name: config})
+    assert merged[StC.STATS_HISTOGRAM]["train"]["Age"].bins == result.bins
+
+
+def test_executor_preserves_legacy_histogram_override_and_original_bounds():
+    class Legacy(DFStatisticsCore):
+        def histogram(self, dataset, feature, count, low, high):
+            assert (dataset, feature, count, low, high) == ("train", "Age", 2, 2, 2)
+            return Histogram(HistogramType.STANDARD, [])
+
+    handler = StatisticsTaskHandler("")
+    handler.stats_generator = Legacy()
+    inputs = {StC.STATS_MIN: {"train": {"Age": 2}}, StC.STATS_MAX: {"train": {"Age": 2}}}
+    target = StatisticConfig(StC.STATS_HISTOGRAM, {"*": {"bins": 2}})
+    assert handler.get_histogram("train", "Age", target, inputs, None).bins == []
+
+
+def test_executor_does_not_retry_generator_errors_without_edges():
+    calls = []
+
+    class Generator(MockDFStatistics):
+        def histogram(self, dataset, feature, count, low, high, *, bin_edges=None):
+            calls.append(bin_edges)
+            raise TypeError("generator error")
+
+    handler = StatisticsTaskHandler("")
+    handler.stats_generator = Generator(data_path="")
+    inputs = {StC.STATS_MIN: {"train": {"Age": 0}}, StC.STATS_MAX: {"train": {"Age": 1}}}
+    target = StatisticConfig(StC.STATS_HISTOGRAM, {"*": {"bins": 2}})
+    with pytest.raises(TypeError, match="generator error"):
+        handler.get_histogram("train", "Age", target, inputs, None)
+    assert len(calls) == 1
+    np.testing.assert_array_equal(calls[0], [0.0, 0.5, 1.0])
+
+
+def test_dataframe_generator_counts_on_supplied_edges():
+    generator = DFStatisticsCore()
+    generator.data = {"train": pd.DataFrame({"x": [0.25, 0.6, 1.0, np.inf]})}
+    edges = np.array([0.0, 0.75, 1.0])
+    result = generator.histogram("train", "x", 2, 0.0, 1.0, bin_edges=edges)
+    assert result.bins == [Bin(0.0, 0.75, 2), Bin(0.75, np.inf, 2)]
+    np.testing.assert_array_equal(edges, [0.0, 0.75, 1.0])
 
 
 def test_job_event_dispatch_records_statistics_finalization_failure():

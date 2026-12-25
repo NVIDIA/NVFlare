@@ -23,6 +23,7 @@ from PIL import Image
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
+from nvflare.app_common.statistics.statistics_config_utils import get_histogram_edges, validate_histogram_edges
 
 
 class ImageStatistics(Statistics):
@@ -95,11 +96,21 @@ class ImageStatistics(Statistics):
         return self.failure_images
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
+        if bin_edges is None:
+            edges = get_histogram_edges(num_of_bins, (global_min_value, global_max_value))
+        else:
+            edges = validate_histogram_edges(bin_edges, num_of_bins)
         failures = 0
         counts = np.zeros(num_of_bins, dtype=np.int64)
-        edges = np.linspace(global_min_value, global_max_value, num_of_bins + 1)
         for entry in self.data_list[dataset_name]:
             try:
                 image = self.loader(entry["image"])
