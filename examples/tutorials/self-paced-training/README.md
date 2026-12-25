@@ -100,7 +100,7 @@ Federated Learning (FL) enables decentralized model training while preserving da
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
-This section explores advanced topics and techniques in federated learning using NVIDIA FLARE. You will learn about cutting-edge algorithms, workflows, large language model (LLM) training, secure XGBoost, and the distinction between high-level and low-level APIs.
+Explore training algorithms and language models, then build custom workflows and train federated XGBoost models. The [setup and lesson guide](./part-4_advanced_federated_learning/README.md) covers hardware, environments and the original course recordings.
 
 #### What You'll Learn
 

@@ -120,6 +120,7 @@ def main():
         optim="paged_adamw_32bit",
         logging_steps=logging_steps,
         save_strategy="epoch",
+        report_to="tensorboard",
         learning_rate=5e-4,
         bf16=True,
         max_grad_norm=0.3,

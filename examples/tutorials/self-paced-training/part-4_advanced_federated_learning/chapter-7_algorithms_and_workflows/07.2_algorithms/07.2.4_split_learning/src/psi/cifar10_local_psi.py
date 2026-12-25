@@ -19,17 +19,11 @@ from nvflare.app_common.psi.psi_spec import PSI
 
 
 class Cifar10LocalPSI(PSI):
-    def __init__(self, psi_writer_id: str, data_path: str = "/tmp/data.csv"):
-        super().__init__(psi_writer_id)
-        self.data_path = data_path
-        self.data = {}
-
-        if not os.path.isfile(self.data_path):
-            raise RuntimeError(f"invalid data path {data_path}")
+    def __init__(self, split_dir: str):
+        super().__init__(psi_writer_id="psi_writer")
+        self.split_dir = split_dir
 
     def load_items(self) -> list[str]:
-        _ext = os.path.splitext(self.data_path)[1]
-
-        items = np.load(self.data_path)
-
+        site = self.fl_ctx.get_identity_name()
+        items = np.load(os.path.join(self.split_dir, f"{site}.npy"))
         return [str(i) for i in items]

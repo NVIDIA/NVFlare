@@ -13,8 +13,6 @@
 # limitations under the License.
 
 import argparse
-import copy
-import os
 
 # Add deterministic seed for reproducibility illustration
 import random
@@ -22,8 +20,8 @@ import random
 import datasets
 import numpy as np
 import torch
-from peft import LoraConfig, get_peft_model_state_dict, set_peft_model_state_dict, utils
-from transformers import AutoModelForCausalLM, trainer_utils
+from peft import LoraConfig, get_peft_model_state_dict, set_peft_model_state_dict
+from transformers import AutoModelForCausalLM, TrainerCallback, trainer_utils
 from trl import SFTConfig, SFTTrainer
 
 import nvflare.client as flare
@@ -31,6 +29,12 @@ import nvflare.client as flare
 torch.manual_seed(0)
 random.seed(0)
 np.random.seed(0)
+
+
+class RoundSteps(TrainerCallback):
+    def on_train_begin(self, args, state, control, **kwargs):
+        # Trainer restores the cumulative step count before this callback, even after a restart.
+        self.start = state.global_step
 
 
 def format_instruction(example):
@@ -72,7 +76,6 @@ def main():
         help="message mode, numpy or tensor, default to numpy",
     )
     parser.add_argument("--local_epoch", type=int, default=1)
-    parser.add_argument("--clean_up", type=int, default=0)
     args = parser.parse_args()
 
     # Dataset
@@ -83,7 +86,7 @@ def main():
     # record every 5% of the dataset
     batch_size = 4
     gra_accu_steps = 10
-    logging_steps = int(len(dataset_train) / (20 * batch_size * gra_accu_steps))
+    logging_steps = max(1, len(dataset_train) // (20 * batch_size * gra_accu_steps))
     print(f"logging_steps: {logging_steps}")
 
     # Model configs
@@ -132,6 +135,7 @@ def main():
         optim="paged_adamw_32bit",
         logging_steps=logging_steps,
         save_strategy="epoch",
+        report_to="tensorboard",
         learning_rate=5e-4,
         bf16=True,
         max_grad_norm=0.3,
@@ -143,7 +147,9 @@ def main():
     )
 
     # Trainer
+    steps = RoundSteps()
     trainer = SFTTrainer(
+        callbacks=[steps],
         model=model,
         train_dataset=dataset_train,
         eval_dataset=dataset_valid,
@@ -164,9 +170,7 @@ def main():
         print(f"current_round={curr_round}")
 
         # Update the key name received from global model if using model def file
-        global_model = copy.deepcopy(input_model.params)
-        for key in list(global_model.keys()):
-            global_model[key.replace("model.", "", 1)] = global_model.pop(key)
+        global_model = {key.removeprefix("model."): value for key, value in input_model.params.items()}
 
         # wraps evaluation logic into a method to re-use for
         # evaluation on both trained and received model
@@ -193,24 +197,13 @@ def main():
         else:
             # replace local resume weights with global weights
             resume_from_checkpoint_folder = trainer_utils.get_last_checkpoint(trainer.args.output_dir)
-            if train_mode:
-                # PEFT model small, directly save via torch.save
-                resume_model_file_path = os.path.join(resume_from_checkpoint_folder, utils.WEIGHTS_NAME)
-                torch.save(global_model, resume_model_file_path)
-            else:
-                # SFT model can be large, save via HF API
-                # Disable safetensor for now
-                trainer.model.save_pretrained(resume_from_checkpoint_folder, safe_serialization=False)
-            # increment num_train_epochs so that the trainer will continue training
-            if args.clean_up:
-                # runner got cleaned up, set num_train_epochs with curr_round
-                trainer.args.num_train_epochs = (curr_round + 1) * args.local_epoch
-            else:
-                # runner still alive, increment num_train_epochs with local_epoch
-                trainer.args.num_train_epochs += args.local_epoch
-            print(f"Increment num_train_epochs to {trainer.args.num_train_epochs}")
-            # continue training
-            trainer.train(resume_from_checkpoint=True)
+            if resume_from_checkpoint_folder is None:
+                raise RuntimeError("Missing local Trainer checkpoint for the next round")
+            # Replace the Trainer's weights in its own checkpoint format, retaining optimizer state.
+            trainer.save_model(resume_from_checkpoint_folder)
+            # Trainer resumes against a cumulative target, even if the simulator restarted this client.
+            trainer.args.num_train_epochs = (curr_round + 1) * args.local_epoch
+            trainer.train(resume_from_checkpoint=resume_from_checkpoint_folder)
 
         # compose output model to send back to server
         if train_mode:
@@ -220,10 +213,8 @@ def main():
             # SFT, load whole model state_dict
             out_param = trainer.model.state_dict()
 
-        # update the key name sent to global model
-        if not train_mode:
-            for key in list(out_param.keys()):
-                out_param["model." + key] = out_param.pop(key).cpu()
+        # The server wraps the Hugging Face model under the "model" attribute.
+        out_param = {"model." + key: value.cpu() for key, value in out_param.items()}
 
         if args.message_mode.lower() == "numpy":
             # cast out_param to float32 preparing for communication with numpy
@@ -234,7 +225,7 @@ def main():
         output_model = flare.FLModel(
             params=out_param,
             metrics={"eval_loss": eval_loss},
-            meta={"NUM_STEPS_CURRENT_ROUND": trainer.train_dataset.num_rows},
+            meta={"NUM_STEPS_CURRENT_ROUND": trainer.state.global_step - steps.start},
         )
         # send model back to NVFlare
         flare.send(output_model)

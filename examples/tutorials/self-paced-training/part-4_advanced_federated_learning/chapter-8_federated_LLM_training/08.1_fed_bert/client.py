@@ -39,7 +39,7 @@ def define_parser():
     parser.add_argument("--dataset_path", type=str, nargs="?")
     parser.add_argument("--batch_size", type=int, default=16, nargs="?")
     parser.add_argument("--learning_rate", type=float, default=1e-5, nargs="?")
-    parser.add_argument("--num_workers", type=int, default=1, nargs="?")
+    parser.add_argument("--num_workers", type=int, default=0, nargs="?")
     parser.add_argument("--local_epochs", type=int, default=1, nargs="?")
     parser.add_argument("--model_name", type=str, default="bert-base-uncased", nargs="?")
     parser.add_argument("--num_labels", type=int, default=3, nargs="?")
@@ -98,7 +98,7 @@ def main():
     optimizer = AdamW(model.parameters(), lr=lr)
     local_model_file = "local_model.pt"
     best_global_model_file = "best_global_model_file.pt"
-    best_acc = 0.0
+    best_f1 = 0.0
 
     # Train federated rounds
     # start with global model at the beginning of each round
@@ -149,9 +149,9 @@ def main():
             return metric_dict["macro avg"]["f1-score"]
 
         # evaluate on received global model
-        val_acc = evaluate("global_val_acc")
-        if val_acc > best_acc:
-            best_acc = val_acc
+        global_f1 = evaluate("global_val_acc")
+        if global_f1 > best_f1:
+            best_f1 = global_f1
             torch.save(model.state_dict(), best_global_model_file)
 
         # train local model
@@ -175,13 +175,13 @@ def main():
                 writer.add_scalar("train_loss", loss.item(), current_step)
 
         # evaluation on local trained model
-        val_acc_local = evaluate("local_val_acc")
+        evaluate("local_val_acc")
         torch.save(model.state_dict(), local_model_file)
 
         # construct trained FL model
         output_model = flare.FLModel(
             params=model.cpu().state_dict(),
-            metrics={"eval_acc": val_acc_local},
+            metrics={"eval_f1": float(global_f1)},
             meta={"NUM_STEPS_CURRENT_ROUND": epoch_len * local_epochs},
         )
 

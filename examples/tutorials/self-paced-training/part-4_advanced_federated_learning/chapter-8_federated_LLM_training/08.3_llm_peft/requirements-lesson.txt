@@ -1,0 +1,8 @@
+torch>=2.6
+datasets>=3,<5
+pyarrow
+tensorboard
+transformers==4.56.1
+peft==0.17.1
+trl==0.22.2
+bitsandbytes

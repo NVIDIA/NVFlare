@@ -37,7 +37,7 @@ def data_split_args_parser():
 if __name__ == "__main__":
     parser = data_split_args_parser()
     args = parser.parse_args()
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model_path = args.model_path
     data_path = args.data_path
@@ -61,7 +61,9 @@ if __name__ == "__main__":
         model = GPTModel(model_name=model_name, num_labels=num_labels).to(device)
     else:
         raise ValueError("model not supported")
-    model_weights = torch.load(os.path.join(model_path, "best_FL_global_model.pt"))
+    model_weights = torch.load(
+        os.path.join(model_path, "best_FL_global_model.pt"), map_location="cpu", weights_only=True
+    )
     model.load_state_dict(state_dict=model_weights["model"])
     tokenizer = model.tokenizer
 
