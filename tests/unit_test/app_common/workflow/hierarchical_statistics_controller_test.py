@@ -14,7 +14,9 @@
 
 import pytest
 
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
+from nvflare.app_common.statistics.hierarchical_numeric_stats import get_global_stats
 from nvflare.app_common.workflows.hierarchical_statistics_controller import HierarchicalStatisticsController
 from nvflare.fuel.utils import fobs
 
@@ -51,3 +53,23 @@ class TestHierarchicalStatisticsController:
         statistic_configs = {"count": {}, "sum": {}, "mean": {}, "var": {}}
         assert StC.STATS_STDDEV not in _target_names(statistic_configs, StC.STATS_1st_STATISTICS)
         assert StC.STATS_STDDEV not in _target_names({"count": {}, "sum": {}}, StC.STATS_2nd_STATISTICS)
+
+    def test_local_and_global_histograms_share_precision_across_levels(self):
+        controller = HierarchicalStatisticsController(
+            {StC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.01]}}}, writer_id="writer", precision=2
+        )
+        sites = {}
+        for site, upper in (("A", 0.01), ("B", float("inf"))):
+            bins = [Bin(0.0, 0.005, 1), Bin(0.005, upper, 2)]
+            sites[site] = {"train": {"x": Histogram(HistogramType.STANDARD, bins)}}
+        controller.global_statistics = get_global_stats(
+            {}, {StC.STATS_HISTOGRAM: sites}, StC.STATS_2nd_STATISTICS, {"Devices": ["A", "B"]}
+        )
+
+        report = controller._combine_all_statistics()
+        for device in report["Devices"]:
+            assert device[StC.LOCAL][StC.STATS_HISTOGRAM]["train"]["x"][0] == Bin(0.0, 0.005, 1)
+        assert report[StC.GLOBAL][StC.STATS_HISTOGRAM]["train"]["x"] == [
+            Bin(0.0, 0.005, 2),
+            Bin(0.005, float("inf"), 4),
+        ]

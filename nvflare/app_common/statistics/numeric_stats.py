@@ -123,21 +123,9 @@ def accumulate_hists_by_position(
     global_min: Optional[dict] = None,
     global_max: Optional[dict] = None,
 ) -> Dict[str, Dict[str, Histogram]]:
-    """Sum the site histograms by bin position on one grid per dataset and feature.
+    """Sum each feature on the configured or estimated grid the controller sent to the sites.
 
-    Every site is asked for the same bins, so the grid is derived once here, from the
-    configured range or from the estimated min/max the controller sent, and then only
-    reused: each site is validated against that grid and its counts are added to the
-    bin they were reported for. Deriving the grid once is what keeps the result the
-    same in both site orders, and what keeps two neighbouring bins from being summed
-    into a range neither site reported.
-
-    A feature without a derivable grid keeps the range union of ``accumulate_hists``,
-    for the callers that report bins the controller did not ask for.
-
-    ``global_min``/``global_max`` are the estimated global min/max the controller sent
-    to the sites, ``{dataset: {feature: value}}``. They give the expected edges when the
-    configuration fixes only the number of bins.
+    When no grid can be derived, delegate to the range-based accumulator.
     """
     site_hists: Dict[tuple, List[tuple]] = {}
     for client_name in stats:
@@ -149,120 +137,80 @@ def accumulate_hists_by_position(
     for (ds_name, feature_name), hists in site_hists.items():
         edges = _requested_edges(ds_name, feature_name, hist_config, global_min, global_max)
         if edges is None:
-            unioned: Dict[str, Dict[str, Histogram]] = {}
             for _, hist in hists:
-                unioned = accumulate_hists({ds_name: {feature_name: hist}}, unioned)
-            result.setdefault(ds_name, {})[feature_name] = unioned[ds_name][feature_name]
-            continue
-        result.setdefault(ds_name, {})[feature_name] = _sum_by_position(ds_name, feature_name, hists, edges)
+                accumulate_hists({ds_name: {feature_name: hist}}, result)
+        else:
+            result.setdefault(ds_name, {})[feature_name] = _sum_by_position(ds_name, feature_name, hists, edges)
     return result
 
 
 def _sum_by_position(ds_name: str, feature_name: str, site_hists: List[tuple], edges: List[float]) -> Histogram:
-    """Add every site count to the bin it was reported for, and report the shared edges."""
+    """Validate against the original grid even when a previous site extended an outer edge."""
     counts = [0] * (len(edges) - 1)
-    has_neg_inf = False
-    has_pos_inf = False
+    output_edges = edges.copy()
     for client_name, hist in site_hists:
-        # a site where the feature is all NaN sends no bins at all
-        if not hist.bins:
+        if not hist.bins:  # A site with only NaNs has no bins to contribute.
             continue
         _check_site_histogram(f"{client_name} / {ds_name} / {feature_name}", hist.bins, edges)
-        for index, bucket in enumerate(hist.bins):
-            counts[index] += bucket.sample_count
-        has_neg_inf = has_neg_inf or hist.bins[0].low_value == float("-inf")
-        has_pos_inf = has_pos_inf or hist.bins[-1].high_value == float("inf")
+        output_edges[0] = min(output_edges[0], hist.bins[0].low_value)
+        output_edges[-1] = max(output_edges[-1], hist.bins[-1].high_value)
+        for i, bucket in enumerate(hist.bins):
+            counts[i] += bucket.sample_count
 
-    bins = [Bin(edges[index], edges[index + 1], counts[index]) for index in range(len(counts))]
-    # a site that saw an infinity extends an outer edge, and the samples of that bin
-    # still belong to the bin the controller asked for
-    bins[0] = Bin(float("-inf") if has_neg_inf else edges[0], bins[0].high_value, counts[0])
-    bins[-1] = Bin(bins[-1].low_value, float("inf") if has_pos_inf else edges[-1], counts[-1])
+    bins = [Bin(output_edges[i], output_edges[i + 1], count) for i, count in enumerate(counts)]
     return Histogram(HistogramType.STANDARD, bins)
 
 
-def _check_site_histogram(where: str, bins: List[Bin], edges: List[float]) -> None:
-    """Reject a site histogram that does not answer the bins the server asked for.
+def native_bin_edges(bucket: Bin) -> tuple[float, float]:
+    """Use Python scalar comparisons and rounding without converting integer edges to floats."""
+    low, high = bucket.low_value, bucket.high_value
+    return (
+        low.item() if isinstance(low, np.generic) else low,
+        high.item() if isinstance(high, np.generic) else high,
+    )
 
-    Every site is asked for the same bins, so a site that reports another number of
-    bins, another boundary, a gap or an overlap cannot be summed by position: the server
-    has no way to tell which side of a boundary its samples belong on. The boundaries are
-    compared exactly. Every supported generator bins the range the controller sent with
-    ``np.histogram_bin_edges`` on a float64 array, so it gives back these edges bit for
-    bit whatever dtype its samples have, and only a site that bins another grid is
-    rejected. Only the two outer edges may leave the grid, and only outwards, which is
-    what a site that saw an infinity reports. Reporting the site, dataset, feature and
-    both boundary sets keeps the failure diagnosable, and raising keeps a misleading
-    global histogram from being published.
-    """
+
+def _check_site_histogram(where: str, bins: List[Bin], edges: List[float]) -> None:
+    """Match both ends of each bin exactly. Only the outer edges may extend to infinity."""
     expected = len(edges) - 1
-    boundaries = [bucket.low_value for bucket in bins] + ([bins[-1].high_value] if bins else [])
-    mismatch = (
+    if len(bins) == expected and all(
+        low < high
+        and (low == edges[i] or (i == 0 and low == float("-inf")))
+        and (high == edges[i + 1] or (i == expected - 1 and high == float("inf")))
+        for i, (low, high) in enumerate(map(native_bin_edges, bins))
+    ):
+        return
+
+    # Include both sides of a gap or overlap in the diagnostic.
+    boundaries = []
+    for low, high in map(native_bin_edges, bins):
+        if not boundaries or boundaries[-1] != low:
+            boundaries.append(low)
+        boundaries.append(high)
+    raise ValueError(
         f"{where}: expected {expected} bin{'' if expected == 1 else 's'} with boundaries {edges}, "
         f"received {len(bins)} bin{'' if len(bins) == 1 else 's'} with boundaries {boundaries}"
     )
-    # a site that answers another number of bins has no boundary to compare, so it is
-    # rejected before the loop can read past the grid
-    if len(bins) != expected:
-        raise ValueError(mismatch)
-    for index, bucket in enumerate(bins):
-        first = index == 0
-        last = index == len(bins) - 1
-        # every bin spans a range, and neighbouring bins share the boundary between them,
-        # which is what rejects a gap, an overlap and a reversed interval
-        contiguous = first or bucket.low_value == bins[index - 1].high_value
-        low_ok = (first and bucket.low_value == float("-inf")) or bucket.low_value == edges[index]
-        high_ok = (last and bucket.high_value == float("inf")) or bucket.high_value == edges[index + 1]
-        if not (contiguous and low_ok and high_ok and bucket.low_value < bucket.high_value):
-            raise ValueError(mismatch)
-
-
-def _sent_bin_range(global_min: Optional[dict], global_max: Optional[dict], ds_name: str, feature_name: str):
-    """Return the range the controller sent to the sites, or None when it is not known."""
-    if not global_min or not global_max:
-        return None
-    low = global_min.get(ds_name, {}).get(feature_name)
-    high = global_max.get(ds_name, {}).get(feature_name)
-    if low is None or high is None:
-        return None
-    # an equal pair is returned as is: np.histogram_bin_edges widens such a range to
-    # [low - 0.5, high + 0.5], so the sites bin it and report it back, and the caller
-    # can derive the edges to expect instead of skipping the check
-    return [low, high]
 
 
 def _requested_edges(
     ds_name: str, feature_name: str, hist_config: dict, global_min: Optional[dict], global_max: Optional[dict]
 ) -> Optional[List[float]]:
-    """Return the edges the controller asks every site for, or None when none are known."""
+    """Use the configured range or the estimated bounds sent to the sites in round two."""
     num_bins = get_feature_num_bins(feature_name, hist_config)
     if num_bins is None:
         return None
-    bin_range = get_feature_bin_range(feature_name, hist_config)
-    if bin_range is None:
-        bin_range = _sent_bin_range(global_min, global_max, ds_name, feature_name)
-    if bin_range is None:
+    bounds = get_feature_bin_range(feature_name, hist_config)
+    if bounds is None:
+        bounds = [(metric or {}).get(ds_name, {}).get(feature_name) for metric in (global_min, global_max)]
+    if any(end is None or not isfinite(float(end)) for end in bounds):
         return None
-    # a range with an infinite end gives no grid to derive, so the sites keep the
-    # range union their own bins describe
-    if not all(isfinite(float(end)) for end in bin_range):
-        return None
-    return _shared_edges(num_bins, bin_range)
+    return _shared_edges(num_bins, bounds)
 
 
 def _shared_edges(num_bins: int, bin_range: List[float]) -> List[float]:
-    """Return the edges of the shared grid, derived from the range alone.
-
-    The sites bin with ``np.histogram_bin_edges`` on the range alone, so the same call
-    gives the edges to expect; it also widens a range whose endpoints are equal, which
-    the sites do too.
-    """
-    return [
-        float(edge)
-        for edge in np.histogram_bin_edges(
-            np.empty(0, dtype=np.float64), bins=num_bins, range=(bin_range[0], bin_range[1])
-        )
-    ]
+    """Match the float64 grid in get_std_histogram_buckets, including NumPy's widening of equal bounds."""
+    return np.histogram_bin_edges(np.empty(0, dtype=np.float64), bins=num_bins, range=tuple(bin_range)).tolist()
 
 
 def _same_bin_grid(left: List[Bin], right: List[Bin]) -> bool:
