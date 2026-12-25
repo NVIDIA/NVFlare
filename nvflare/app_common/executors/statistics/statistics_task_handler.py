@@ -23,7 +23,7 @@ from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Feature, Histogram, HistogramType, StatisticConfig, Statistics
 from nvflare.app_common.abstract.task_handler import TaskHandler
 from nvflare.app_common.app_constant import StatisticsConstants as StC
-from nvflare.app_common.statistics.numeric_stats import filter_numeric_features
+from nvflare.app_common.statistics.numeric_stats import filter_numeric_features, native_scalar
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
 from nvflare.app_common.statistics.statistics_config_utils import (
     get_feature_bin_range,
@@ -278,11 +278,9 @@ class StatisticsTaskHandler(TaskHandler):
         """
         hist_config: dict = statistic_configs.config
         feature_bin_range = get_feature_bin_range(feature_name, hist_config)
-        if feature_bin_range is None:
-            client_max_value = self.stats_generator.max_value(dataset_name, feature_name)
-            return client_max_value
-        else:
+        if feature_bin_range is not None:
             return feature_bin_range[1]
+        return native_scalar(self.stats_generator.max_value(dataset_name, feature_name))
 
     def get_min_value(
         self,
@@ -297,11 +295,9 @@ class StatisticsTaskHandler(TaskHandler):
         """
         hist_config: dict = statistic_configs.config
         feature_bin_range = get_feature_bin_range(feature_name, hist_config)
-        if feature_bin_range is None:
-            client_min_value = self.stats_generator.min_value(dataset_name, feature_name)
-            return client_min_value
-        else:
+        if feature_bin_range is not None:
             return feature_bin_range[0]
+        return native_scalar(self.stats_generator.min_value(dataset_name, feature_name))
 
     def get_number_of_bins(self, feature_name: str, hist_config: dict) -> int:
         num_bins = get_feature_num_bins(feature_name, hist_config)

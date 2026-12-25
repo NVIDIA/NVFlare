@@ -165,13 +165,14 @@ def _sum_by_position(ds_name: str, feature_name: str, site_hists: List[tuple], e
     return Histogram(HistogramType.STANDARD, bins)
 
 
+def native_scalar(value):
+    """Keep NumPy scalar bounds serializable without converting integer edges to floats."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def native_bin_edges(bucket: Bin) -> tuple[float, float]:
-    """Use Python scalar comparisons and rounding without converting integer edges to floats."""
-    low, high = bucket.low_value, bucket.high_value
-    return (
-        low.item() if isinstance(low, np.generic) else low,
-        high.item() if isinstance(high, np.generic) else high,
-    )
+    """Use Python scalar comparisons and rounding for both endpoints."""
+    return native_scalar(bucket.low_value), native_scalar(bucket.high_value)
 
 
 def _check_site_histogram(where: str, bins: List[Bin], edges: List[float]) -> None:
