@@ -23,7 +23,12 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 
 from nvflare.apis.fl_constant import ConnectionSecurity
 from nvflare.fuel.f3.comm_error import CommError
-from nvflare.fuel.f3.drivers.driver_params import DriverParams
+from nvflare.fuel.f3.drivers.driver_params import (  # noqa: F401
+    MAX_FRAME_SIZE,
+    MAX_HEADER_SIZE,
+    MAX_PAYLOAD_SIZE,
+    DriverParams,
+)
 from nvflare.fuel.utils.argument_utils import str2bool
 from nvflare.security.logging import secure_format_exception
 
@@ -37,11 +42,6 @@ MAX_ITER_SIZE = 10
 RANDOM_TRIES = 20
 BIND_TIME_OUT = 5
 SECURE_SCHEMES = {"https", "grpcs", "agrpcs", "ngrpcs", "stcp", "satcp"}
-
-# GRPC can't handle frame size over 2G. So the limit is set to (2G-2M)
-MAX_FRAME_SIZE = 2 * 1024 * 1024 * 1024 - (2 * 1024 * 1024)
-MAX_HEADER_SIZE = 1024 * 1024
-MAX_PAYLOAD_SIZE = MAX_FRAME_SIZE - 16 - MAX_HEADER_SIZE
 
 SSL_SERVER_PRIVATE_KEY = "server.key"
 SSL_SERVER_CERT = "server.crt"
@@ -129,15 +129,15 @@ def hostname_verification_enabled(default=False, params: Optional[dict] = None, 
     The certificate is verified against the CA either way.
     """
     global _hostname_check_off_logged
-    # imported here: comm_config imports this module
-    from nvflare.fuel.f3.comm_config import CommConfigurator
-
     policy_key = DriverParams.TLS_VERIFY_HOSTNAME.value
     if params is not None and policy_key in params:
         # A kit-specific None preserves the driver default without consulting another site.
         configured = params[policy_key]
         enabled = default if configured is None else configured
     else:
+        # Deferred so net_utils does not import comm_config at module scope.
+        from nvflare.fuel.f3.comm_config import CommConfigurator
+
         enabled = CommConfigurator().get_tls_verify_hostname(default=default)
     if enabled or required:
         return True
