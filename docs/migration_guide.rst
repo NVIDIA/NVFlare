@@ -33,6 +33,23 @@ Python Version
 FLARE 2.10 supports Python 3.11 through 3.15. Create new virtual environments and
 rebuild any FLARE container images that use Python 3.10 before upgrading.
 
+.. _numpy_2_migration:
+
+NumPy 2.0 or Later
+------------------
+
+FLARE 2.10 requires ``numpy>=2.0``. Update any NumPy 1.x pins in your requirements
+or constraints files and regenerate your lock files. Upgrade or rebuild compiled
+extensions that depend on the NumPy 1.x binary interface.
+
+The ``nvflare[SKLEARN]`` extra now requires scikit-learn 1.4.2 or later and
+pandas 2.2.2 or later. The ``test_support`` extra also requires pandas 2.2.2
+or later.
+
+If your training code combines Python scalars with NumPy arrays, check the
+resulting data types and numerical ranges. NumPy 2 changed
+`type promotion rules <https://numpy.org/doc/stable/numpy_2_0_migration_guide.html#changes-to-numpy-data-type-promotion>`_.
+
 XGBoost Deprecation
 -------------------
 

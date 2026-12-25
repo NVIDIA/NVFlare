@@ -14,6 +14,9 @@ Prerequisites
 - pip
 - Git
 
+Installing FLARE 2.10 with pip also installs NumPy 2.0 or later. If your
+environment pins NumPy 1.x, see :ref:`numpy_2_migration`.
+
 .. note::
    The server and client versions of nvflare must match, we do not support cross-version compatibility.
 
