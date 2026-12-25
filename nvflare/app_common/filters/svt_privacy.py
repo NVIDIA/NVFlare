@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import sys
+from numbers import Real
 from threading import Lock
 from typing import List, Tuple, Union
 
@@ -29,6 +31,25 @@ from nvflare.apis.shareable import Shareable
 _SVT_CHUNK_SIZE = 1_000_000
 _SVT_PRIVACY_BUDGET = "svt_privacy_budget"
 _SVT_PRIVACY_ACCOUNTANT = "svt_privacy_accountant"
+
+
+def _finite_real(value):
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _validate_finite_positive(name, value):
+    if not _finite_real(value) or value <= 0:
+        raise ValueError(f"{name} must be finite and > 0.")
+    return float(value)
+
+
+def _validate_derived_finite_positive(name, value):
+    # Finite inputs can still overflow to inf or underflow to 0.0 when a
+    # budget or noise scale is derived from them. Either outcome silently
+    # removes the noise, so refuse before sampling instead.
+    if not _finite_real(value) or value <= 0:
+        raise ValueError(f"derived {name} must be finite and > 0; check the privacy parameters for overflow.")
+    return float(value)
 
 
 def _parameter_array(name, parameter):
@@ -116,20 +137,15 @@ def _sample_partition_counts(group_counts: List[int], total_to_sample: int, repl
 def _compute_epsilon_split(
     epsilon: float, n_upload: int, epsilon_threshold: float = None, epsilon_query: float = None
 ) -> Tuple[float, float]:
-    if epsilon <= 0:
-        raise ValueError("epsilon must be > 0.")
+    epsilon = _validate_finite_positive("epsilon", epsilon)
     if n_upload <= 0:
         raise ValueError("n_upload must be > 0.")
 
     if epsilon_threshold is not None:
-        epsilon_threshold = float(epsilon_threshold)
-        if epsilon_threshold <= 0:
-            raise ValueError("epsilon_threshold must be > 0.")
+        epsilon_threshold = _validate_finite_positive("epsilon_threshold", epsilon_threshold)
 
     if epsilon_query is not None:
-        epsilon_query = float(epsilon_query)
-        if epsilon_query <= 0:
-            raise ValueError("epsilon_query must be > 0.")
+        epsilon_query = _validate_finite_positive("epsilon_query", epsilon_query)
 
     if epsilon_threshold is None and epsilon_query is None:
         # Standard SVT budget allocation for non-monotonic queries:
@@ -142,10 +158,13 @@ def _compute_epsilon_split(
     elif epsilon_query is None:
         epsilon_query = float(epsilon) - epsilon_threshold
 
-    if epsilon_threshold <= 0 or epsilon_query <= 0:
-        raise ValueError("epsilon_threshold and epsilon_query must both be > 0.")
+    epsilon_threshold = _validate_derived_finite_positive("epsilon_threshold", epsilon_threshold)
+    epsilon_query = _validate_derived_finite_positive("epsilon_query", epsilon_query)
+    epsilon_total = _validate_derived_finite_positive(
+        "epsilon_threshold + epsilon_query", epsilon_threshold + epsilon_query
+    )
 
-    if not np.isclose(epsilon_threshold + epsilon_query, float(epsilon)):
+    if not np.isclose(epsilon_total, float(epsilon)):
         raise ValueError("epsilon_threshold + epsilon_query must equal epsilon.")
 
     return epsilon_threshold, epsilon_query
@@ -156,19 +175,16 @@ def _compute_release_epsilon(n_upload: int, noise_var: float, epsilon_release: f
         raise ValueError("n_upload must be > 0.")
 
     if epsilon_release is not None:
-        epsilon_release = float(epsilon_release)
-        if epsilon_release <= 0:
-            raise ValueError("epsilon_release must be > 0.")
-        return epsilon_release
+        return _validate_finite_positive("epsilon_release", epsilon_release)
 
-    noise_var = float(noise_var)
-    if noise_var <= 0:
-        raise ValueError("noise_var must be > 0 when epsilon_release is not specified.")
+    noise_var = _validate_finite_positive("noise_var", noise_var)
 
     # Preserve the previous release noise scale:
     # scale = 2 * gamma / noise_var = (2 * gamma * c) / (c * noise_var)
     # which corresponds to a total release budget epsilon_release = c * noise_var.
-    return float(n_upload) * noise_var
+    # A finite but huge noise_var can overflow that product to inf, which
+    # would make the release noise scale zero.
+    return _validate_derived_finite_positive("epsilon_release", float(n_upload) * noise_var)
 
 
 class SVTPrivacy(ModelParameterFilter):
@@ -191,22 +207,22 @@ class SVTPrivacy(ModelParameterFilter):
         threshold = tau + np.random.laplace(scale=lambda_rho)
 
         Args:
-            fraction (float, optional): used to determine dataset threshold. Defaults to 0.1.
-            epsilon (float, optional): total privacy budget used for the threshold/query selection phase.
-                Defaults to 0.1.
-            noise_var (float, optional): legacy release-noise control retained for backward compatibility.
-                When epsilon_release is not specified, this implies a total release budget of
+            fraction (float, optional): finite fraction of parameters to upload, in [0, 1]. Defaults to 0.1.
+            epsilon (float, optional): finite positive total privacy budget used for the threshold/query
+                selection phase. Defaults to 0.1.
+            noise_var (float, optional): finite positive legacy release-noise control retained for backward
+                compatibility. When epsilon_release is not specified, this implies a total release budget of
                 ``n_upload * noise_var`` and preserves the previous release noise scale. Defaults to 0.1.
-            gamma (float, optional): Defaults to 1e-5.
-            tau (float, optional): Defaults to 1e-6.
+            gamma (float, optional): finite positive clipping bound. Defaults to 1e-5.
+            tau (float, optional): finite threshold. Defaults to 1e-6.
             data_kinds (str, optional): Defaults to None.
             replace (bool): whether to sample with replacement. Defaults to True.
-            epsilon_threshold (float, optional): privacy budget used for threshold noise. When omitted,
-                the standard SVT non-monotonic split is used.
-            epsilon_query (float, optional): privacy budget used for query noise. When omitted,
+            epsilon_threshold (float, optional): finite positive privacy budget used for threshold noise.
+                When omitted, the standard SVT non-monotonic split is used.
+            epsilon_query (float, optional): finite positive privacy budget used for query noise. When omitted,
                 the remainder of epsilon is assigned after applying the selected split.
-            epsilon_release (float, optional): total privacy budget used for the release-noise phase.
-                When omitted, the budget is derived from noise_var to preserve existing behavior.
+            epsilon_release (float, optional): finite positive total privacy budget used for the release-noise
+                phase. When omitted, the budget is derived from noise_var to preserve existing behavior.
         """
         if not data_kinds:
             data_kinds = [DataKind.WEIGHT_DIFF, DataKind.WEIGHTS]
@@ -222,8 +238,22 @@ class SVTPrivacy(ModelParameterFilter):
         self.epsilon_threshold = epsilon_threshold
         self.epsilon_query = epsilon_query
         self.epsilon_release = epsilon_release
+        self._validate_parameters()
         self._accountant_lock = Lock()
         self._reset_accountant()
+
+    def _validate_parameters(self):
+        if not _finite_real(self.fraction) or not 0 <= self.fraction <= 1:
+            raise ValueError("fraction must be finite and in [0, 1].")
+        _validate_finite_positive("epsilon", self.epsilon)
+        _validate_finite_positive("noise_var", self.noise_var)
+        _validate_finite_positive("gamma", self.gamma)
+        if not _finite_real(self.tau):
+            raise ValueError("tau must be finite.")
+        for name in ("epsilon_threshold", "epsilon_query", "epsilon_release"):
+            value = getattr(self, name)
+            if value is not None:
+                _validate_finite_positive(name, value)
 
     def _reset_accountant(self):
         with self._accountant_lock:
@@ -311,6 +341,8 @@ class SVTPrivacy(ModelParameterFilter):
 
         Returns: filtered result.
         """
+        # The policy can be changed after construction, matching PercentilePrivacy.
+        self._validate_parameters()
         self.log_debug(fl_ctx, "inside filter")
         model_diff = dxo.data
         steps = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)
@@ -377,12 +409,22 @@ class SVTPrivacy(ModelParameterFilter):
             epsilon_release=self.epsilon_release,
         )
 
-        # eps_1: threshold with noise
-        lambda_rho = self.gamma / epsilon_threshold
+        # Derived budgets and noise scales must stay finite and positive
+        # before any sampling. Finite parameters can still overflow a scale
+        # to inf or underflow it to 0.0, and a zero scale releases values
+        # with no noise at all.
+        _validate_derived_finite_positive(
+            "epsilon_threshold + epsilon_query + epsilon_release",
+            epsilon_threshold + epsilon_query + epsilon_release,
+        )
+        # eps_1: threshold noise scale
+        lambda_rho = _validate_derived_finite_positive("threshold noise scale", self.gamma / epsilon_threshold)
+        # eps_2: query noise scale
+        lambda_nu = _validate_derived_finite_positive("query noise scale", self.gamma * 2.0 * n_upload / epsilon_query)
+        noise_scale = _validate_derived_finite_positive(
+            "release noise scale", self.gamma * 2.0 * n_upload / epsilon_release
+        )
         threshold = self.tau + np.random.laplace(scale=lambda_rho)
-        # eps_2: query with noise
-        lambda_nu = self.gamma * 2.0 * n_upload / epsilon_query
-        noise_scale = self.gamma * 2.0 * n_upload / epsilon_release
         self.logger.info(
             "total params: %s, epsilon: %s, "
             "threshold epsilon: %s, query epsilon: %s, release epsilon: %s, "
