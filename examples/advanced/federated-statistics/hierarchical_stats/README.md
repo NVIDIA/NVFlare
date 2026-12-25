@@ -75,30 +75,24 @@ The results are stored in workspace "/tmp/nvflare"
 
     jupyter notebook visualization.ipynb
 ```
-You should be able to get the visualization similar to the followings
 
-Expandable global and level wise stats, clicking on each will shows statistics for that particular level.
+Expand `Global` to see the combined statistics, or select a state and university
+to inspect the corresponding groups.
 
-<img src="demo/expandable_stats.png" alt="Expandable Hierarchical stats" width="800">
+<img src="demo/expandable_stats.png" alt="Expandable global and state statistics" width="800">
 
-Expanding `Global` will show visualization of global statistics similar to the following
+<img src="demo/states_hierarchy.png" alt="Universities grouped by state" width="800">
 
-<img src="demo/global_stats.png" alt="Global stats" width="800">
+The [sample report](demo/hierarchical_stats.json) shows how the rates change
+at each level. The generator creates new data on each run, so your values will vary.
 
-Following visualization shows example state level global statistics for `State 2`
+| Group | Students | Passed | Failed | Pass rate | Fail rate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Global | 9,774 | 4,819 | 4,955 | 49.30% | 50.70% |
+| state-2 | 4,359 | 2,145 | 2,214 | 49.21% | 50.79% |
+| university-3 | 1,214 | 577 | 637 | 47.53% | 52.47% |
 
-<img src="demo/states_hierarchy.png" alt="States" width="800">
-
-and
-
-<img src="demo/state_level_global_stats.png" alt="State 2 stats" width="800">
-
-And the visualization of local stats at last hierarchical level should looks similar to the following
-
-<img src="demo/local_hierarchical_stats.png" alt="Local stats" width="800">
-
-
-For histograms section of `visualization.ipynb`, you should be able to get the visualization similar to the followings
+The notebook also plots histograms of exam scores at each level.
 
 Global Histogram for `Percentage`
 
