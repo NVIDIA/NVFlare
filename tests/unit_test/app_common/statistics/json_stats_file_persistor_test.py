@@ -14,15 +14,18 @@
 
 import json
 
+import numpy as np
 import pytest
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.storage import StorageException
+from nvflare.app_common.abstract.statistics_spec import Bin
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.json_stats_file_persistor import OBJECT_ENCODER_PATH, JsonStatsFileWriter
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
+from nvflare.app_opt.statistics.visualization.statistics_visualization import Visualization, convert_data
 
 
 class _FakeEngine:
@@ -135,10 +138,10 @@ def test_custom_encoder_path_is_allowed_for_byoc(tmp_path):
     fl_ctx = _make_fl_ctx(tmp_path, byoc=True)
     writer = JsonStatsFileWriter(output_path="statistics/result.json", json_encoder_path="json.JSONEncoder")
 
-    writer.save({"count": 1}, overwrite_existing=True, fl_ctx=fl_ctx)
+    writer.save({"count": 1, "mean": float("nan")}, overwrite_existing=True, fl_ctx=fl_ctx)
 
     output_file = tmp_path / "job" / "statistics" / "result.json"
-    assert json.loads(output_file.read_text(encoding="utf-8")) == {"count": 1}
+    assert json.loads(output_file.read_text(encoding="utf-8")) == {"count": 1, "mean": "NaN"}
 
 
 def test_custom_encoder_must_be_jsonencoder_subclass(tmp_path):
@@ -198,3 +201,40 @@ def test_statistics_controller_post_fn_writes_combined_fed_stats(tmp_path):
     assert result["Age"][StC.STATS_COUNT]["site-1"]["train"] == 10
     assert result["Age"][StC.STATS_COUNT]["site-2"]["train"] == 20
     assert result["Age"][StC.STATS_COUNT][StC.GLOBAL]["train"] == 30
+
+
+def _reject_constant(token):
+    pytest.fail(f"Nonstandard numeric token in report: {token}")
+
+
+@pytest.mark.parametrize("encoder", ["", OBJECT_ENCODER_PATH])
+def test_strict_json_preserves_infinite_edges_and_numeric_counts(tmp_path, encoder):
+    ctx = _make_fl_ctx(tmp_path)
+    bins = [Bin(-np.inf, 0.5, np.int64(12)), Bin(0.5, np.float32(np.inf), 7)]
+    metrics = {"histogram": {"Global": {"train": bins}}, "mean": {"Global": {"train": np.nan}}}
+    writer = JsonStatsFileWriter("result.json", json_encoder_path=encoder)
+    writer.save({"Infinity": metrics}, True, ctx)
+
+    report = json.loads((tmp_path / "job/result.json").read_text(), parse_constant=_reject_constant)
+    assert report["Infinity"]["histogram"]["Global"]["train"] == [["-Infinity", 0.5, 12], [0.5, "Infinity", 7]]
+    assert report["Infinity"]["mean"]["Global"]["train"] == "NaN"
+    assert bins[0].low_value == -np.inf
+    assert np.isnan(metrics["mean"]["Global"]["train"])
+
+    for source in (report, {"Infinity": metrics}):
+        converted = convert_data(source["Infinity"])
+        assert np.isnan(converted["mean"]["Global-train"])
+        assert converted["histogram"]["Global-train"][1][1] == np.inf
+        hists, edges = Visualization()._prepare_histogram_data(source)
+        assert edges["Infinity"] == [-np.inf, 0.5]
+        assert hists["Infinity"]["Global-train"] == [12, 7]
+
+
+def test_strict_json_preserves_hierarchical_arrays_and_text(tmp_path):
+    ctx = _make_fl_ctx(tmp_path)
+    values = np.array([-np.inf, 1.5, np.inf, np.nan])
+    report = {"Sites": [{"Name": "NaN", "Local": {"samples": values}}], "label": "Infinity and -Infinity"}
+    JsonStatsFileWriter("result.json").save(report, True, ctx)
+    saved = json.loads((tmp_path / "job/result.json").read_text(), parse_constant=_reject_constant)
+    assert saved["Sites"] == [{"Name": "NaN", "Local": {"samples": ["-Infinity", 1.5, "Infinity", "NaN"]}}]
+    assert saved["label"] == report["label"]
