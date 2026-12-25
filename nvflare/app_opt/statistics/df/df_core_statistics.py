@@ -97,13 +97,13 @@ class DFStatisticsCore(Statistics, ABC):
         """this is needed for histogram calculation, not used for reporting"""
 
         df = self.data[dataset_name]
-        return _to_python_scalar(df[feature_name].max())
+        return df[feature_name].max()
 
     def min_value(self, dataset_name: str, feature_name: str) -> float:
         """this is needed for histogram calculation, not used for reporting"""
 
         df = self.data[dataset_name]
-        return _to_python_scalar(df[feature_name].min())
+        return df[feature_name].min()
 
     def quantiles(self, dataset_name: str, feature_name: str, percents: List) -> Dict:
         TDigest, flag = optional_import("fastdigest", name="TDigest")
