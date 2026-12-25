@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import inspect
-from math import isfinite
+from math import isfinite, isnan
 from typing import Dict, List, Optional
 
 from nvflare.apis.fl_constant import ReturnCode
@@ -254,6 +254,9 @@ class StatisticsTaskHandler(TaskHandler):
             return Histogram(HistogramType.STANDARD, [])
 
         config = statistic_configs.config
+        if (isnan(low) or isnan(high)) and get_feature_bin_range(feature_name, config) is None:
+            # No site supplied an estimated range. Do not invent bins for an empty feature.
+            return Histogram(HistogramType.STANDARD, [])
         num_bins = self.get_number_of_bins(feature_name, config)
         bounds = self.get_bin_range(feature_name, low, high, config)
         histogram = self.stats_generator.histogram
