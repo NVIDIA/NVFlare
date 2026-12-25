@@ -1,4 +1,4 @@
-nvflare~=2.10.0rc0
+nvflare~=2.10.0
 numpy
 monai[itk]
 pandas~=2.3; python_version < "3.15"

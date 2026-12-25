@@ -28,9 +28,10 @@ This lets Codex find the skills when you open that directory.
 
    npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
 
-The generated jobs also require NVFLARE 2.9.0 or later in the Python
-environment used by the coding agent. Install the package from PyPI or use an
-editable NVFLARE checkout.
+Install NVFLARE in the Python environment used by the coding agent.
+Federated statistics jobs require NVFLARE 2.10 or later for shared
+histogram edges. Training conversion jobs require NVFLARE 2.9.0 or later.
+Use the example's requirements file or an editable NVFLARE checkout.
 
 Choose a Workflow
 =================

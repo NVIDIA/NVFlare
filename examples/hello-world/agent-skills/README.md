@@ -29,8 +29,9 @@ downloaded example's README to install the skills from its recorded revision.
 
 1. Choose an example below. From its directory, run
    `python -m pip install -r requirements.txt` in the environment your agent
-   uses. Each file includes NVFLARE 2.9.0 or later. If you're following the
-   self-paced course, reuse your NVFLARE 2.10 environment.
+   uses. Both FedStats examples use NVFLARE 2.10 for shared histogram
+   edges. The training examples require NVFLARE 2.9.0 or later. If you're
+   following the self-paced course, reuse your NVFLARE 2.10 environment.
    For either FedStats example, also run `python generate_data.py`.
 2. Review the example's `prompt.md` and edit it if you want to change the task
    or permissions.

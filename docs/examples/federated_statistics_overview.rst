@@ -48,6 +48,12 @@ grids agree with each other.
 Sites that count infinities may extend the first lower edge to negative infinity
 or the last upper edge to positive infinity.
 
+Sites count samples at full precision. The report rounds boundaries to the
+configured precision for all sites and Global together. If rounding would
+collapse a bin or close a gap, the report keeps the original edges for that
+dataset and feature. To reproduce the counts, use the original counting
+edges. A rounded boundary can move a nearby value into the adjacent bin.
+
 Examples
 --------
 
