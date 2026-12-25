@@ -61,6 +61,32 @@ The simulator runs all clients on a single machine.
 | `--lr` | Learning rate | `5e-5` |
 | `--batch_size` | Per-client batch size | `8` |
 | `--data_path` | HuggingFace cache directory | `""` |
+| `--shared_lora_a` | Enable Shared-LoRA-A exact aggregation (`-50%` LoRA payload) | `False` |
+
+### Optional: Shared-LoRA-A Aggregation (`-50%` LoRA Communication)
+
+Passing `--shared_lora_a` freezes a deterministic orthonormal `lora_A` basis across all clients,
+exchanges only `lora_B` tensors (halving both upload and download LoRA bytes every round and
+eliminating `B_i @ A_j` FedAvg cross-terms), and plugs `SharedALoRAFedAvgAggregator` into
+`FedAvgRecipe` with alignment-aware `sqrt(K)` delta scaling, Polyak outer momentum, and cosine
+outer-LR annealing:
+
+```commandline
+python job.py \
+    --num_clients 16 \
+    --num_rounds 10 \
+    --local_epochs 1 \
+    --dirichlet_alpha 0.1 \
+    --shared_lora_a
+```
+
+Omitting `--shared_lora_a` preserves the exact default `FedAvgRecipe` behavior.
+
+Run the unit tests with:
+
+```commandline
+python -m unittest discover -s tests -p "test_*.py"
+```
 
 ## 3. GPU Requirements
 
@@ -78,6 +104,38 @@ The paper evaluates FedUMM on VQA v2 with K = {2, 4, 6, 8, 10, 12, 14, 16} clien
 Dirichlet alpha = {0.1, 0.5, 1.0}. FedUMM remains competitive with centralized training
 (centralized: 82.4%; K=8, alpha=0.5: ~80.2%) while exchanging only LoRA adapter weights,
 achieving over 10x communication reduction compared to full fine-tuning.
+
+### Shared-LoRA-A Non-IID Benchmark (`Salesforce/blip-vqa-base`, VQA v2)
+
+3-seed mean ± std (`seeds = 42, 123, 2026`, matched Dirichlet partitions, 10 rounds,
+`r = 16`, `alpha = 32`, `4,000` train / `2,000` held-out eval samples, exact LoRA
+upload + download payload across all clients and rounds):
+
+#### Severe Non-IID (`K = 16`, `dirichlet_alpha = 0.1`, `10` rounds)
+
+| Method | Eval Acc (%) | Rare-Tail Acc (%) | Total Comm |
+|---|---|---|---|
+| `FedAvgRecipe` (default) | 83.86 ± 0.08 | 64.65 ± 1.12 | 4.530 GB |
+| `FedProx` (`mu=0.01`) | 83.88 ± 0.09 | 64.61 ± 0.98 | 4.530 GB |
+| `FFA-LoRA` (frozen Kaiming `A`) | 82.31 ± 0.59 | 61.87 ± 1.55 | 2.265 GB (-50.0%) |
+| `FedAvgM` (`m=0.6`, full `A+B`) | 84.62 ± 0.14 | 66.17 ± 1.59 | 4.530 GB |
+| **`SharedALoRAFedAvgAggregator`** | **84.28 ± 0.21** | **65.72 ± 1.60** | **2.265 GB (-50.0%)** |
+
+#### Moderate Non-IID (`K = 8`, `dirichlet_alpha = 0.5`, `10` rounds)
+
+| Method | Eval Acc (%) | Rare-Tail Acc (%) | Total Comm |
+|---|---|---|---|
+| `FedAvgRecipe` (default) | 84.24 ± 0.23 | 64.46 ± 1.75 | 2.265 GB |
+| `FedProx` (`mu=0.01`) | 84.33 ± 0.19 | 64.37 ± 1.64 | 2.265 GB |
+| `FFA-LoRA` (frozen Kaiming `A`) | 83.51 ± 0.29 | 63.63 ± 1.84 | 1.132 GB (-50.0%) |
+| `FedAvgM` (`m=0.6`, full `A+B`) | 84.42 ± 0.34 | 65.12 ± 2.08 | 2.265 GB |
+| **`SharedALoRAFedAvgAggregator`** | **84.52 ± 0.20** | **65.83 ± 2.06** | **1.132 GB (-50.0%)** |
+
+At exact `-50.0%` LoRA communication (7.08 MB vs. 14.16 MB per client per round),
+`SharedALoRAFedAvgAggregator` outperforms default `FedAvgRecipe` (`+0.42 pp` / `+0.28 pp` overall,
+`+1.07 pp` / `+1.37 pp` rare-answer tail), `FedProx`, and `FFA-LoRA` (`+1.97 pp` / `+1.01 pp`)
+on 3/3 seeds in both regimes, and exceeds full-communication `FedAvgM` (`m=0.6`) on `K = 8, alpha = 0.5`
+while cutting total LoRA wire traffic in half.
 
 ## Acknowledgments
 
