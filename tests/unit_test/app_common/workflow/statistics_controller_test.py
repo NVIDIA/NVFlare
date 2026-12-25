@@ -15,14 +15,20 @@
 
 from unittest.mock import MagicMock, patch
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType, StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as SC
+from nvflare.app_common.decomposers import common_decomposers
+from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
 from nvflare.app_common.statistics.numeric_stats import accumulate_hists, get_global_stats
+from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
+from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
 from nvflare.fuel.utils import fobs
 from tests.timing_utils import isolate_time
 
@@ -378,3 +384,50 @@ def _isolate_module_clocks(monkeypatch):
         monkeypatch,
         "nvflare.app_common.workflows.statistics_controller",
     )
+
+
+class _DataFrameStatistics(DFStatisticsCore):
+    def __init__(self, df):
+        super().__init__()
+        self.data = {"train": df}
+
+
+def _run_both_rounds(site_values, precision):
+    """Run both statistics rounds with the client handler and the controller, and return the report of feature x."""
+    common_decomposers.register()
+    fobs_registration()
+    configs = {SC.STATS_COUNT: {}, SC.STATS_MEAN: {}, SC.STATS_SUM: {}, SC.STATS_STDDEV: {}}
+    configs[SC.STATS_HISTOGRAM] = {"*": {"bins": 4}}
+    controller = StatisticsController(configs, writer_id="", precision=precision)
+    handlers = {}
+    for site, values in site_values.items():
+        handlers[site] = StatisticsTaskHandler("", precision=precision)
+        handlers[site].stats_generator = _DataFrameStatistics(pd.DataFrame({"x": values}))
+
+    for task in (SC.STATS_1st_STATISTICS, SC.STATS_2nd_STATISTICS):
+        inputs = controller._prepare_inputs(task)
+        for site, handler in handlers.items():
+            result = handler.execute_task(SC.FED_STATS_TASK, inputs, FLContext(), Signal())
+            for statistic, values in fobs.loads(result[task]).items():
+                controller.client_statistics.setdefault(statistic, {})[site] = values
+        controller.global_statistics = get_global_stats(
+            controller.global_statistics, controller.client_statistics, task, configs, precision
+        )
+    return controller._combine_all_statistics()["x"]
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1e-2, 1.0, 1e3])
+def test_global_statistics_match_pooled_data(scale):
+    rng = np.random.default_rng(0)
+    sites = {f"site-{i}": rng.normal(1.0, 1.0, 200) * scale for i in range(3)}
+    pooled = pd.Series(np.concatenate(list(sites.values())))
+
+    report = _run_both_rounds(sites, precision=4)
+
+    for statistic, expected in (
+        (SC.STATS_SUM, pooled.sum()),
+        (SC.STATS_MEAN, pooled.mean()),
+        (SC.STATS_STDDEV, pooled.std()),
+    ):
+        assert report[statistic][SC.GLOBAL]["train"] == round(expected, 4), statistic
+    assert sum(b.sample_count for b in report[SC.STATS_HISTOGRAM][SC.GLOBAL]["train"]) == len(pooled)
