@@ -24,8 +24,19 @@ def convert_data(feature_metrics) -> dict:
         for site in feature_metrics[statistic]:
             for ds in feature_metrics[statistic][site]:
                 site_dataset = f"{site}-{ds}"
-                converted[statistic][site_dataset] = feature_metrics[statistic][site][ds]
+                converted[statistic][site_dataset] = _restore_numbers(feature_metrics[statistic][site][ds])
     return converted
+
+
+def _restore_numbers(value):
+    """Read nonfinite statistics from strict JSON and accept legacy numeric values."""
+    if isinstance(value, str) and value in ("NaN", "Infinity", "-Infinity"):
+        return float(value)
+    if isinstance(value, list):
+        return [_restore_numbers(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _restore_numbers(item) for key, item in value.items()}
+    return value
 
 
 class Visualization:

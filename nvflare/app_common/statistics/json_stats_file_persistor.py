@@ -48,6 +48,10 @@ class JsonStatsFileWriter(StatisticsWriter):
 
         full_uri = self.get_output_path(fl_ctx)
         content = json.dumps(data, cls=self._get_json_encoder_class(fl_ctx))
+        # Handle native floats and values introduced by the configured encoder alike.
+        # parse_constant sees only bare numeric tokens, never labels or object keys.
+        if "Infinity" in content or "NaN" in content:
+            content = json.dumps(json.loads(content, parse_constant=str), allow_nan=False)
         self._validate_directory(full_uri)
 
         self.log_info(fl_ctx, f"trying to save data to {full_uri}")
