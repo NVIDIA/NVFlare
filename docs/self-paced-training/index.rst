@@ -7,11 +7,10 @@ Federated Learning with NVIDIA FLARE: Notebooks and Videos
 ----------------------------------------------------------
 Welcome to the five-part course on Federated Learning with NVIDIA FLARE!
 This course covers everything from the fundamentals to advanced applications, system deployment, privacy, security, and real-world industry use cases.
-It has **100+** notebooks and **80** videos.
 
 .. note::
 
-   These notebooks were developed with NVFlare 2.6. Not all content reflects the latest APIs; some examples may need adjustments for newer versions.
+   The course is being updated in stages. The application and system lessons that use the NVFlare 2.10 Recipe API have their own setup instructions. Some earlier notebooks and videos still cover NVFlare 2.6.
 
 What You'll Learn
 -----------------
@@ -28,8 +27,7 @@ What You'll Learn
   Discover real-world use in healthcare, life sciences, and finance.
 - **Practical Skills:**  
   Transition from standard ML code to federated workflows; customize client/server logic, job structure, and configuration.
-- **Comprehensive Resources:**  
-  Access over 100 notebooks and 88 videos for a thorough learning experience.
+- **Course materials** include more than 100 notebooks. The videos accompany the original 2.6 edition.
 
 .. tip::
 
@@ -78,34 +76,23 @@ This section provides a hands-on introduction to federated learning using NVIDIA
 Part 2: Federated Learning System
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-This section explores the architecture and deployment of federated computing systems using NVIDIA FLARE. You will gain practical knowledge on system setup, user interaction, and monitoring tools for federated learning environments.
+Use the :github_nvflare_link:`course setup and lesson index <examples/tutorials/self-paced-training/part-2_federated_learning_system/README.md>`
+to run a local two-site federation with the NVFlare 2.10 Recipe API.
 
-**What You'll Learn**
+**Federated computing platform**
 
-- NVIDIA FLARE system architecture and core concepts
-- How to set up and simulate a federated computing system (local deployment)
-- User interaction methods: admin console, Python API, and CLI
-- Monitoring system events with Prometheus and Grafana
+- Follow a training task and compare ``SimEnv`` with ``PocEnv``.
+- Submit an exported recipe through the FLARE API and retrieve the final model and site evaluations.
+- Inspect job resource statistics and explore live monitoring with StatsD, Prometheus and Grafana.
 
-**Chapter 3: Federated Computing Platform**
+:github_nvflare_link:`Open the platform notebooks <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb>`
 
-- Understand the NVIDIA FLARE federated computing platform and its components
-- Learn about system roles, communication, and workflow
+**Set up a federated system**
 
-.. tip::
+- Try centralized and distributed provisioning, check participant kits and use ``ProdEnv`` to submit to local services.
+- Explore the maintained deployment examples for Docker, Kubernetes and HPC clusters with Slurm.
 
-    `Chapter 3 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 3 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/video.md>`_
-
-**Chapter 4: Setup Federated Computing System**
-
-- Step-by-step guide to setting up a federated computing system with NVIDIA FLARE
-- Simulate deployments and interact with the system using various tools
-
-.. tip::
-
-    `Chapter 4 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 4 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/video.md>`_
+:github_nvflare_link:`Open the deployment notebooks <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb>`
 
 Part 3: Security and Privacy
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
