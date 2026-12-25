@@ -13,11 +13,14 @@
 # limitations under the License.
 
 import os
+from typing import Optional
 
+import numpy as np
 from monai.bundle import ConfigParser
 from monai.transforms import LoadImage
 
 from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
+from nvflare.app_common.statistics.statistics_config_utils import get_histogram_edges, validate_histogram_edges
 from nvflare.app_opt.monai import decomposers
 
 
@@ -76,27 +79,24 @@ class MonaiBundleStatistics(Statistics):
         return 0
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
         """Compute histogram over all images in the dataset."""
-        import numpy as np
-
-        # Initialize histogram bins
-        bins = np.linspace(global_min_value, global_max_value, num_of_bins + 1)
+        if bin_edges is None:
+            edges = get_histogram_edges(num_of_bins, (global_min_value, global_max_value))
+        else:
+            edges = validate_histogram_edges(bin_edges, num_of_bins)
         counts = np.zeros(num_of_bins, dtype=int)
-
-        # Accumulate histogram over all images
         for item in self.data_list:
-            image_path = item["image"]
-            image = self.image_loader(image_path)
+            image = self.image_loader(item["image"])
+            counts += np.histogram(image, bins=edges)[0]
 
-            # Compute histogram for this image
-            hist, _ = np.histogram(image.flatten(), bins=bins)
-            counts += hist
-
-        # Create Histogram object
-        histogram_bins = []
-        for i in range(num_of_bins):
-            histogram_bins.append(Bin(low_value=bins[i], high_value=bins[i + 1], sample_count=int(counts[i])))
-
+        histogram_bins = [Bin(lo, hi, int(count)) for lo, hi, count in zip(edges, edges[1:], counts)]
         return Histogram(HistogramType.STANDARD, histogram_bins)

@@ -110,7 +110,7 @@ gap with one line of overlap at each end.
    result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
    For tabular data, adapt `assets/df_stats_client.py` to return `{dataset_name: DataFrame}` (default `data`) with pandas.
    Supply names for headerless CSV. NVFLARE selects numeric features and uses `DFStatisticsCore` for local statistics.
-   For images, adapt `assets/image_stats_client.py` to decode files, count all and unreadable files, and compute intensity histograms.
+   For images, use NVFLARE 2.10 or later. Adapt `assets/image_stats_client.py` to decode files, count all and unreadable files, and reuse the executor's `bin_edges` for every image.
    Adapt only authorized loading and preparation (filters, derived columns, imputation, or splits).
    In `job.py`, import the generated class from `client.py` and pass a `Statistics` instance as `stats_generator`.
    For example, use `stats_generator=ImageIntensityStatistics(data_root_dir=data_root)` for the image template.

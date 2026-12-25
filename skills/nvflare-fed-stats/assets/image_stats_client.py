@@ -41,6 +41,7 @@ import numpy as np
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
+from nvflare.app_common.statistics.statistics_config_utils import get_histogram_edges, validate_histogram_edges
 
 # ADAPTATION POINT: extend with the site's actual formats (e.g. ".dcm",
 # ".nii", ".nii.gz") when swapping _load_image for the matching loader; the
@@ -164,11 +165,20 @@ class ImageIntensityStatistics(Statistics):
         return len(self.failed_paths)
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
+        if bin_edges is None:
+            edges = get_histogram_edges(num_of_bins, (global_min_value, global_max_value))
+        else:
+            edges = validate_histogram_edges(bin_edges, num_of_bins)
         totals = np.zeros((num_of_bins,), dtype=np.int64)
-        # Aggregation matches bins by their edges. Keep them identical across pixel dtypes and sites.
-        edges = np.linspace(global_min_value, global_max_value, num_of_bins + 1, dtype=np.float64)
         previous_failures = len(self.failed_paths)
         for path in self.image_paths:
             if path in self.failed_paths:

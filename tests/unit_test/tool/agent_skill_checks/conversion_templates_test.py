@@ -360,6 +360,18 @@ def test_fedstats_image_histogram_preserves_scalar_intensities(tmp_path, dtype, 
     ]
 
 
+def test_fedstats_image_template_counts_on_supplied_edges(tmp_path, monkeypatch):
+    import numpy as np
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    client = module.ImageIntensityStatistics(str(tmp_path))
+    client.image_paths = [tmp_path / "one.tiff", tmp_path / "two.tiff"]
+    monkeypatch.setattr(client, "_read_image", lambda _: np.array([1, 4, 10], dtype=np.float32))
+    edges = np.array([0.0, 2.0, 10.0])
+    result = client.histogram("data", "intensity", 2, 0, 10, bin_edges=edges)
+    assert [tuple(bucket) for bucket in result.bins] == [(0, 2, 2), (2, 10, 4)]
+
+
 def test_fedstats_image_histogram_aggregates_mixed_site_dtypes(tmp_path):
     import numpy as np
 

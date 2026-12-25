@@ -84,6 +84,11 @@ statistic_configs = {
 
 ## Histogram Range And Bins
 
+- Keep the template's optional `bin_edges` keyword. The executor supplies one
+  float64 array per feature. Use `np.histogram(arr, bins=edges)` for every
+  image and return those same boundaries with the accumulated counts.
+  For direct calls without the array, use the template's `get_histogram_edges`
+  fallback. Deriving edges from each image can give different grids across sites.
 - Choose one shared range from the **decoded representation after all loader
   conversions and calibration**, not a sampled stored bit depth alone. The
   inspector's `pixel_depth` is a routing hint, not proof that every image and
