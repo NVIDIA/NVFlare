@@ -300,7 +300,7 @@ First, we specify the built-in client side executor: `StatisticsExecutor`, which
 
 ```
 
-The local statistics generator is defined as FLComponent: `HierarchicalStats` which implement the `Statistics` spec.
+The client executor uses the following local statistics generator.
 
 ```
   "components": [
@@ -313,51 +313,28 @@ The local statistics generator is defined as FLComponent: `HierarchicalStats` wh
 
 ### 5.3 Local statistics generator
 
-The statistics generator `HierarchicalStats` implements `Statistics` spec.
-In current example, the input data in the format of Pandas DataFrame. Although we used csv file, but this can be any
-tabular data format that be expressed in pandas dataframe.
+[`HierarchicalStats`](jobs/hierarchical_stats/app/custom/hierarchical_stats.py) loads the CSV for the current university.
+It inherits the statistics methods from `DFStatisticsCore`.
 
-```
-class HierarchicalStats(Statistics):
-    # rest of code
-```
-to calculate the local statistics, we will need to implements few methods
-```
-    def features(self) -> Dict[str, List[Feature]] -> Dict[str, List[Feature]]:
+For the binary `Pass` and `Fail` columns, `count` includes every nonmissing observation, including zeros.
+The `sum` gives the number of students with that outcome. The controller divides the sum by the count
+to compute the rate at each university, each state, and across all universities.
 
-    def count(self, dataset_name: str, feature_name: str) -> int:
+For example, if two of three students passed, the report contains the following statistics.
 
-    def sum(self, dataset_name: str, feature_name: str) -> float:
+| Feature | Count | Sum | Mean |
+| --- | ---: | ---: | ---: |
+| Pass | 3 | 2 | 0.6667 |
+| Fail | 3 | 1 | 0.3333 |
 
-    def mean(self, dataset_name: str, feature_name: str) -> float:
+The hierarchical controller uses each university's count, mean and sample standard deviation
+to compute the variance at each state. The DataFrame generator supplies the sample standard
+deviation using the `N - 1` denominator.
 
-    def stddev(self, dataset_name: str, feature_name: str) -> float:
+## Test the example
 
-    def variance_with_mean(self, dataset_name: str, feature_name: str, global_mean: float, global_count: float) -> float:
+From the repository root, run
 
-    def histogram(self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float) -> Histogram:
-
-```
-
-`HierarchicalStatisticsController` computes the var of each level below the top one from the clients' own `stddev`,
-together with their count and mean. So `stddev` must be implemented whenever `var` or `stddev` is configured, even if
-only `var` is, and it must return the sample standard deviation (N - 1 in the denominator, as pandas `std()` does).
-
-since some of features do not provide histogram bin range, we will need to calculate based on local min/max to estimate
-the global min/max, and then use the global bin/max as the range for all clients' histogram bin range.
-
-so we need to provide local min/max calculation methods
-```
-   def max_value(self, dataset_name: str, feature_name: str) -> float:
-   def min_value(self, dataset_name: str, feature_name: str) -> float:
-```
-
-
-
-## To run pytest in examples
-
-under hierarchical_stats/jobs/hierarchical_stats/app/custom directory
-
-```
-PYTHONPATH=. pytest
+```bash
+python -m pytest -q tests/unit_test/examples/hierarchical_stats_test.py
 ```
