@@ -67,3 +67,32 @@ def test_site_order_does_not_change_the_frame(display_format):
     # produced two different frames
     assert list(forward.index) == list(backward.index)
     assert forward.sort_index(axis=1).equals(backward.sort_index(axis=1))
+
+
+def test_buckets_kept_apart_when_one_finite_edge_separates_them():
+    frame = _frame({"A": _hist((NEG_INF, 0.5, 2), (0.5, POS_INF, 3))})
+
+    # 0.5 is the only finite edge either bucket has, so it cannot stand for both the upper
+    # edge of the first bucket and the lower edge of the second: widening onto it would key
+    # both buckets alike and report one row of 5
+    assert list(frame.index) == [NEG_INF, 0.5]
+    assert frame["A-train"].tolist() == [2, 3]
+
+
+def test_bounds_are_shared_within_a_dataset_only():
+    data = {
+        "f": {
+            "histogram": {
+                "A": {
+                    "train": _hist((NEG_INF, 0.5, 1), (0.5, 1.0, 1)),
+                    "test": _hist((-1.0, 0.0, 1), (0.0, 1.0, 1)),
+                },
+                "B": {"train": _hist((0.0, 0.5, 2), (0.5, 1.0, 1))},
+            }
+        }
+    }
+    frame = Visualization().get_histogram_dataframes(data)["f"]
+
+    # the test grid reaches -1.0, so one set of bounds for every dataset would push A's
+    # train bucket to (-1.0, 0.5) and leave it on a row of its own instead of on B's (0.0, 0.5)
+    assert any(a == 1 and b == 2 for a, b in zip(frame["A-train"], frame["B-train"]))

@@ -103,10 +103,11 @@ class Visualization:
         for feature in target_features:
             converted = convert_data(data[feature])
             xs = converted["histogram"]
-            bounds = _shared_bounds(xs)
+            bounds_by_key = _bounds_per_dataset(data[feature]["histogram"], xs)
             per_site = {}
             display_lows = {}
             for ds, ds_hist in xs.items():
+                bounds = bounds_by_key[ds]
                 counts = {}
                 total = 0
                 for bucket in ds_hist:
@@ -140,11 +141,31 @@ class Visualization:
     def _get_target_features(self, all_features, white_list_features=None):
         if white_list_features is None:
             white_list_features = []
-
         target_features = white_list_features
         if not white_list_features:
             target_features = all_features
         return target_features
+
+
+def _bounds_per_dataset(site_datasets, xs) -> Dict:
+    """The outer bounds of each dataset's grid.
+
+    The server picks the histogram range for every dataset separately, so a train bucket
+    that saw -inf belongs on the train grid: sharing one set of bounds across datasets
+    would widen it onto the test grid's lower edge and hide it from the train buckets of
+    the sites that stayed inside the range.
+    """
+    dataset_names = {name for datasets in site_datasets.values() for name in datasets}
+    groups = {}
+    for key, hist in xs.items():
+        dataset = next((name for name in dataset_names if key.endswith("-" + name)), None)
+        groups.setdefault(dataset, {})[key] = hist
+    bounds = {}
+    for members in groups.values():
+        shared = _shared_bounds(members)
+        for key in members:
+            bounds[key] = shared
+    return bounds
 
 
 def _shared_bounds(xs) -> Optional[Tuple[float, float]]:
@@ -159,7 +180,12 @@ def _shared_bounds(xs) -> Optional[Tuple[float, float]]:
     highs = [bucket[1] for ds_hist in xs.values() for bucket in ds_hist if bucket[1] != _POS_INF]
     if not lows or not highs:
         return None
-    return min(lows), max(highs)
+    low, high = min(lows), max(highs)
+    if low >= high:
+        # a single finite edge separates the two buckets and cannot stand for both, so
+        # widening onto it would merge them; the reported infinities stay part of the key
+        return None
+    return low, high
 
 
 def _bucket_key(bucket, bounds):
