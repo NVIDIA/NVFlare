@@ -14,7 +14,8 @@ Treat the SDK as missing only when the fallback reports that the top-level
 `nvflare` package is absent, for example `No module named 'nvflare'`. Then use
 the [shared install workflow](../../nvflare-shared/references/dependency-install.md)
 and include `nvflare` in the audited plan unless an applicable requirements
-file supplies it. Include other missing inputs established by the request and
+file supplies it. For a known image job, use `nvflare~=2.10.0rc0` for a new SDK
+installation. Include other missing inputs established by the request and
 project requirements. Review additional dependencies identified by the inspector
 before running the job.
 
@@ -34,15 +35,19 @@ package those files leave undeclared, use the corresponding bundled requirement.
 | Job input or statistic | Bundled requirement |
 | --- | --- |
 | Tabular data, including an accepted companion-labels follow-up | [pandas](../assets/requirements/tabular/requirements.txt) |
-| PNG, JPEG, BMP, or TIFF with the default Pillow loader on Python 3.11+ | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `Pillow==13.0.0` |
+| PNG, JPEG, BMP, or TIFF with the default Pillow loader | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `Pillow==13.0.0` |
 | DICOM with a pydicom loader | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `pydicom==3.0.2` |
 | NIfTI with a nibabel loader | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `nibabel==5.4.2` |
 | Requested quantiles, including a median | [fastdigest](../assets/requirements/quantiles/requirements.txt) |
 
 Use the applicable project requirements for a different loader reused from
-authorized source. Installing the Pillow pin requires
-Python 3.11 or newer. On Python 3.10, report the interpreter requirement as
-an install blocker. For quantiles, the package is optional for the rest of the
+authorized source. Image jobs require Python 3.11 or newer and NVFLARE 2.10
+or later for the shared histogram edges. For a host-provided SDK, check that
+`nvflare.app_common.statistics.statistics_config_utils` exports both
+`get_histogram_edges` and `validate_histogram_edges` during import preflight.
+Report incompatible SDK or project constraints before running the job.
+
+For quantiles, the package is optional for the rest of the
 job and a source build requires a Rust toolchain. Do not install Rust or try
 a source-build fallback automatically. Unless that build is explicitly
 authorized through the shared install workflow, report the quantile blocker
