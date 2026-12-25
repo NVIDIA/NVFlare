@@ -34,6 +34,7 @@ Command groups
 - ``poc``: manage a local proof-of-concept deployment
 - ``provision``: centralized provisioning workflow
 - ``cert`` / ``package``: distributed (manual) provisioning workflow
+- ``invite`` and ``join``: experimental GitHub enrollment of users in a provisioned FLARE project
 - ``deploy``: prepare existing server or client startup kits for deployment
   runtimes such as Docker or Kubernetes
 - ``job``: submit and manage jobs
@@ -60,6 +61,7 @@ workflows unless you are maintaining an older setup.
    config_command
    provision_command
    distributed_provisioning
+   github_enrollment
    deploy_command
    job_cli
    resources_command
@@ -71,3 +73,8 @@ workflows unless you are maintaining an older setup.
    examples_command
    preflight_check
    dashboard_command
+
+.. toctree::
+   :hidden:
+
+   ../../design/github_enrollment
