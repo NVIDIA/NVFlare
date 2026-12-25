@@ -10,7 +10,7 @@ Create and activate a virtual environment. To download the example with
 NVFLARE 2.10, run
 
 ```bash
-python -m pip install "nvflare~=2.10.0rc0"
+python -m pip install "nvflare~=2.10.0"
 nvflare examples get stats-image
 cd stats-image
 ```

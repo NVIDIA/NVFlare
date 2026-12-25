@@ -5,7 +5,7 @@ license: Apache-2.0
 metadata:
   version: "0.1.0"
   author: "NVIDIA FLARE Team <federatedlearning@nvidia.com>"
-  min-flare-version: "2.9.0"
+  min-flare-version: "2.10.0"
   blast-radius: runs_simulator
   category: Analysis
   tags: "nvflare, federated-learning, statistics, pandas"
@@ -74,8 +74,7 @@ gap with one line of overlap at each end.
    file when interactive; otherwise fail closed. Never invent or auto-number names.
    Fail closed on `schema_agreement` mismatch. For `columns_truncated`, require
    a user-declared feature subset. Verify site sizes before bin-cap decisions
-   if `counts_approximate: true`. On 2.8.x CLIs without a `dataset` block, use
-   `references/statistics-mapping.md`. Read designated scripts or notebooks
+   if `counts_approximate: true`. Read designated scripts or notebooks
    statically for authorized settings and preparation within the data scope.
 3. Use [Dependency Requirements](references/dependencies.md) to select
    applicable project and bundled requirements for the detected modality and
@@ -110,7 +109,7 @@ gap with one line of overlap at each end.
    result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
    For tabular data, adapt `assets/df_stats_client.py` to return `{dataset_name: DataFrame}` (default `data`) with pandas.
    Supply names for headerless CSV. NVFLARE selects numeric features and uses `DFStatisticsCore` for local statistics.
-   For images, use NVFLARE 2.10 or later. Adapt `assets/image_stats_client.py` to decode files, count all and unreadable files, and reuse the executor's `bin_edges` for every image.
+   For images, adapt `assets/image_stats_client.py` to decode files, count all and unreadable files, and reuse the executor's `bin_edges` for every image.
    Adapt only authorized loading and preparation (filters, derived columns, imputation, or splits).
    In `job.py`, import the generated class from `client.py` and pass a `Statistics` instance as `stats_generator`.
    For example, use `stats_generator=ImageIntensityStatistics(data_root_dir=data_root)` for the image template.
