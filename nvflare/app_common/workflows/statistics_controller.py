@@ -501,7 +501,7 @@ class StatisticsController(Controller):
                         result[feature_name][statistic][StC.GLOBAL][ds] = quantiles
                     else:
                         result[feature_name][statistic][StC.GLOBAL].update(
-                            {ds: self.global_statistics[statistic][ds][feature_name]}
+                            {ds: round(self.global_statistics[statistic][ds][feature_name], self.precision)}
                         )
 
         return result
