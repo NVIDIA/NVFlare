@@ -165,6 +165,15 @@ zero at the default four decimal places. Coarser rounding can remove the offset.
 A nonfinite minimum or maximum blocks the result. This adjustment alone provides no
 formal differential privacy guarantee.
 
+The DataFrame generator estimates histogram bounds from finite samples.
+A site with no finite samples supplies no bounds. The standard controller
+shares each feature's range across datasets. The hierarchical controller
+estimates each dataset's range separately. When an eligible range exists,
+negative and positive infinities still count in the first and last bins.
+Without a finite range, the histogram has no bins. Set a finite ``range`` explicitly to count an infinity-only
+feature. These rules apply only to histograms. Other statistics, such as
+the sum, still use the original data.
+
 The absolute offset can dominate a narrow feature range. For example, if values
 span ``[0, 2e-6]``, noise levels of 0.1 to 0.3 move the minimum to between
 ``-0.0013`` and ``-0.0011``. With ten equal-width bins, all values then fall

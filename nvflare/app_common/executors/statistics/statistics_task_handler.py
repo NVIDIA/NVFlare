@@ -102,9 +102,11 @@ class StatisticsTaskHandler(TaskHandler):
             features: List[Feature] = ds_features[ds_name]
             for feature in features:
                 try:
-                    statistics_result[tm.name][ds_name][feature.feature_name] = fn(
-                        ds_name, feature.feature_name, tm, shareable, fl_ctx
-                    )
+                    value = fn(ds_name, feature.feature_name, tm, shareable, fl_ctx)
+                    # A site without a finite bound can still count on the grid supplied in round two.
+                    if value is None and tm.name in (StC.STATS_MIN, StC.STATS_MAX):
+                        continue
+                    statistics_result[tm.name][ds_name][feature.feature_name] = value
                 except Exception as e:
                     self.log_exception(
                         fl_ctx,
@@ -252,10 +254,8 @@ class StatisticsTaskHandler(TaskHandler):
         statistic_configs: StatisticConfig,
         inputs: Shareable,
         fl_ctx: FLContext,
-    ) -> float:
-        """
-        get randomized max value
-        """
+    ) -> Optional[float]:
+        """Return the configured maximum or the site's estimate before privacy filtering."""
         hist_config: dict = statistic_configs.config
         feature_bin_range = get_feature_bin_range(feature_name, hist_config)
         if feature_bin_range is None:
@@ -271,10 +271,8 @@ class StatisticsTaskHandler(TaskHandler):
         statistic_configs: StatisticConfig,
         inputs: Shareable,
         fl_ctx: FLContext,
-    ) -> float:
-        """
-        get randomized min value
-        """
+    ) -> Optional[float]:
+        """Return the configured minimum or the site's estimate before privacy filtering."""
         hist_config: dict = statistic_configs.config
         feature_bin_range = get_feature_bin_range(feature_name, hist_config)
         if feature_bin_range is None:
