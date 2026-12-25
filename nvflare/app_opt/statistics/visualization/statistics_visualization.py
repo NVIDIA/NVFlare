@@ -128,7 +128,7 @@ class Visualization:
                 else:
                     hists[ds] = [counts.get(key, 0) for key in keys]
             feature_hists[feature] = hists
-            feature_edges[feature] = [display_lows.get(key, key[0]) for key in keys]
+            feature_edges[feature] = _row_labels(keys, display_lows)
 
         return feature_hists, feature_edges
 
@@ -156,6 +156,9 @@ def _bounds_per_dataset(site_datasets, xs) -> Dict:
     the sites that stayed inside the range.
     """
     dataset_names = {name for datasets in site_datasets.values() for name in datasets}
+    # longest name first: "pre-train" also ends in "-train", and matching the shorter one
+    # would file its columns under another dataset's bounds
+    dataset_names = sorted(dataset_names, key=len, reverse=True)
     groups = {}
     for key, hist in xs.items():
         dataset = next((name for name in dataset_names if key.endswith("-" + name)), None)
@@ -168,20 +171,21 @@ def _bounds_per_dataset(site_datasets, xs) -> Dict:
     return bounds
 
 
-def _shared_bounds(xs) -> Optional[Tuple[float, float]]:
+def _shared_bounds(xs) -> Optional[Tuple[Optional[float], Optional[float]]]:
     """The outer bounds of the grid every site was asked for.
 
     Every site bins the same range, so the finite edges they agree on give the bounds of
     that grid, and a site that saw an infinity only widens its own outer edge past them.
-    Without a finite edge on a side there is nothing to widen to, and the infinity a site
-    reported stays the key.
+    The two sides are resolved on their own: a histogram whose every upper edge is +inf
+    still has a usable lower bound, and giving up on both sides split such a bin in two.
     """
     lows = [bucket[0] for ds_hist in xs.values() for bucket in ds_hist if bucket[0] != _NEG_INF]
     highs = [bucket[1] for ds_hist in xs.values() for bucket in ds_hist if bucket[1] != _POS_INF]
-    if not lows or not highs:
+    low = min(lows) if lows else None
+    high = max(highs) if highs else None
+    if low is None and high is None:
         return None
-    low, high = min(lows), max(highs)
-    if low >= high:
+    if low is not None and high is not None and low >= high:
         # a single finite edge separates the two buckets and cannot stand for both, so
         # widening onto it would merge them; the reported infinities stay part of the key
         return None
@@ -194,10 +198,26 @@ def _bucket_key(bucket, bounds):
     Keying by position is what let `(0, 0.5)` from one site and `(-inf, 0.5)` from another
     share the first key: the lower edge never entered the comparison. The two outer edges
     are normalised onto the grid's bounds first, so a site that saw an infinity sums into
-    the row the grid gives it instead of into a row of its own.
+    the row the grid gives it instead of into a row of its own. A side without a finite
+    bound has nothing to widen onto and keeps the infinity it reported.
     """
     low, high = bucket[0], bucket[1]
     if bounds is not None:
-        low = bounds[0] if low == _NEG_INF else low
-        high = bounds[1] if high == _POS_INF else high
+        if low == _NEG_INF and bounds[0] is not None:
+            low = bounds[0]
+        if high == _POS_INF and bounds[1] is not None:
+            high = bounds[1]
     return low, high
+
+
+def _row_labels(keys, display_lows):
+    """The row label of each bucket key.
+
+    Two datasets with different ranges can give two keys the same lower edge, e.g. a train
+    bucket `(0.0, 0.5)` and a test bucket `(0.0, 1.0)`: labelling rows by the lower edge
+    alone dropped the upper one and made the frame carry the same label twice. Those rows
+    keep both endpoints; the rest stay a bare lower edge.
+    """
+    labels = [display_lows.get(key, key[0]) for key in keys]
+    repeated = {label for label in labels if labels.count(label) > 1}
+    return [f"({label}, {high})" if label in repeated else label for label, (_, high) in zip(labels, keys)]
