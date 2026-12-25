@@ -24,6 +24,10 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import requests
+from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from nvflare.tool.cli_output import (
     get_connect_timeout,
@@ -424,6 +428,56 @@ def _get_example_with_dependencies(version_info, revision, catalog, name, destin
     return requested_directory, requested_provenance, components
 
 
+def _may_replace_nvflare(line, installed):
+    if not line.lstrip().lower().startswith("nvflare"):
+        return False
+    try:
+        requirement = Requirement(re.split(r"\s+#", line, maxsplit=1)[0].strip())
+        name = canonicalize_name(requirement.name)
+        if name not in {"nvflare", "nvflare-nightly"}:
+            return False
+        if requirement.marker and not requirement.marker.evaluate():
+            return False
+    except (InvalidRequirement, UndefinedComparison, UndefinedEnvironmentName):
+        return False
+
+    # pip accepts an already installed prerelease if it satisfies the version bounds.
+    return (
+        name == "nvflare-nightly"
+        or bool(requirement.url)
+        or not requirement.specifier.contains(installed, prereleases=True)
+    )
+
+
+def _dependency_warnings(version, destination, directories):
+    """Check direct NVFlare requirements without executing pip or following file references."""
+    try:
+        installed = Version(version)
+    except (TypeError, InvalidVersion):
+        return []
+
+    warnings = []
+    for directory in directories:
+        for path in sorted(directory.rglob("requirements.txt")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                with path.open(encoding="utf-8-sig") as stream:
+                    if not any(_may_replace_nvflare(line, installed) for line in stream):
+                        continue
+            except (OSError, UnicodeError):
+                continue
+            warnings.append(
+                {
+                    "code": "EXAMPLE_DEPENDENCY_GUIDANCE",
+                    "message": f"{path.relative_to(destination)} may replace the installed NVFlare {version}.",
+                    "hint": "Check the NVFlare requirement before installing. Use a separate virtual environment "
+                    "if the example needs a different version.",
+                }
+            )
+    return warnings
+
+
 def get_example(version_info, catalog, *, name, destination=None):
     if name not in catalog:
         raise ExampleError(
@@ -455,17 +509,8 @@ def get_example(version_info, catalog, *, name, destination=None):
         content_directory = destination / destination_path if destination_path else destination
         provenance = _provenance(version_info, revision, name, entry, destination_path)
         _write_provenance(destination, provenance)
-    warnings = [
-        {
-            "code": "EXAMPLE_DEPENDENCY_GUIDANCE",
-            "message": "Preserve the installed NVFlare distribution when setting up this example.",
-            "hint": (
-                "Skip any README or dependency-file instruction that installs nvflare or nvflare-nightly. "
-                "Add required extras to the same release, local wheel, or editable installation, then install only "
-                "the remaining dependencies."
-            ),
-        }
-    ]
+    directories = [Path(component["directory"]) for component in components] if components else [content_directory]
+    warnings = _dependency_warnings(version_info.get("version"), destination, directories)
 
     readme = next(
         (

@@ -20,8 +20,7 @@ This guide supports two distinct workflows:
 ### Install prerequisites
 Install NVFlare and the required packages for this example:
 ```commandline
-python -m pip install nvflare
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 On the HTTP routing-proxy host only, also install:

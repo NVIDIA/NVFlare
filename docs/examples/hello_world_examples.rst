@@ -1,7 +1,11 @@
 ********************
 Hello World Examples
 ********************
-Hello World examples can be run from the :github_nvflare_link:`hello_world notebook <examples/hello-world/hello_world.ipynb>`.
+
+Run the training examples in the :github_nvflare_link:`Hello World notebook
+<examples/hello-world/hello_world.ipynb>`. To have a coding agent build and
+test a federated job with synthetic data, try :doc:`Hello Agent Skills
+</hello-world/agent-skills/index>`.
 
 .. toctree::
 

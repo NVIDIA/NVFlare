@@ -92,6 +92,7 @@ def _mock_download(
     source_path=SOURCE_PATH,
     readme="README.md",
     readme_contents="# Example\n",
+    requirements="torch\n",
 ):
     def download(revision, requested_source_path, destination, destination_path=None):
         assert revision == REVISION
@@ -105,12 +106,12 @@ def _mock_download(
         (content_directory / "job.py").write_text("print('example')\n")
         (content_directory / "nested").mkdir()
         (content_directory / "nested/client.py").write_text("# client\n")
-        (content_directory / "requirements.txt").write_text("torch\n")
+        (content_directory / "requirements.txt").write_bytes(requirements.encode("utf-8"))
 
     monkeypatch.setattr(examples_cli, "_download_example", download)
 
 
-def test_get_records_source_provenance_and_guidance(monkeypatch, tmp_path):
+def test_get_records_source_provenance(monkeypatch, tmp_path):
     _mock_download(monkeypatch)
     destination = tmp_path / "hello-pt"
 
@@ -120,11 +121,60 @@ def test_get_records_source_provenance_and_guidance(monkeypatch, tmp_path):
     assert (destination / "nested/client.py").read_text() == "# client\n"
     assert result["readme"] == str(destination / "README.md")
     assert result["source_url"] == f"https://github.com/NVIDIA/NVFlare/tree/{REVISION}/{SOURCE_PATH}"
-    assert [warning["code"] for warning in result["warnings"]] == ["EXAMPLE_DEPENDENCY_GUIDANCE"]
+    assert result["warnings"] == []
     provenance = json.loads((destination / examples_cli.PROVENANCE_FILE).read_text())
     assert provenance["revision"] == REVISION
     assert provenance["example"] == "hello-pt"
     assert provenance["source_path"] == SOURCE_PATH
+
+
+@pytest.mark.parametrize(
+    "version, requirements, conflict",
+    [
+        ("2.10.0", "nvflare[PT]>=2.9.0", False),
+        ("2.10.0", "\ufeffnvflare<2.8", True),
+        ("2.10.0", "\ufeffnvflare>=2.8", False),
+        ("2.10.0rc1+3.gabcd", "nvflare>=2.10.0rc1", False),
+        ("2.10.0rc1+3.gabcd", "nvflare>=2.10.0", True),
+        ("2.10.0", 'nvflare~=2.7.2; python_version < "3"', False),
+        ("2.10.0", 'NvFlare[PT]~=2.9.0; python_version >= "3"  # older series', True),
+        ("2.10.0", "nvflare-nightly", True),
+        ("2.10.0", "nvflare @ https://example.org/nvflare.whl", True),
+        ("2.10.0", 'nvflare @ https://example.org/nvflare.whl#sha256=abc ; python_version < "3"', False),
+        ("2.10.0", "nvflare-light==2.7.2", False),
+        ("2.10.0", 'nvflare???\nnvflare; sys_platform ~= "test"', False),
+        ("2.10.0", "-r source/requirements.txt\nnvflare>=2.9.0", False),
+    ],
+)
+def test_download_warns_only_for_active_nvflare_conflicts(monkeypatch, tmp_path, version, requirements, conflict):
+    _mock_download(monkeypatch, requirements=requirements)
+    destination = tmp_path / "example"
+
+    result = examples_cli.get_example(
+        {**VERSION, "version": version}, CATALOG, name="hello-pt", destination=destination
+    )
+
+    assert (destination / "requirements.txt").read_bytes() == requirements.encode("utf-8")
+    if conflict:
+        (warning,) = result["warnings"]
+        assert warning["code"] == "EXAMPLE_DEPENDENCY_GUIDANCE"
+        assert "requirements.txt" in warning["message"]
+        assert version in warning["message"]
+    else:
+        assert result["warnings"] == []
+
+
+def test_dependency_guidance_is_best_effort_and_scoped_to_components(tmp_path):
+    directory = tmp_path / "component"
+    nested = directory / "nested"
+    nested.mkdir(parents=True)
+    (tmp_path / "requirements.txt").write_text("nvflare<2.9")
+    (directory / "requirements.txt").write_bytes(b"\xff")
+    (nested / "requirements.txt").write_text("nvflare<2.8\nnvflare==2.7.0")
+
+    assert examples_cli._dependency_warnings(None, tmp_path, [directory]) == []
+    (warning,) = examples_cli._dependency_warnings("2.10.0", tmp_path, [directory])
+    assert "component/nested/requirements.txt" in warning["message"]
 
 
 def test_rst_readme_is_reported(monkeypatch, tmp_path):
@@ -141,10 +191,7 @@ def test_missing_root_readme_warns_without_failing(monkeypatch, tmp_path):
     result = examples_cli.get_example(VERSION, CATALOG, name="hello-pt", destination=tmp_path / "hello-pt")
 
     assert result["readme"] is None
-    assert [warning["code"] for warning in result["warnings"]] == [
-        "EXAMPLE_DEPENDENCY_GUIDANCE",
-        "EXAMPLE_README_MISSING",
-    ]
+    assert [warning["code"] for warning in result["warnings"]] == ["EXAMPLE_README_MISSING"]
     assert (tmp_path / "hello-pt/.nvflare-example.json").is_file()
 
 
@@ -327,9 +374,13 @@ def test_get_reuses_matching_downloaded_dependencies(monkeypatch, tmp_path):
     root = tmp_path / "hello-pt-environments"
     examples_cli.get_example(VERSION, CATALOG, name="hello-pt-environments", destination=root)
     downloads.clear()
+    (root / "hello-world/hello-pt/requirements.txt").write_text("nvflare<2.10")
+    (root / "requirements.txt").write_text("nvflare<2.7")
 
     result = examples_cli.get_example(VERSION, CATALOG, name="hello-pt-environments", destination=root)
 
+    (warning,) = result["warnings"]
+    assert "hello-world/hello-pt/requirements.txt" in warning["message"]
     assert downloads == []
     assert all(component["reused"] for component in result["components"])
 
@@ -807,8 +858,7 @@ def test_human_output_points_to_readme(monkeypatch, capsys, tmp_path):
     assert f"Downloaded example: {destination}" in output
     assert f"  cd {shlex.quote(str(destination))}" in output
     assert "pip install -r requirements.txt" not in output
-    assert "Warning: Preserve the installed NVFlare distribution when setting up this example." in output
-    assert "same release, local wheel, or editable installation" in output
+    assert "Warning:" not in output
     assert "Follow README.md for dependency, preparation, and run instructions." in output
     assert "python job.py" not in output
 
@@ -816,17 +866,16 @@ def test_human_output_points_to_readme(monkeypatch, capsys, tmp_path):
 def test_human_output_points_to_nested_readme(monkeypatch, capsys, tmp_path):
     from nvflare import cli
 
-    _mock_download(monkeypatch, source_path="examples/advanced/collab/pt_cifar10")
+    _mock_download(monkeypatch, source_path="examples/advanced/collab/pt_cifar10", requirements="nvflare~=2.7.2")
     destination = tmp_path / "collab-pt"
     monkeypatch.setattr("nvflare._version.get_versions", lambda: VERSION)
     monkeypatch.setattr("sys.argv", ["nvflare", "examples", "get", "collab-pt", "--dest", str(destination)])
 
     cli.run("nvflare")
 
-    assert (
-        "Follow collab/pt_cifar10/README.md for dependency, preparation, and run instructions."
-        in capsys.readouterr().out
-    )
+    output = capsys.readouterr().out
+    assert "Warning:" in output and "collab/pt_cifar10/requirements.txt" in output
+    assert "Follow collab/pt_cifar10/README.md for dependency, preparation, and run instructions." in output
 
 
 def test_get_json_is_machine_readable(monkeypatch, capsys, tmp_path):
@@ -847,8 +896,7 @@ def test_get_json_is_machine_readable(monkeypatch, capsys, tmp_path):
     assert result["data"]["directory"] == str(destination)
     assert "setup_commands" not in result["data"]
     assert result["data"]["readme"] == str(destination / "README.md")
-    assert result["data"]["warnings"][0]["code"] == "EXAMPLE_DEPENDENCY_GUIDANCE"
-    assert "paths" not in result["data"]["warnings"][0]
+    assert result["data"]["warnings"] == []
     assert "tree_url" not in result["data"]
 
 

@@ -110,10 +110,8 @@ All examples use the Recipe API for simplified configuration. Choose your prefer
 
 ### Prerequisites
 
-Set up a virtual environment with NVFlare, PyTorch, and the tracking backend you intend to use: MLflow,
-TensorBoard, or Weights & Biases. The tracking backend is not installed by `nvflare examples get`.
-When using a downloaded example, keep the NVFlare distribution that supplied the example instead of replacing it
-with another NVFlare version from an example requirements file.
+Create and activate a virtual environment. Each backend's requirements
+include NVFlare, PyTorch and the selected tracking package.
 
 This folder contains examples for [experiment tracking](https://nvflare.readthedocs.io/en/main/programming_guide/experiment_tracking.html)
 using [NVIDIA FLARE](https://nvflare.readthedocs.io/en/main/index.html) to
@@ -163,35 +161,28 @@ Run these commands from the downloaded `experiment-tracking` directory.
 
 ### 1. Choose and configure a tracking backend
 
-Install only the selected tracking package. These commands leave the installed NVFlare distribution unchanged:
+Run the command for the backend you want to use.
 
-**MLflow**:
+**MLflow**
 
 ```bash
-python -m pip install mlflow
+python -m pip install -r mlflow/requirements.txt
 ```
 
-The `hello-lightning-mlflow` variant also requires PyTorch Lightning:
+**TensorBoard**
 
 ```bash
-python -m pip install pytorch-lightning
+python -m pip install -r tensorboard/requirements.txt
 ```
 
-**TensorBoard**:
+**Weights & Biases**
 
 ```bash
-python -m pip install tensorboard
-```
-
-**Weights & Biases**:
-
-```bash
-python -m pip install wandb
+python -m pip install -r wandb/requirements.txt
 wandb login
 ```
 
-The backend READMEs provide configuration and result-viewing details. When using a downloaded example, skip their
-**Install Requirements** steps because those requirements may name a different NVFlare version:
+See the backend READMEs for configuration and results.
 
 - [MLflow](./mlflow/README.md)
 - [TensorBoard](./tensorboard/README.md)

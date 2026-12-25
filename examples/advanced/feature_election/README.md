@@ -43,7 +43,7 @@ Install optional dependencies:
 pip install "PyImpetus>=4.0" seaborn tqdm
 ```
 
-> **Note:** `scikit-learn ≥ 1.0` is required for most feature selection methods and is automatically installed with `nvflare`.
+> **Note:** `scikit-learn ≥ 1.0` is required for most feature selection methods and is included in `requirements.txt`.
 
 ## Code Structure
 
