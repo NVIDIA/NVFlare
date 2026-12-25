@@ -95,7 +95,10 @@ def main():
 
     # TensorBoardStatsHandler plots loss at every iteration and plots metrics at every epoch, same as StatsHandler
     summary_writer = SummaryWriter()
-    train_tensorboard_stats_handler = TensorBoardStatsHandler(summary_writer=summary_writer)
+    # Send the scalar loss under a plain string tag instead of MONAI's CommonKeys enum.
+    train_tensorboard_stats_handler = TensorBoardStatsHandler(
+        summary_writer=summary_writer, output_transform=lambda output: {"loss": output[0]["loss"]}
+    )
     train_tensorboard_stats_handler.attach(trainer)
 
     # (optional) calculate total steps
