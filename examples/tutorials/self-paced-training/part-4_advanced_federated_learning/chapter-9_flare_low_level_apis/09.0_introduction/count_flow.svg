@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="350" viewBox="0 0 1000 350"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">How many payments were $100 or more?</title>
+  <desc id="desc">Each branch checks ten payments locally. Only the counts 2, 4 and 9 go back to the server. It counts 15 payments of at least $100 across all three branches.</desc>
+  <defs>
+    <marker id="task" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#124b80"/>
+    </marker>
+    <marker id="reply" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="350" rx="12" fill="#fff"/>
+  <g fill="#1c364c" font-size="21" font-weight="bold">
+    <text x="112" y="31">Server task</text>
+    <text x="500" y="31">10 payments per branch (in dollars)</text>
+    <text x="888" y="31">Server total</text>
+  </g>
+  <rect x="12" y="131" width="200" height="117" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="112" y="170" fill="#124b80" font-size="21" font-weight="bold">Count payments</text>
+  <text x="112" y="198" fill="#124b80" font-size="21" font-weight="bold">of $100 or more</text>
+  <text x="112" y="228" fill="#1c364c" font-size="18">Include $100</text>
+  <rect x="788" y="131" width="200" height="117" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="888" y="169" fill="#1c364c" font-size="21">2 + 4 + 9 = 15</text>
+  <text x="888" y="200" fill="#155f4a" font-size="22" font-weight="bold">15 payments</text>
+  <text x="888" y="227" fill="#155f4a" font-size="20">of $100 or more</text>
+  <path d="M212 155 L262 90" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#task)"/>
+  <path d="M734 90 L784 155" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#reply)"/>
+  <g transform="translate(266 47)">
+    <rect width="468" height="86" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.6"/>
+    <text x="16" y="28" text-anchor="start" fill="#1c364c" font-size="21" font-weight="bold">site-1</text>
+    <text x="452" y="28" text-anchor="end" fill="#155f4a" font-size="20" font-weight="bold">2 payments ≥ $100</text>
+    <text x="32" y="64" fill="#354e67" font-size="19">10</text>
+    <text x="77" y="64" fill="#354e67" font-size="19">15</text>
+    <text x="122" y="64" fill="#354e67" font-size="19">22</text>
+    <text x="167" y="64" fill="#354e67" font-size="19">40</text>
+    <text x="212" y="64" fill="#354e67" font-size="19">48</text>
+    <text x="257" y="64" fill="#354e67" font-size="19">53</text>
+    <text x="302" y="64" fill="#354e67" font-size="19">64</text>
+    <text x="347" y="64" fill="#354e67" font-size="19">99</text>
+    <rect x="371" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="392" y="64" fill="white" font-weight="bold" font-size="19">100</text>
+    <rect x="416" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="437" y="64" fill="white" font-weight="bold" font-size="19">160</text>
+  </g>
+  <path d="M212 190 L262 190" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#task)"/>
+  <path d="M734 190 L784 190" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#reply)"/>
+  <g transform="translate(266 147)">
+    <rect width="468" height="86" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.6"/>
+    <text x="16" y="28" text-anchor="start" fill="#1c364c" font-size="21" font-weight="bold">site-2</text>
+    <text x="452" y="28" text-anchor="end" fill="#155f4a" font-size="20" font-weight="bold">4 payments ≥ $100</text>
+    <text x="32" y="64" fill="#354e67" font-size="19">20</text>
+    <text x="77" y="64" fill="#354e67" font-size="19">25</text>
+    <text x="122" y="64" fill="#354e67" font-size="19">44</text>
+    <text x="167" y="64" fill="#354e67" font-size="19">55</text>
+    <text x="212" y="64" fill="#354e67" font-size="19">71</text>
+    <text x="257" y="64" fill="#354e67" font-size="19">88</text>
+    <rect x="281" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="302" y="64" fill="white" font-weight="bold" font-size="19">102</text>
+    <rect x="326" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="347" y="64" fill="white" font-weight="bold" font-size="19">110</text>
+    <rect x="371" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="392" y="64" fill="white" font-weight="bold" font-size="19">150</text>
+    <rect x="416" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="437" y="64" fill="white" font-weight="bold" font-size="19">180</text>
+  </g>
+  <path d="M212 225 L262 290" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#task)"/>
+  <path d="M734 290 L784 225" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#reply)"/>
+  <g transform="translate(266 247)">
+    <rect width="468" height="86" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.6"/>
+    <text x="16" y="28" text-anchor="start" fill="#1c364c" font-size="21" font-weight="bold">site-3</text>
+    <text x="452" y="28" text-anchor="end" fill="#155f4a" font-size="20" font-weight="bold">9 payments ≥ $100</text>
+    <text x="32" y="64" fill="#354e67" font-size="19">75</text>
+    <rect x="56" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="77" y="64" fill="white" font-weight="bold" font-size="19">100</text>
+    <rect x="101" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="122" y="64" fill="white" font-weight="bold" font-size="19">105</text>
+    <rect x="146" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="167" y="64" fill="white" font-weight="bold" font-size="19">115</text>
+    <rect x="191" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="212" y="64" fill="white" font-weight="bold" font-size="19">130</text>
+    <rect x="236" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="257" y="64" fill="white" font-weight="bold" font-size="19">140</text>
+    <rect x="281" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="302" y="64" fill="white" font-weight="bold" font-size="19">155</text>
+    <rect x="326" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="347" y="64" fill="white" font-weight="bold" font-size="19">170</text>
+    <rect x="371" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="392" y="64" fill="white" font-weight="bold" font-size="19">190</text>
+    <rect x="416" y="40" width="42" height="34" rx="5" fill="#17674f"/>
+    <text x="437" y="64" fill="white" font-weight="bold" font-size="19">210</text>
+  </g>
+</svg>

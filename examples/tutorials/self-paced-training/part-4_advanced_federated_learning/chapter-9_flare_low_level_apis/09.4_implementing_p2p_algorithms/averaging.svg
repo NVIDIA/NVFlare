@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="300" viewBox="0 0 1000 300"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">One synchronous averaging step</title>
+  <desc id="desc">Each column uses a starting value. Each row adds the three weighted contributions for one branch.</desc>
+  <defs>
+    <marker id="next" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="300" rx="12" fill="#fff"/>
+  <text x="105" y="33" fill="#1c364c" font-size="21" font-weight="bold">Branch</text>
+  <text x="288" y="33" fill="#1c364c" font-size="21" font-weight="bold">From site-1</text>
+  <text x="475" y="33" fill="#1c364c" font-size="21" font-weight="bold">From site-2</text>
+  <text x="662" y="33" fill="#1c364c" font-size="21" font-weight="bold">From site-3</text>
+  <text x="895" y="33" fill="#1c364c" font-size="21" font-weight="bold">Next estimate</text>
+  <text x="105" y="85" fill="#1c364c" font-size="20" font-weight="bold">site-1</text>
+  <rect x="212" y="51" width="152" height="54" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="288" y="85" fill="#124b80" font-size="21" font-weight="bold">0.5 × 2</text>
+  <text x="382" y="85" fill="#1c364c" font-size="21" font-weight="bold">+</text>
+  <rect x="399" y="51" width="152" height="54" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="475" y="85" fill="#354e67" font-size="21" font-weight="bold">0.25 × 4</text>
+  <text x="569" y="85" fill="#1c364c" font-size="21" font-weight="bold">+</text>
+  <rect x="586" y="51" width="152" height="54" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="662" y="85" fill="#354e67" font-size="21" font-weight="bold">0.25 × 9</text>
+  <path d="M747 78 H802" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#next)"/>
+  <rect x="810" y="51" width="170" height="54" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="895" y="85" fill="#155f4a" font-size="22" font-weight="bold">4.25</text>
+  <text x="105" y="157" fill="#1c364c" font-size="20" font-weight="bold">site-2</text>
+  <rect x="212" y="123" width="152" height="54" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="288" y="157" fill="#354e67" font-size="21" font-weight="bold">0.25 × 2</text>
+  <text x="382" y="157" fill="#1c364c" font-size="21" font-weight="bold">+</text>
+  <rect x="399" y="123" width="152" height="54" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="475" y="157" fill="#124b80" font-size="21" font-weight="bold">0.5 × 4</text>
+  <text x="569" y="157" fill="#1c364c" font-size="21" font-weight="bold">+</text>
+  <rect x="586" y="123" width="152" height="54" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="662" y="157" fill="#354e67" font-size="21" font-weight="bold">0.25 × 9</text>
+  <path d="M747 150 H802" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#next)"/>
+  <rect x="810" y="123" width="170" height="54" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="895" y="157" fill="#155f4a" font-size="22" font-weight="bold">4.75</text>
+  <text x="105" y="229" fill="#1c364c" font-size="20" font-weight="bold">site-3</text>
+  <rect x="212" y="195" width="152" height="54" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="288" y="229" fill="#354e67" font-size="21" font-weight="bold">0.25 × 2</text>
+  <text x="382" y="229" fill="#1c364c" font-size="21" font-weight="bold">+</text>
+  <rect x="399" y="195" width="152" height="54" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="475" y="229" fill="#354e67" font-size="21" font-weight="bold">0.25 × 4</text>
+  <text x="569" y="229" fill="#1c364c" font-size="21" font-weight="bold">+</text>
+  <rect x="586" y="195" width="152" height="54" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="662" y="229" fill="#124b80" font-size="21" font-weight="bold">0.5 × 9</text>
+  <path d="M747 222 H802" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#next)"/>
+  <rect x="810" y="195" width="170" height="54" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="895" y="229" fill="#155f4a" font-size="22" font-weight="bold">6.00</text>
+  <text x="500" y="284" fill="#1c364c" font-size="18">Each row shows one branch. Blue marks its own count. Green shows its new estimate.</text>
+</svg>
