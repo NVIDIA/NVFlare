@@ -21,7 +21,6 @@ from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, Histogram
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.numeric_stats import (
-    _shared_edges,
     accumulate_hists,
     exclude_withheld_features,
     get_global_stats,
@@ -277,7 +276,7 @@ class TestAggregateByBinPosition:
 
         assert [bucket.sample_count for bucket in merged["train"]["x"].bins] == [400, 400]
         _assert_shared_edges(merged["train"]["x"].bins)
-        assert _boundaries(merged["train"]["x"].bins) == _shared_edges(2, bin_range)
+        np.testing.assert_array_equal(_boundaries(merged["train"]["x"].bins), np.linspace(*bin_range, 3))
 
     def test_keeps_every_edge_of_twenty_mixed_precision_bins(self):
         # both sites bin the same range whatever their dtype, so all 20 bins share every
@@ -335,7 +334,7 @@ class TestAggregateByBinPosition:
         # the second bin reports its edges the other way round, so it spans no range
         bin_range = (1024.0, 1024.00019)
         hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2, StC.STATS_BIN_RANGE: list(bin_range)}}}
-        edges = _shared_edges(2, bin_range)
+        edges = np.linspace(*bin_range, 3)
         sites = {
             "site-A": {
                 "train": {

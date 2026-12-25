@@ -74,29 +74,36 @@ class DFStatisticsCore(Statistics, ABC):
         return _to_python_scalar(variance)
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
-
-        num_of_bins: int = num_of_bins
 
         df = self.data[dataset_name]
         feature: Series = df[feature_name]
         flattened = feature.to_numpy()
         flattened = flattened[flattened != np.array(None)]
-        buckets = get_std_histogram_buckets(flattened, num_of_bins, BinRange(global_min_value, global_max_value))
+        buckets = get_std_histogram_buckets(
+            flattened, num_of_bins, BinRange(global_min_value, global_max_value), bin_edges=bin_edges
+        )
         return Histogram(HistogramType.STANDARD, buckets)
 
     def max_value(self, dataset_name: str, feature_name: str) -> float:
         """this is needed for histogram calculation, not used for reporting"""
 
         df = self.data[dataset_name]
-        return df[feature_name].max()
+        return _to_python_scalar(df[feature_name].max())
 
     def min_value(self, dataset_name: str, feature_name: str) -> float:
         """this is needed for histogram calculation, not used for reporting"""
 
         df = self.data[dataset_name]
-        return df[feature_name].min()
+        return _to_python_scalar(df[feature_name].min())
 
     def quantiles(self, dataset_name: str, feature_name: str, percents: List) -> Dict:
         TDigest, flag = optional_import("fastdigest", name="TDigest")
