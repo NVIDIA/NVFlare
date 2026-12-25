@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Dict
+from typing import Dict, Optional, Tuple
 
 from nvflare.fuel.utils.import_utils import optional_import
+
+_NEG_INF = float("-inf")
+_POS_INF = float("inf")
 
 
 def convert_data(feature_metrics) -> dict:
@@ -100,22 +103,32 @@ class Visualization:
         for feature in target_features:
             converted = convert_data(data[feature])
             xs = converted["histogram"]
-            hists = {}
-            feature_edges[feature] = []
-            for i, ds in enumerate(xs):
-                ds_hist = xs[ds]
-                ds_bucket_counts = []
-
+            bounds_by_key = _bounds_per_dataset(data[feature]["histogram"], xs)
+            per_site = {}
+            display_lows = {}
+            for ds, ds_hist in xs.items():
+                bounds = bounds_by_key[ds]
+                counts = {}
+                total = 0
                 for bucket in ds_hist:
-                    if i == 0:
-                        feature_edges[feature].append(bucket[0])
-                    if display_format == "percent":
-                        sum_value = self.sum_counts_in_histogram(ds_hist)
-                        ds_bucket_counts.append(bucket[2] / sum_value)
-                    else:
-                        ds_bucket_counts.append(bucket[2])
-                    hists[ds] = ds_bucket_counts
+                    key = _bucket_key(bucket, bounds)
+                    counts[key] = counts.get(key, 0) + bucket[2]
+                    total += bucket[2]
+                    if bucket[0] == _NEG_INF:
+                        # the bucket is summed into the grid's first row, but a site that saw
+                        # -inf is the reason that row is labelled with it
+                        display_lows[key] = _NEG_INF
+                per_site[ds] = (counts, total)
+
+            keys = sorted({key for counts, _ in per_site.values() for key in counts})
+            hists = {}
+            for ds, (counts, total) in per_site.items():
+                if display_format == "percent":
+                    hists[ds] = [counts.get(key, 0) / total if total else 0 for key in keys]
+                else:
+                    hists[ds] = [counts.get(key, 0) for key in keys]
             feature_hists[feature] = hists
+            feature_edges[feature] = _row_labels(keys, display_lows)
 
         return feature_hists, feature_edges
 
@@ -128,8 +141,83 @@ class Visualization:
     def _get_target_features(self, all_features, white_list_features=None):
         if white_list_features is None:
             white_list_features = []
-
         target_features = white_list_features
         if not white_list_features:
             target_features = all_features
         return target_features
+
+
+def _bounds_per_dataset(site_datasets, xs) -> Dict:
+    """The outer bounds of each dataset's grid.
+
+    The server picks the histogram range for every dataset separately, so a train bucket
+    that saw -inf belongs on the train grid: sharing one set of bounds across datasets
+    would widen it onto the test grid's lower edge and hide it from the train buckets of
+    the sites that stayed inside the range.
+    """
+    dataset_names = {name for datasets in site_datasets.values() for name in datasets}
+    # longest name first: "pre-train" also ends in "-train", and matching the shorter one
+    # would file its columns under another dataset's bounds
+    dataset_names = sorted(dataset_names, key=len, reverse=True)
+    groups = {}
+    for key, hist in xs.items():
+        dataset = next((name for name in dataset_names if key.endswith("-" + name)), None)
+        groups.setdefault(dataset, {})[key] = hist
+    bounds = {}
+    for members in groups.values():
+        shared = _shared_bounds(members)
+        for key in members:
+            bounds[key] = shared
+    return bounds
+
+
+def _shared_bounds(xs) -> Optional[Tuple[Optional[float], Optional[float]]]:
+    """The outer bounds of the grid every site was asked for.
+
+    Every site bins the same range, so the finite edges they agree on give the bounds of
+    that grid, and a site that saw an infinity only widens its own outer edge past them.
+    The two sides are resolved on their own: a histogram whose every upper edge is +inf
+    still has a usable lower bound, and giving up on both sides split such a bin in two.
+    """
+    lows = [bucket[0] for ds_hist in xs.values() for bucket in ds_hist if bucket[0] != _NEG_INF]
+    highs = [bucket[1] for ds_hist in xs.values() for bucket in ds_hist if bucket[1] != _POS_INF]
+    low = min(lows) if lows else None
+    high = max(highs) if highs else None
+    if low is None and high is None:
+        return None
+    if low is not None and high is not None and low >= high:
+        # a single finite edge separates the two buckets and cannot stand for both, so
+        # widening onto it would merge them; the reported infinities stay part of the key
+        return None
+    return low, high
+
+
+def _bucket_key(bucket, bounds):
+    """Key a bucket by its edges instead of its position in the edge list.
+
+    Keying by position is what let `(0, 0.5)` from one site and `(-inf, 0.5)` from another
+    share the first key: the lower edge never entered the comparison. The two outer edges
+    are normalised onto the grid's bounds first, so a site that saw an infinity sums into
+    the row the grid gives it instead of into a row of its own. A side without a finite
+    bound has nothing to widen onto and keeps the infinity it reported.
+    """
+    low, high = bucket[0], bucket[1]
+    if bounds is not None:
+        if low == _NEG_INF and bounds[0] is not None:
+            low = bounds[0]
+        if high == _POS_INF and bounds[1] is not None:
+            high = bounds[1]
+    return low, high
+
+
+def _row_labels(keys, display_lows):
+    """The row label of each bucket key.
+
+    Two datasets with different ranges can give two keys the same lower edge, e.g. a train
+    bucket `(0.0, 0.5)` and a test bucket `(0.0, 1.0)`: labelling rows by the lower edge
+    alone dropped the upper one and made the frame carry the same label twice. Those rows
+    keep both endpoints; the rest stay a bare lower edge.
+    """
+    labels = [display_lows.get(key, key[0]) for key in keys]
+    repeated = {label for label in labels if labels.count(label) > 1}
+    return [f"({label}, {high})" if label in repeated else label for label, (_, high) in zip(labels, keys)]
