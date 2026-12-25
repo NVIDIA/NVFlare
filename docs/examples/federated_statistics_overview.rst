@@ -45,8 +45,19 @@ When calling a generator directly, you can compute the same array with
 The standard controller checks the returned boundaries against the requested
 grid before adding counts. The hierarchical controller checks that the sites'
 grids agree with each other.
-Sites that count infinities may extend the first lower edge to negative infinity
-or the last upper edge to positive infinity.
+
+The DataFrame generator skips NaNs in counts and histograms. The default
+minimum-count filter withholds the histogram for an all-NaN feature at
+that site. Without this filter, a NaN bound from the first site can
+prevent range estimation for the other sites.
+
+If a feature can contain infinities, configure a finite range that covers
+its finite samples. The DataFrame generator counts negative infinity in
+the first bin and positive infinity in the last, extending the corresponding
+outer edges. With one bin, both signs contribute to that bin. Automatic
+range estimation can produce an infinite bound, which the default privacy
+filter blocks. The bundled image generators exclude nonfinite pixels
+when counting over a finite range.
 
 Sites count samples at full precision. The report rounds boundaries to the
 configured precision for all sites and Global together. If rounding would
