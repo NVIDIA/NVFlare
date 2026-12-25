@@ -44,6 +44,17 @@ def _for_reduction(series):
     return series
 
 
+def _histogram_bound(values: Series, reduce) -> Optional[float]:
+    """Retry a nonfinite or missing reduction on finite samples, including nullable columns."""
+    bound = reduce(values)
+    if pd.isna(bound) or np.isinf(bound):
+        finite = values[np.isfinite(values)]
+        if finite.empty:
+            return None
+        bound = reduce(finite)
+    return _to_python_scalar(bound)
+
+
 class DFStatisticsCore(Statistics, ABC):
     def __init__(self, max_bin=None):
         # assumption: the data can be loaded and cached in the memory
@@ -108,17 +119,13 @@ class DFStatisticsCore(Statistics, ABC):
         )
         return Histogram(HistogramType.STANDARD, buckets)
 
-    def max_value(self, dataset_name: str, feature_name: str) -> float:
-        """this is needed for histogram calculation, not used for reporting"""
+    def max_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
+        """Return the largest finite sample for range estimation, if any."""
+        return _histogram_bound(self.data[dataset_name][feature_name], Series.max)
 
-        df = self.data[dataset_name]
-        return _to_python_scalar(df[feature_name].max())
-
-    def min_value(self, dataset_name: str, feature_name: str) -> float:
-        """this is needed for histogram calculation, not used for reporting"""
-
-        df = self.data[dataset_name]
-        return _to_python_scalar(df[feature_name].min())
+    def min_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
+        """Return the smallest finite sample for range estimation, if any."""
+        return _histogram_bound(self.data[dataset_name][feature_name], Series.min)
 
     def quantiles(self, dataset_name: str, feature_name: str, percents: List) -> Dict:
         TDigest, flag = optional_import("fastdigest", name="TDigest")
