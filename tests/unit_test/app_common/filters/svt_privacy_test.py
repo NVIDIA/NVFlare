@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
+
 import numpy as np
 import pytest
 
@@ -403,3 +405,104 @@ def test_svt_privacy_uses_chunked_path_without_mutating_input(monkeypatch):
 
     assert np.count_nonzero(result.data["layer"]) == 4
     np.testing.assert_array_equal(weight_diff["layer"], original)
+
+
+@pytest.mark.parametrize(
+    "kwargs,parameter",
+    [
+        ({"fraction": -0.1}, "fraction"),
+        ({"fraction": 1.5}, "fraction"),
+        ({"fraction": math.nan}, "fraction"),
+        ({"fraction": math.inf}, "fraction"),
+        ({"epsilon": 0.0}, "epsilon"),
+        ({"epsilon": math.nan}, "epsilon"),
+        ({"epsilon": math.inf}, "epsilon"),
+        ({"noise_var": 0.0}, "noise_var"),
+        ({"noise_var": math.nan}, "noise_var"),
+        ({"noise_var": math.inf}, "noise_var"),
+        ({"gamma": 0.0}, "gamma"),
+        ({"gamma": -1.0}, "gamma"),
+        ({"gamma": math.nan}, "gamma"),
+        ({"gamma": math.inf}, "gamma"),
+        ({"tau": math.nan}, "tau"),
+        ({"tau": math.inf}, "tau"),
+        ({"tau": -math.inf}, "tau"),
+        ({"epsilon_threshold": math.inf}, "epsilon_threshold"),
+        ({"epsilon_query": math.nan}, "epsilon_query"),
+        ({"epsilon_release": math.inf}, "epsilon_release"),
+    ],
+)
+def test_svt_privacy_rejects_invalid_parameters(kwargs, parameter):
+    with pytest.raises(ValueError, match=parameter):
+        SVTPrivacy(**kwargs)
+
+
+@pytest.mark.parametrize("parameter,value", [("epsilon_release", math.inf), ("tau", math.nan)])
+def test_svt_privacy_revalidates_parameters_changed_after_construction(parameter, value):
+    svt_filter = SVTPrivacy(fraction=0.5, epsilon=2.0, noise_var=1.0, gamma=1.0, tau=-1.0)
+    setattr(svt_filter, parameter, value)
+
+    with pytest.raises(ValueError, match=parameter):
+        _run_filter(_make_weight_diff(include_scalar=False), svt_filter=svt_filter)
+
+
+def test_svt_privacy_helpers_reject_non_finite_epsilons():
+    with pytest.raises(ValueError, match="epsilon"):
+        svt_privacy_module._compute_epsilon_split(math.nan, 4)
+    with pytest.raises(ValueError, match="noise_var"):
+        svt_privacy_module._compute_release_epsilon(4, noise_var=math.inf)
+    with pytest.raises(ValueError, match="epsilon_release"):
+        svt_privacy_module._compute_release_epsilon(4, noise_var=0.5, epsilon_release=math.inf)
+
+
+def test_svt_privacy_accepts_valid_parameter_boundaries():
+    SVTPrivacy(fraction=0.0, tau=-1.0)
+    SVTPrivacy(fraction=1.0, tau=-1.0)
+
+
+def test_svt_privacy_rejects_derived_release_budget_overflow():
+    # noise_var is finite, but n_upload * noise_var overflows to inf, which
+    # would make the release noise scale zero.
+    with pytest.raises(ValueError, match="derived epsilon_release"):
+        svt_privacy_module._compute_release_epsilon(4, noise_var=1e308)
+
+    # An explicit epsilon_release takes precedence and stays valid.
+    assert svt_privacy_module._compute_release_epsilon(4, noise_var=1e308, epsilon_release=2.0) == 2.0
+
+
+def test_svt_privacy_rejects_derived_budget_overflow_in_split():
+    with pytest.raises(ValueError, match="derived epsilon_threshold"):
+        svt_privacy_module._compute_epsilon_split(1e308, 4, epsilon_threshold=1e308, epsilon_query=1e308)
+
+
+def test_svt_privacy_rejects_noise_scale_overflow_before_sampling():
+    # gamma and epsilon_threshold are both finite and positive, but their
+    # ratio overflows, so the threshold noise scale would be inf.
+    with pytest.raises(ValueError, match="threshold noise scale"):
+        _run_filter(
+            _make_weight_diff(include_scalar=False),
+            fraction=0.5,
+            epsilon=2e-308,
+            noise_var=1.0,
+            gamma=1e308,
+            tau=-1.0,
+            epsilon_threshold=1e-308,
+            epsilon_query=1e-308,
+        )
+
+
+def test_svt_privacy_rejects_noise_scale_underflow_before_sampling():
+    # A subnormal gamma over a huge epsilon_release underflows the release
+    # noise scale to 0.0, releasing selected values with no noise.
+    with pytest.raises(ValueError, match="release noise scale"):
+        _run_filter(
+            _make_weight_diff(include_scalar=False),
+            fraction=0.5,
+            epsilon=1e-323,
+            noise_var=1.0,
+            gamma=5e-324,
+            tau=-1.0,
+            epsilon_threshold=5e-324,
+            epsilon_query=5e-324,
+            epsilon_release=1e308,
+        )
