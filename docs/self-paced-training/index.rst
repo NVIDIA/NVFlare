@@ -107,39 +107,29 @@ This section explores the architecture and deployment of federated computing sys
     `Chapter 4 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb>`_ ,
     `Chapter 4 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/video.md>`_
 
-Part 3: Security and Privacy
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Security and Privacy
+^^^^^^^^^^^^^^^^^^^^
 
-Federated learning enables decentralized model training while preserving data privacy, making it ideal for sensitive domains like healthcare and finance. However, federated learning introduces security and privacy risks, such as data leakage, adversarial attacks, and model integrity threats.
+Follow an update from a client to the aggregation service. Decide what each participant can see,
+who may run a job and which controls a site can enforce. The
+`NVFlare 2.10 lab guide <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/README.md>`_
+lists the dependencies and local service requirements. The recordings cover the earlier course.
 
-**What You'll Learn**
+**Privacy in Federated Learning**
 
-- Privacy risks and attack vectors in federated learning
-- Protections: differential privacy, secure aggregation, homomorphic encryption
-- Security challenges: adversarial attacks, unauthorized access, communication threats
-- Security solutions: authentication, RBAC, encrypted communication, trust mechanisms
-- How NVIDIA FLARE implements robust security and privacy for federated learning
+- Compare client-side filtering, SVT accounting and DP-SGD.
+- Run encrypted FedAvg and compare plaintext and encrypted survival estimates.
 
-**Chapter 5: Privacy in Federated Learning**
+`Privacy notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb>`_ |
+`Privacy videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/video.md>`_
 
-- Understand privacy risks and attacks in federated learning
-- Explore privacy-preserving techniques with NVIDIA FLARE
+**Security in Federated Systems**
 
-.. tip::
+- Provision identities and evaluate site permissions, scopes and custom authorization checks.
+- Trace communication security, message serialization and confidential computing trust boundaries.
 
-    `Chapter 5 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 5 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/video.md>`_
-
-
-**Chapter 6: Security in Federated Computing System**
-
-- Learn about security threats and solutions in federated learning
-- See how NVIDIA FLARE enforces secure communication, authentication, and access control
-
-.. tip::
-
-    `Chapter 6 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 6 Video <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/video.md>`_
+`Security notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb>`_ |
+`Security videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/video.md>`_
 
 Part 4: Advanced Topics in Federated Learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
