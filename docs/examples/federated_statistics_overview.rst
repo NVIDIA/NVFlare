@@ -40,7 +40,15 @@ The first example is to calculate the statistics for tabular data. The data can 
 
 **Data frame statistics**
 
-The result will be saved to the job workspace in json format, which can be loaded in a Pandas DataFrame. In the jupyter notebook, you can visualize the results with the provided visualization utility. For an example, this table shows the statistics for a particular feature "Age" on each site and each dataset.
+The job saves a JSON report in its workspace. Finite values and counts are
+JSON numbers. JSON has no numeric literals for nonfinite values, so
+``JsonStatsFileWriter`` writes them as the strings ``"-Infinity"``, ``"Infinity"``
+and ``"NaN"``. This preserves the sign of an infinite histogram boundary.
+The visualization utility reads these strings and older reports with numeric
+infinities. In Python, use ``float(value)`` on a numeric field to read either form.
+
+The notebook uses the visualization utility to display a pandas DataFrame.
+This table shows the statistics for the "Age" feature at each site and in each dataset.
 
 .. image:: ../resources/stats_df.png
     :height: 300px
