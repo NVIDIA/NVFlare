@@ -19,66 +19,59 @@ Then choose the right API and execution environment for your own training code.
 Run Your First Federation
 =========================
 
-Create and activate a fresh Python virtual environment as described in
-:doc:`Installation <installation>`, then choose **one** installation option:
+Hello PyTorch runs three rounds on your CPU. Each of the two simulated
+clients generates its own synthetic images. You don't need a GPU or a
+dataset download.
 
-**Released package:** Once NVFLARE 2.10.0 or later is available on
-`PyPI <https://pypi.org/project/nvflare/>`_, install it with:
-
-.. code-block:: bash
-
-   python -m pip install "nvflare>=2.10.0"
-
-**Development version from main:** Before the 2.10.0 release, or to try the
-latest development code, install directly from GitHub:
+Start in a :ref:`fresh Python virtual environment <virtual_environment_setup>`.
+The first command installs NVFLARE from `PyPI <https://pypi.org/project/nvflare/>`_
+and accepts both 2.10 release candidates and final 2.10.x releases.
+If you already have NVFLARE 2.10 or later, skip the first line.
 
 .. code-block:: bash
 
-   python -m pip install "git+https://github.com/NVIDIA/NVFlare.git@main"
-
-The development option requires Git; pip manages a temporary checkout.
-``main`` is the unstable development branch. Use a separate virtual environment
-for each installation. For an editable checkout to modify NVFLARE itself, see
-:doc:`Installation <installation>`.
-
-For earlier releases, follow the Quick Start for that documentation version;
-the `stable Quick Start <https://nvflare.readthedocs.io/en/stable/quickstart.html>`_
-matches the current stable release. The ``nvflare examples`` commands
-do not apply to released versions before 2.10.0.
-
-After either installation, retrieve the matching Hello PyTorch example,
-install its dependencies, and run it with focused progress output:
-
-.. code-block:: bash
-
+   python -m pip install "nvflare~=2.10.0rc"
    nvflare examples get hello-pt
    cd hello-pt
    python -m pip install -r requirements.txt
    python job.py --log_config progress
 
-For other examples, retrieve a revision-matched copy with
-``nvflare examples get``. Add the extras the example's README names,
-such as ``HE``, to the same NVFLARE installation, install its
-``requirements.txt``, then follow its README. If an older
-``requirements.txt`` still has a line that installs ``nvflare`` or
-``nvflare-nightly``, skip it so the installed NVFLARE version is preserved.
+Look for **Completed** in the run summary. In a sample run, the initial
+model scored 1% accuracy. After three rounds, the two clients evaluated
+the saved global model on separate test images:
 
-The installed NVFLARE version selects the example version: ``nvflare examples
-get`` downloads the example from the source revision recorded in your
-installation. To reproduce a released version, pin that version when installing
-it. For download failures and GitHub rate limits, see the
-:doc:`examples CLI guide <user_guide/nvflare_cli/examples_command>`.
+.. code-block:: text
 
-The default run uses two simulated clients and three federated rounds. It runs
-on CPU, downloads no dataset, and uses deterministic synthetic images generated
-independently at each client. The progress view keeps warnings and errors visible
-while focusing normal output on rounds, client metrics, completion, and result
-locations.
+   Model evaluation · accuracy
 
-The :github_nvflare_link:`Hello PyTorch README
-<examples/hello-world/hello-pt/README.md>` is the authoritative reference for
-the example's dependencies, options, data design, artifacts, and
-troubleshooting.
+   Client  SRV_FL_global_model.pt  SRV_best_FL_global_model.pt
+   site-2                      77                           70
+   site-1                      75                           70
+
+Read the ``SRV_FL_global_model.pt`` column for the final accuracy at each site.
+In the training table, ``accuracy`` scores the model received at the
+**start** of each round. ``accuracy_after_local_training`` scores each
+client's updated model before aggregation. The saved global model includes
+the final aggregation, so its accuracy can differ from both values.
+
+Find ``FL_global_model.pt`` in the **Models** directory under **Results**.
+See `Inspect the Result`_ for the full paths.
+
+The first command installs the CLI. ``nvflare examples get`` downloads the
+example matching that installation. Keep the same environment active when
+installing the example dependencies.
+
+If you already have the source, enter ``examples/hello-world/hello-pt``.
+When ``requirements.txt`` includes ``nvflare``, the last two commands are
+enough even in a fresh environment. For an older copy that lists only
+``torch`` and ``torchvision``, install NVFLARE first.
+
+For development builds, see :ref:`install_from_source`. For releases before
+2.10, select your installed version in the documentation version menu and
+follow its Quick Start. Those releases do not include ``nvflare examples``.
+For download errors, see the :doc:`examples CLI guide <user_guide/nvflare_cli/examples_command>`.
+The :github_nvflare_link:`Hello PyTorch README <examples/hello-world/hello-pt/README.md>`
+covers example options, data, and troubleshooting.
 
 Understand the Run
 ==================
@@ -290,8 +283,7 @@ learning resources together with research, webinars, and events. Visit the
 `NVIDIA FLARE developer portal <https://developer.nvidia.com/flare>`_ for the
 broader product and developer entry point.
 
-With NVFLARE 2.10.0 or later, or the development version from ``main`` installed,
-list and retrieve curated examples with:
+With NVFLARE 2.10 or later, list and download other examples:
 
 .. code-block:: bash
 
