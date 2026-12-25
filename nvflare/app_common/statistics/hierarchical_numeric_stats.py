@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Set, TypeVar
 from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType, Feature, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.numeric_stats import (
+    _merge_extrema,
     _merge_matching_histogram_infinity_edges,
     exclude_withheld_features,
 )
@@ -384,28 +385,15 @@ def get_hierarchical_mins_or_maxs(
     ) -> dict:
         if isinstance(global_metrics, dict):
             for key, value in global_metrics.items():
-                if key == StC.GLOBAL and StC.NAME not in global_metrics:
-                    if global_metrics[StC.GLOBAL][metric][dataset][feature] is not None:
-                        global_metrics[StC.GLOBAL][metric][dataset][feature] = op(
-                            global_metrics[StC.GLOBAL][metric][dataset][feature], metrics[dataset][feature]
-                        )
-                    else:
-                        global_metrics[StC.GLOBAL][metric][dataset][feature] = metrics[dataset][feature]
-                    continue
-                if key == StC.NAME:
-                    if org and value in org:
-                        # The client belongs to this org so update current global metrics before sending it further
-                        if global_metrics[StC.GLOBAL][metric][dataset][feature] is not None:
-                            global_metrics[StC.GLOBAL][metric][dataset][feature] = op(
-                                global_metrics[StC.GLOBAL][metric][dataset][feature], metrics[dataset][feature]
-                            )
-                        else:
-                            global_metrics[StC.GLOBAL][metric][dataset][feature] = metrics[dataset][feature]
-                    elif value == client_name:
-                        # This is a client local metrics update
-                        global_metrics[StC.LOCAL][metric][dataset][feature] = metrics[dataset][feature]
-                    else:
+                is_root = key == StC.GLOBAL and StC.NAME not in global_metrics
+                is_ancestor = key == StC.NAME and org and value in org
+                if is_root or is_ancestor:
+                    bounds = global_metrics[StC.GLOBAL][metric][dataset]
+                    bounds[feature] = _merge_extrema(bounds[feature], metrics[dataset][feature], op)
+                elif key == StC.NAME:
+                    if value != client_name:
                         break
+                    global_metrics[StC.LOCAL][metric][dataset][feature] = metrics[dataset][feature]
                 if isinstance(value, list):
                     for item in value:
                         recursively_update_org_mins_or_maxs(

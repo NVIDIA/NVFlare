@@ -69,6 +69,11 @@ class TestNumericStats:
         assert global_stats.keys() == expected_global_stats.keys()
         assert global_stats == expected_global_stats
 
+    @pytest.mark.parametrize("op", [min, max])
+    def test_nan_dataset_cannot_mask_another_datasets_bound(self, op):
+        metrics = {"train": {"x": np.nan}, "test": {"x": 0}}
+        assert get_min_or_max_values(metrics, {}, op) == {"train": {"x": 0}, "test": {"x": 0}}
+
     def test_get_min_or_max_values(self):
         client_statistics = {
             "site-1": {"train": {"Age": 0}, "test": {"Age": 2}},

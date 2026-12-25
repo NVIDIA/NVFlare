@@ -18,6 +18,7 @@ import pytest
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType, StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.decomposers.numpy_decomposers import (
@@ -28,6 +29,9 @@ from nvflare.app_common.decomposers.numpy_decomposers import (
 from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
 from nvflare.app_common.statistics.hierarchical_numeric_stats import get_global_stats
 from nvflare.app_common.statistics.numeric_stats import accumulate_hists
+from nvflare.app_common.statistics.numeric_stats import get_global_stats as get_standard_stats
+from nvflare.app_common.workflows.hierarchical_statistics_controller import HierarchicalStatisticsController
+from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
 from nvflare.fuel.utils import fobs
 
@@ -198,3 +202,40 @@ def test_shared_histogram_grid_is_independent_of_local_dtype(reverse, include_in
         np.testing.assert_array_equal([b.sample_count for b in histogram.bins], expected_counts)
         assert sum(b.sample_count for b in histogram.bins) == 8
         assert histogram.bins[0].low_value == (-np.inf if include_infinity else -1.0)
+
+
+@pytest.mark.parametrize("hierarchical", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_estimated_histograms_ignore_nan_bounds(isolated_fobs, hierarchical, reverse):
+    """An empty site cannot mask a valid range, and an entirely empty feature has no bins."""
+    config = {"count": {}, "histogram": {"*": {"bins": 2}}}
+    sites = {"empty": [np.nan, np.nan], "populated": [-2.0, 4.0]}
+    hierarchy = {"Orgs": [{"Name": "org", "Sites": list(sites)}]}
+    controller_cls = HierarchicalStatisticsController if hierarchical else StatisticsController
+    controller = controller_cls(config, writer_id="writer")
+    handlers = {}
+    for site, values in sites.items():
+        generator = DFStatisticsCore()
+        generator.data = {"train": pd.DataFrame({"mixed": values, "empty": [np.nan, np.nan]})}
+        handlers[site] = StatisticsTaskHandler("stats")
+        handlers[site].stats_generator = generator
+
+    for task in (StC.STATS_1st_STATISTICS, StC.STATS_2nd_STATISTICS):
+        inputs = controller._prepare_inputs(task)
+        for site in reversed(sites) if reverse else sites:
+            result = handlers[site].execute_task(StC.FED_STATS_TASK, inputs, FLContext(), Signal())
+            for metric, entries in fobs.loads(result[task]).items():
+                controller.client_statistics.setdefault(metric, {})[site] = entries
+        args = (controller.global_statistics, controller.client_statistics, task)
+        controller.global_statistics = (
+            get_global_stats(*args, hierarchy) if hierarchical else get_standard_stats(*args, config)
+        )
+
+    stats = controller.global_statistics
+    levels = (stats[StC.GLOBAL], stats["Orgs"][0][StC.GLOBAL]) if hierarchical else (stats,)
+    for level in levels:
+        assert level["min"]["train"]["mixed"] == -2.0
+        assert level["max"]["train"]["mixed"] == 4.0
+        histograms = level["histogram"]["train"]
+        assert histograms["mixed"].bins == [Bin(-2.0, 1.0, 1), Bin(1.0, 4.0, 1)]
+        assert histograms["empty"].bins == []

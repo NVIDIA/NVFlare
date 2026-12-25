@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from math import isfinite, sqrt
+from math import isfinite, isnan, sqrt
 from typing import Dict, List, Optional, Set, TypeVar
 
 import numpy as np
@@ -280,6 +280,15 @@ def exclude_withheld_features(metrics: dict, withheld: Optional[Dict[str, Set[st
     }
 
 
+def _merge_extrema(current, incoming, op):
+    """An empty feature reports NaN. Keep it only until a site or dataset supplies a value."""
+    if current is None or isnan(current):
+        return incoming
+    if isnan(incoming):
+        return current
+    return op(current, incoming)
+
+
 def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2) -> dict:
     """Use 2 argument function to calculate fn2(global, client), for example, min or max.
 
@@ -295,30 +304,19 @@ def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2) -> dict:
     Returns: Dict[dataset, Dict[feature, int]]
 
     """
-    for ds_name in metrics:
-        if ds_name not in global_metrics:
-            global_metrics[ds_name] = {}
-
-        feature_metrics = metrics[ds_name]
-        for feature_name in feature_metrics:
-            if feature_name not in global_metrics[ds_name]:
-                global_metrics[ds_name][feature_name] = feature_metrics[feature_name]
-            else:
-                global_metrics[ds_name][feature_name] = fn2(
-                    global_metrics[ds_name][feature_name], feature_metrics[feature_name]
-                )
+    for ds_name, features in metrics.items():
+        dataset = global_metrics.setdefault(ds_name, {})
+        for feature, value in features.items():
+            dataset[feature] = _merge_extrema(dataset.get(feature), value, fn2)
 
     results = {}
-    for ds_name in global_metrics:
-        for feature_name in global_metrics[ds_name]:
-            if feature_name not in results:
-                results[feature_name] = global_metrics[ds_name][feature_name]
-            else:
-                results[feature_name] = fn2(results[feature_name], global_metrics[ds_name][feature_name])
+    for dataset in global_metrics.values():
+        for feature, value in dataset.items():
+            results[feature] = _merge_extrema(results.get(feature), value, fn2)
 
-    for ds_name in global_metrics:
-        for feature_name in global_metrics[ds_name]:
-            global_metrics[ds_name][feature_name] = results[feature_name]
+    for dataset in global_metrics.values():
+        for feature in dataset:
+            dataset[feature] = results[feature]
 
     return global_metrics
 
