@@ -93,6 +93,13 @@ class CrossSiteEvalClientController(ClientSideController):
 
         return super().execute(task_name, shareable, fl_ctx, abort_signal)
 
+    def _get_model_inventory(self, fl_ctx: FLContext):
+        try:
+            return self.persistor.get_model_inventory(fl_ctx) or {}
+        except NotImplementedError:
+            # Custom persistors may support direct lookup without listing models.
+            return {}
+
     def process_config(self, fl_ctx: FLContext):
         eval_local = self.get_config_prop(Constant.EVAL_LOCAL)
         eval_global = self.get_config_prop(Constant.EVAL_GLOBAL)
@@ -114,7 +121,7 @@ class CrossSiteEvalClientController(ClientSideController):
         if eval_global and self.me == global_client:
             # do I have global models?
             assert isinstance(self.persistor, ModelPersistor)
-            self.inventory = self.persistor.get_model_inventory(fl_ctx)
+            self.inventory = self._get_model_inventory(fl_ctx)
             if self.inventory:
                 assert isinstance(self.inventory, dict)
                 reply[Constant.GLOBAL_NAMES] = list(self.inventory.keys())
@@ -271,7 +278,7 @@ class CrossSiteEvalClientController(ClientSideController):
                 )
             else:
                 try:
-                    inventory = self.persistor.get_model_inventory(fl_ctx) or {}
+                    inventory = self._get_model_inventory(fl_ctx)
                     candidates = [
                         key for key, desc in inventory.items() if (desc.props or {}).get("source") != "initial_ckpt"
                     ]
