@@ -456,6 +456,14 @@ def _run_both_rounds(site_values, precision):
     return controller._combine_all_statistics()["x"]
 
 
+def test_mixed_dtypes_share_the_estimated_histogram_range():
+    # First-round bounds must survive serialization, including NumPy's unsigned integer scalars.
+    sites = {"A": np.arange(206, dtype=np.uint16), "B": np.arange(206, dtype=np.float32)}
+    histograms = _run_both_rounds(sites, precision=4)[SC.STATS_HISTOGRAM]
+    assert histograms["A"]["train"] == histograms["B"]["train"]
+    assert [b.sample_count for b in histograms[SC.GLOBAL]["train"]] == [104, 102, 102, 104]
+
+
 @pytest.mark.parametrize("scale", [1e-3, 1e-2, 1.0, 1e3])
 def test_global_statistics_match_pooled_data(scale):
     rng = np.random.default_rng(0)

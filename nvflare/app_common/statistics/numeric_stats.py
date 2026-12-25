@@ -19,7 +19,11 @@ import numpy as np
 
 from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType, Feature, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
-from nvflare.app_common.statistics.statistics_config_utils import get_feature_bin_range, get_feature_num_bins
+from nvflare.app_common.statistics.statistics_config_utils import (
+    get_feature_bin_range,
+    get_feature_num_bins,
+    get_histogram_edges,
+)
 from nvflare.app_opt.statistics.quantile_stats import get_quantiles
 from nvflare.fuel.utils.log_utils import get_module_logger
 
@@ -123,7 +127,7 @@ def accumulate_hists_by_position(
     global_min: Optional[dict] = None,
     global_max: Optional[dict] = None,
 ) -> Dict[str, Dict[str, Histogram]]:
-    """Sum each feature on the configured or estimated grid the controller sent to the sites.
+    """Sum each feature on the grid derived from the bin count and range sent to the sites.
 
     When no grid can be derived, delegate to the range-based accumulator.
     """
@@ -205,12 +209,7 @@ def _requested_edges(
         bounds = [(metric or {}).get(ds_name, {}).get(feature_name) for metric in (global_min, global_max)]
     if any(end is None or not isfinite(float(end)) for end in bounds):
         return None
-    return _shared_edges(num_bins, bounds)
-
-
-def _shared_edges(num_bins: int, bin_range: List[float]) -> List[float]:
-    """Match the float64 grid in get_std_histogram_buckets, including NumPy's widening of equal bounds."""
-    return np.histogram_bin_edges(np.empty(0, dtype=np.float64), bins=num_bins, range=tuple(bin_range)).tolist()
+    return get_histogram_edges(num_bins, bounds).tolist()
 
 
 def _same_bin_grid(left: List[Bin], right: List[Bin]) -> bool:

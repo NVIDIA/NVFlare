@@ -12,33 +12,39 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List, Optional
+from typing import List, Optional, Sequence
+
+import numpy as np
 
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 
 
-def get_feature_bin_range(feature_name: str, hist_config: dict) -> Optional[List[float]]:
-    bin_range = None
-    if feature_name in hist_config:
-        if StC.STATS_BIN_RANGE in hist_config[feature_name]:
-            bin_range = hist_config[feature_name][StC.STATS_BIN_RANGE]
-    elif "*" in hist_config:
-        default_config = hist_config["*"]
-        if StC.STATS_BIN_RANGE in default_config:
-            bin_range = default_config[StC.STATS_BIN_RANGE]
+def get_histogram_edges(num_bins: int, bin_range: Sequence[float]) -> np.ndarray:
+    """Derive the same grid on the server and executor regardless of the site's sample dtype."""
+    return np.histogram_bin_edges(np.empty(0, dtype=np.float64), bins=num_bins, range=tuple(bin_range))
 
-    return bin_range
+
+def validate_histogram_edges(bin_edges: np.ndarray, num_bins: int) -> np.ndarray:
+    """Return the counting grid after checking it, before extending outer edges to infinity."""
+    bin_edges = np.asarray(bin_edges)
+    if (
+        num_bins < 1
+        or bin_edges.shape != (num_bins + 1,)
+        or not np.all(np.isfinite(bin_edges))
+        or not np.all(bin_edges[1:] > bin_edges[:-1])
+    ):
+        raise ValueError(f"Expected {num_bins + 1} finite, strictly increasing histogram edges")
+    return bin_edges
+
+
+def get_feature_bin_range(feature_name: str, hist_config: dict) -> Optional[List[float]]:
+    """A feature-specific configuration takes precedence over the wildcard."""
+    return hist_config.get(feature_name, hist_config.get("*", {})).get(StC.STATS_BIN_RANGE)
 
 
 def get_feature_num_bins(feature_name: str, hist_config: dict) -> Optional[int]:
-    """Return the number of bins the server asks a site for, or None when the feature is not configured."""
-    num_bins = None
-    if feature_name in hist_config:
-        num_bins = hist_config[feature_name].get(StC.STATS_BINS)
-    elif "*" in hist_config:
-        num_bins = hist_config["*"].get(StC.STATS_BINS)
-
-    return num_bins
+    """Return the configured number of bins, or None for an unconfigured feature."""
+    return hist_config.get(feature_name, hist_config.get("*", {})).get(StC.STATS_BINS)
 
 
 def get_target_quantiles(percentile_config: dict, feature_name: str) -> list:

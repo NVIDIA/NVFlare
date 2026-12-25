@@ -11,7 +11,7 @@ At each client site, we could have one or more datasets (such as "train" and "te
 
 The statistics here are commonly used statistics: count, sum, mean, std_dev and histogram for the numerical features. The max, min are not included as it might violate the client's data privacy. Median is not included due to the complexity of the algorithms. If the statistics sum and count are selected, the mean will be calculated with count and sum.
 
-A client will only need to implement the selected methods of the :class:`Statistics<nvflare.app_common.abstract.statistic_spec.Statistics>` class from statistics_spec.
+Each client implements the selected methods of :class:`~nvflare.app_common.abstract.statistics_spec.Statistics`.
 
 The result will be statistics for all features of all datasets at all sites as well as global aggregates. The result should be visualized via the visualization utility in the notebook.
 
@@ -21,12 +21,32 @@ Assumptions
 Assume that clients will provide the following:
 
 * target statistics such as count, histogram only
-* local statistics for the target statistics (by implementing the `statistic_spec`)
+* local values for the requested statistics
 * data sets and dataset features (feature name, data type)
 
 .. note::
 
     Count is always required as we use count to enforce data privacy policy. We only support numerical features, not categorical features. The client can return all types of features but the non-numerical features will be removed.
+
+Histogram edges
+---------------
+
+The controller sends the bin count and the configured or estimated global range.
+For a finite range, the executor and server use the same function to compute the
+float64 bin edges. To receive the executor's array, add the optional keyword
+``*, bin_edges=None`` to your generator's
+:meth:`~nvflare.app_common.abstract.statistics_spec.Statistics.histogram` method.
+Use ``np.histogram(values, bins=bin_edges)`` for each batch so that the sample
+dtype cannot change the boundaries.
+
+Existing five-argument implementations still receive the bin count and range.
+When calling a generator directly, you can compute the same array with
+:func:`~nvflare.app_common.statistics.statistics_config_utils.get_histogram_edges`.
+The standard controller checks the returned boundaries against the requested
+grid before adding counts. The hierarchical controller checks that the sites'
+grids agree with each other.
+Sites that count infinities may extend the first lower edge to negative infinity
+or the last upper edge to positive infinity.
 
 Examples
 --------
