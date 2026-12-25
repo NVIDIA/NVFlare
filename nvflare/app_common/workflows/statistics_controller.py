@@ -27,7 +27,7 @@ from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, StatisticConfig
 from nvflare.app_common.abstract.statistics_writer import StatisticsWriter
 from nvflare.app_common.app_constant import StatisticsConstants as StC
-from nvflare.app_common.statistics.numeric_stats import get_global_stats
+from nvflare.app_common.statistics.numeric_stats import get_global_stats, native_bin_edges
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.log_utils import log_progress
@@ -443,6 +443,7 @@ class StatisticsController(Controller):
 
     def _combine_all_statistics(self):
         result = {}
+        histograms = {}
         filtered_client_statistics = [
             statistic for statistic in self.client_statistics if statistic in self.statistic_configs
         ]
@@ -462,13 +463,9 @@ class StatisticsController(Controller):
                         if client not in result[feature_name][statistic]:
                             result[feature_name][statistic][client] = {}
 
-                        if ds not in result[feature_name][statistic][client]:
-                            result[feature_name][statistic][client][ds] = {}
-
                         if statistic == StC.STATS_HISTOGRAM:
                             hist: Histogram = self.client_statistics[statistic][client][ds][feature_name]
-                            buckets = StatisticsController._apply_histogram_precision(hist.bins, self.precision)
-                            result[feature_name][statistic][client][ds] = buckets
+                            histograms.setdefault((feature_name, ds), {})[client] = hist.bins
                         elif statistic == StC.STATS_QUANTILE:
                             quantiles = self.client_statistics[statistic][client][ds][feature_name][StC.STATS_QUANTILE]
                             formatted_quantiles = {}
@@ -486,16 +483,9 @@ class StatisticsController(Controller):
                     if StC.GLOBAL not in result[feature_name][statistic]:
                         result[feature_name][statistic][StC.GLOBAL] = {}
 
-                    if ds not in result[feature_name][statistic][StC.GLOBAL]:
-                        result[feature_name][statistic][StC.GLOBAL][ds] = {}
-
                     if statistic == StC.STATS_HISTOGRAM:
                         hist: Histogram = self.global_statistics[statistic][ds][feature_name]
-                        # the global bins are rounded like the site bins, so a client and
-                        # the global report describe the same edges at the same precision
-                        result[feature_name][statistic][StC.GLOBAL][ds] = (
-                            StatisticsController._apply_histogram_precision(hist.bins, self.precision)
-                        )
+                        histograms.setdefault((feature_name, ds), {})[StC.GLOBAL] = hist.bins
                     elif statistic == StC.STATS_QUANTILE:
                         quantiles = self.global_statistics[statistic][ds][feature_name]
                         result[feature_name][statistic][StC.GLOBAL][ds] = quantiles
@@ -504,42 +494,39 @@ class StatisticsController(Controller):
                             {ds: round(self.global_statistics[statistic][ds][feature_name], self.precision)}
                         )
 
+        # An infinite outer edge can hide a rounding collision that is visible at another site.
+        # Use one precision decision for every series on the same grid.
+        for (feature_name, ds), series in histograms.items():
+            rounded = self._round_histograms(list(series.values()), self.precision)
+            for site, bins in zip(series, rounded):
+                result[feature_name][StC.STATS_HISTOGRAM][site][ds] = bins
         return result
 
     @staticmethod
     def _apply_histogram_precision(bins: List[Bin], precision) -> List[Bin]:
-        """Round the edges of every bin, unless rounding makes two of them meet.
+        """Format a single histogram with the same rules as a shared grid."""
+        return StatisticsController._round_histograms([bins], precision)[0]
 
-        Rounding each edge on its own can give two neighbouring edges the same value,
-        which saves a bin of zero width (e.g. ``(0.01, 0.01, 100)``) and hides the
-        samples it holds. It can also make a bin's upper edge reach the next bin's lower
-        edge when the reported bins do not touch, e.g. ``(0, 1)`` followed by ``(2, 3)``
-        rounded to whole numbers, which would count the samples of ``(1, 2)`` in a range
-        no client ever reported. Every bin therefore keeps its own upper edge, and the
-        reported edges are kept as they are whenever any two of them collide after
-        rounding.
-        """
-        if not bins:
-            return []
-
-        rounded = [(round(bucket.low_value, precision), round(bucket.high_value, precision)) for bucket in bins]
-        collides = any(low_value >= high_value for low_value, high_value in rounded)
-        if not collides:
-            for bucket, (_, high_value), next_bucket, (next_low_value, _) in zip(bins, rounded, bins[1:], rounded[1:]):
-                # bins that do not share an edge must neither overlap nor lose the gap between them
-                if high_value > next_low_value:
-                    collides = True
-                    break
-                if high_value == next_low_value and bucket.high_value != next_bucket.low_value:
-                    collides = True
-                    break
-
-        if collides:
-            return [Bin(bucket.low_value, bucket.high_value, bucket.sample_count) for bucket in bins]
-
-        return [
-            Bin(low_value, high_value, bucket.sample_count) for (low_value, high_value), bucket in zip(rounded, bins)
-        ]
+    @staticmethod
+    def _round_histograms(histograms: List[List[Bin]], precision: int) -> List[List[Bin]]:
+        """Keep the original edges throughout a grid if rounding would erase a bin or close a gap."""
+        result = []
+        for bins in histograms:
+            rounded = []
+            previous_high = None
+            for bucket in bins:
+                raw_low, raw_high = native_bin_edges(bucket)
+                low, high = round(raw_low, precision), round(raw_high, precision)
+                if low >= high:
+                    return [list(original) for original in histograms]
+                if rounded:
+                    previous = rounded[-1].high_value
+                    if previous > low or (previous == low and previous_high != raw_low):
+                        return [list(original) for original in histograms]
+                rounded.append(Bin(low, high, bucket.sample_count))
+                previous_high = raw_high
+            result.append(rounded)
+        return result
 
     @staticmethod
     def _get_target_statistics(statistic_configs: dict, ordered_statistics: list) -> List[StatisticConfig]:

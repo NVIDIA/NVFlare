@@ -359,6 +359,23 @@ class TestAggregateByBinPosition:
         with pytest.raises(ValueError, match="site-A / train / x"):
             _aggregate_sites(hist_config, sites)
 
+    def test_numpy_scalar_edges_must_match_the_float64_grid(self):
+        # NumPy can downcast a Python float to float32 during comparison.
+        config = {StC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.2]}}}
+        mid = np.float32(0.1)
+        site = Histogram(HistogramType.STANDARD, [Bin(0.0, mid, 1), Bin(mid, 0.2, 2)])
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(config, {"site-A": {"train": {"x": site}}})
+
+    def test_integer_edge_one_unit_off_the_grid_is_rejected(self):
+        mid = 2**53
+        config = {StC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [mid - 4, mid + 4]}}}
+        site = Histogram(HistogramType.STANDARD, [Bin(mid - 4, mid + 1, 1), Bin(mid + 1, mid + 4, 2)])
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(config, {"site-A": {"train": {"x": site}}})
+
     def test_rejects_a_nan_lower_edge(self):
         sites = {"site-A": {"train": {"x": _histogram([5, 5], [float("nan"), 1.0, 2.0])}}}
 
