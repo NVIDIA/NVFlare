@@ -210,10 +210,20 @@ class AioConnection(Connection):
 
     async def _read_growing_with_progress(self, buffer: bytearray, total_length: int, track_pending: bool = False):
         reserved = 0
+
+        def reserve(n: int):
+            nonlocal reserved
+            if reserved + n > _PREALLOC_LIMIT:
+                raise CommError(
+                    CommError.BAD_DATA,
+                    f"Pre-handshake frame pending bytes limit exceeded ({reserved + n} > {_PREALLOC_LIMIT})",
+                )
+            _reserve_pending_bytes(n)
+            reserved += n
+
         try:
             if track_pending:
-                _reserve_pending_bytes(len(buffer))
-                reserved += len(buffer)
+                reserve(len(buffer))
             while len(buffer) < total_length:
                 chunk = await self.reader.read(total_length - len(buffer))
                 if not chunk:
@@ -225,8 +235,7 @@ class AioConnection(Connection):
                             reserved = 0
                         track_pending = False
                     else:
-                        _reserve_pending_bytes(len(chunk))
-                        reserved += len(chunk)
+                        reserve(len(chunk))
                 buffer.extend(chunk)
                 self.report_receive_progress()
         finally:

@@ -605,6 +605,30 @@ def test_aio_conn_pre_handshake_pending_bytes_cap_rejects_and_releases(monkeypat
     assert aio_conn_module._pending_bytes == 0
 
 
+def test_aio_conn_pre_handshake_per_conn_cap_rejects_and_releases(monkeypatch):
+    monkeypatch.setattr(aio_conn_module, "_PREALLOC_LIMIT", 1024)
+    monkeypatch.setattr(aio_conn_module, "_PENDING_BYTES_LIMIT", 64 * 1024)
+    payload = b"Z" * 2048
+    frame = bytearray(PREFIX_LEN + len(payload))
+    Prefix(length=len(frame), type=Types.DATA).to_buffer(frame, 0)
+    frame[PREFIX_LEN:] = payload
+
+    async def read_over_limit():
+        reader = asyncio.StreamReader()
+        reader.feed_data(bytes(frame))
+        reader.feed_eof()
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = reader
+        conn.frame_receiver = None
+        await conn._async_read_frame()
+
+    with pytest.raises(CommError) as exc_info:
+        asyncio.run(read_over_limit())
+    assert exc_info.value.code == CommError.BAD_DATA
+    assert "Pre-handshake frame pending bytes limit exceeded" in str(exc_info.value)
+    assert aio_conn_module._pending_bytes == 0
+
+
 def test_aio_conn_releases_pending_bytes_when_handshake_completes_mid_frame(monkeypatch):
     monkeypatch.setattr(aio_conn_module, "_PENDING_BYTES_LIMIT", 1024)
     payload = b"Y" * 2048

@@ -859,3 +859,21 @@ def test_heartbeat_monitor_force_closes_stalled_handshake_once():
 
     monitor._check_heartbeat()
     assert conn.conn.force_close.call_count == 1
+
+
+@pytest.mark.parametrize("configured_timeout,expected_close", [(120.0, False), (0.0, False), (15.0, True)])
+def test_heartbeat_monitor_handshake_timeout_is_configurable(monkeypatch, configured_timeout, expected_close):
+    monkeypatch.setattr(CommConfigurator, "get_sfm_handshake_timeout", lambda self, default: configured_timeout)
+    conn = FakeSfmConn(stall_sec=0, last_activity=0)
+    conn.sfm_endpoint = None
+    conn.created_at = 100.0
+    conn.handshake_timeout_triggered = False
+
+    monitor = HeartbeatMonitor({"c1": conn})
+    monitor.curr_time = 100.0 + DEFAULT_HANDSHAKE_TIMEOUT + 1.0
+    monitor._check_heartbeat()
+    if expected_close:
+        assert conn.conn.force_close_called.wait(WAIT_TIMEOUT)
+        assert conn.conn.force_close.call_count == 1
+    else:
+        assert not conn.conn.force_close.called

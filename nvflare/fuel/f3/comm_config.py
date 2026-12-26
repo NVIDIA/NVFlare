@@ -66,6 +66,7 @@ class VarName:
     SFM_CLOSE_STALLED_CONNECTION = "sfm_close_stalled_connection"
     SFM_SEND_STALL_CONSECUTIVE_CHECKS = "sfm_send_stall_consecutive_checks"
     SFM_RECEIVE_IDLE_TIMEOUT = "sfm_receive_idle_timeout"
+    SFM_HANDSHAKE_TIMEOUT = "sfm_handshake_timeout"
     TCP_NO_DELAY = "tcp_no_delay"
     TLS_VERIFY_HOSTNAME = "tls_verify_hostname"
 
@@ -206,6 +207,9 @@ class CommConfigurator:
 
     def get_sfm_receive_idle_timeout(self, default):
         return ConfigService.get_float_var(VarName.SFM_RECEIVE_IDLE_TIMEOUT, self.config, default=default)
+
+    def get_sfm_handshake_timeout(self, default):
+        return ConfigService.get_float_var(VarName.SFM_HANDSHAKE_TIMEOUT, self.config, default=default)
 
     def get_tcp_no_delay(self, default=True):
         return ConfigService.get_bool_var(VarName.TCP_NO_DELAY, self.config, default=default)
