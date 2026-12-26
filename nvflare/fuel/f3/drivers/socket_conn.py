@@ -17,7 +17,7 @@ import select
 import socket
 import time
 from socketserver import BaseRequestHandler
-from typing import Any, Union
+from typing import Any, Sequence, Union
 
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.comm_error import CommError
@@ -75,8 +75,14 @@ class SocketConnection(Connection):
             self.sock.close()
 
     def send_frame(self, frame: BytesAlike):
+        self._send_with_error_handling(lambda: self._send_with_timeout(frame, self.send_timeout))
+
+    def send_frame_parts(self, parts: Sequence[BytesAlike]):
+        self._send_with_error_handling(lambda: self._send_parts_with_timeout(parts, self.send_timeout))
+
+    def _send_with_error_handling(self, send_fn):
         try:
-            self._send_with_timeout(frame, self.send_timeout)
+            send_fn()
         except CommError as error:
             if not self.closing:
                 # A send timeout may occur after partial bytes are already written to the stream.
@@ -121,9 +127,25 @@ class SocketConnection(Connection):
         return False
 
     def _send_with_timeout(self, frame: BytesAlike, timeout_sec: float):
-        view = frame if isinstance(frame, memoryview) else memoryview(frame)
+        self._send_parts_with_timeout((frame,), timeout_sec)
+
+    def _send_parts_with_timeout(self, parts: Sequence[BytesAlike], timeout_sec: float):
+        views = []
+        for p in parts:
+            if isinstance(p, memoryview):
+                mv = p.cast("B") if p.c_contiguous else memoryview(bytes(p))
+            else:
+                mv = memoryview(p)
+            if len(mv):
+                views.append(mv)
+        if not views:
+            return
+
         deadline = time.monotonic() + timeout_sec
-        while view:
+        use_sendmsg = len(views) > 1 and not self.secure and hasattr(self.sock, "sendmsg")
+        dontwait = getattr(socket, "MSG_DONTWAIT", 0) if not self.secure else 0
+        idx = 0
+        while idx < len(views):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise CommError(CommError.TIMEOUT, f"send_frame timeout after {timeout_sec} seconds on {self.name}")
@@ -132,11 +154,29 @@ class SocketConnection(Connection):
             if not writable:
                 raise CommError(CommError.TIMEOUT, f"send_frame timeout after {timeout_sec} seconds on {self.name}")
 
-            sent = self.sock.send(view)
+            try:
+                if use_sendmsg:
+                    sent = self.sock.sendmsg(views[idx:], [], dontwait) if dontwait else self.sock.sendmsg(views[idx:])
+                elif dontwait:
+                    sent = self.sock.send(views[idx], dontwait)
+                else:
+                    # shortcut: SSLSocket forbids MSG_DONTWAIT; changing shared socket timeout breaks concurrent read_into
+                    sent = self.sock.send(views[idx])
+            except BlockingIOError:
+                continue
+            except OSError as ex:
+                if ex.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    continue
+                raise
+
             if sent <= 0:
                 raise CommError(CommError.CLOSED, f"Connection {self.name} is closed while sending")
 
-            view = view[sent:]
+            while idx < len(views) and sent >= len(views[idx]):
+                sent -= len(views[idx])
+                idx += 1
+            if idx < len(views) and sent:
+                views[idx] = views[idx][sent:]
 
     def read_loop(self):
         try:

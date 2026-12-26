@@ -25,6 +25,7 @@ from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
 log = logging.getLogger(__name__)
 
 HEARTBEAT_TICK = 5
+DEFAULT_HANDSHAKE_TIMEOUT = 60.0
 DEFAULT_SEND_STALL_CONSECUTIVE_CHECKS = 3
 DEFAULT_RECEIVE_IDLE_TIMEOUT_MULTIPLIER = 3
 
@@ -41,6 +42,7 @@ class HeartbeatMonitor(Thread):
             self.interval * DEFAULT_RECEIVE_IDLE_TIMEOUT_MULTIPLIER
         )
         self.send_stall_timeout = config.get_sfm_send_stall_timeout(45.0)
+        self.handshake_timeout = config.get_sfm_handshake_timeout(DEFAULT_HANDSHAKE_TIMEOUT)
         self.close_stalled_connection = config.get_sfm_close_stalled_connection(False)
         self.stall_consecutive_checks = max(
             1, config.get_sfm_send_stall_consecutive_checks(DEFAULT_SEND_STALL_CONSECUTIVE_CHECKS)
@@ -83,6 +85,32 @@ class HeartbeatMonitor(Thread):
                 self.receive_idle_timeout,
                 max(sfm_conn.peer_heartbeat_interval, HEARTBEAT_TICK) * DEFAULT_RECEIVE_IDLE_TIMEOUT_MULTIPLIER,
             )
+
+            created_at = getattr(sfm_conn, "created_at", 0.0)
+            if (
+                self.handshake_timeout > 0
+                and sfm_conn.sfm_endpoint is None
+                and created_at > 0
+                and self.curr_time - created_at > self.handshake_timeout
+            ):
+                if not getattr(sfm_conn, "handshake_timeout_triggered", False):
+                    sfm_conn.handshake_timeout_triggered = True
+                    elapsed = self.curr_time - created_at
+                    log.warning(
+                        f"Closing connection {sfm_conn.conn} that did not complete handshake in {elapsed:.1f}s "
+                        f"(timeout {self.handshake_timeout:.1f}s)"
+                    )
+                    try:
+                        Thread(
+                            target=self._force_close,
+                            args=(sfm_conn, "handshake_timeout_triggered"),
+                            name="hb_force_close",
+                            daemon=True,
+                        ).start()
+                    except Exception as ex:
+                        sfm_conn.handshake_timeout_triggered = False
+                        log.debug(f"Failed to start force-close worker for {sfm_conn.conn}: {ex}")
+                continue
 
             if (
                 self.receive_idle_timeout > 0
@@ -147,11 +175,11 @@ class HeartbeatMonitor(Thread):
                 state.pop(k, None)
 
     @staticmethod
-    def _force_close(sfm_conn):
+    def _force_close(sfm_conn, flag_attr: str = "receive_idle_timeout_triggered"):
         try:
             completion = sfm_conn.conn.force_close()
             if isinstance(completion, Future):
                 completion.result()
         except Exception as ex:
-            sfm_conn.receive_idle_timeout_triggered = False
+            setattr(sfm_conn, flag_attr, False)
             log.debug(f"Failed to force-close stalled connection {sfm_conn.conn}: {ex}")

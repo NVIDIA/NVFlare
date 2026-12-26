@@ -15,7 +15,7 @@ import logging
 import threading
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Optional, Union
+from typing import Optional, Sequence, Union
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -64,6 +64,8 @@ class FrameReceiver(ABC):
 
 class Connection(ABC):
     """FCI connection spec. A connection is used to transfer opaque frames"""
+
+    handshake_complete = False
 
     def __init__(self, connector: ConnectorInfo):
         self.name = create_connection_name()
@@ -127,6 +129,19 @@ class Connection(ABC):
             CommError: If any error happens while sending the frame
         """
         pass
+
+    def send_frame_parts(self, parts: Sequence[BytesAlike]):
+        """Send a SFM frame assembled from sequential buffer parts."""
+        if len(parts) == 1:
+            self.send_frame(parts[0])
+            return
+        buf = bytearray(sum(len(p) for p in parts))
+        offset = 0
+        for part in parts:
+            n = len(part)
+            buf[offset : offset + n] = part
+            offset += n
+        self.send_frame(buf)
 
     def register_frame_receiver(self, receiver: FrameReceiver):
         """Register frame receiver

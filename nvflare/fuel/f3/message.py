@@ -66,6 +66,14 @@ class Message:
 
 
 class MessageReceiver(ABC):
+    accepts_memoryview = False
+
     @abstractmethod
     def process_message(self, endpoint: Endpoint, connection: Connection, app_id: int, message: Message):
+        """Handle a message.
+
+        By default ``message.payload`` preserves the driver's ``bytes``/``bytearray`` type.
+        Subclasses may set ``accepts_memoryview = True`` to opt in to a zero-copy ``memoryview``
+        slice (which may be writable and retain the frame buffer while referenced).
+        """
         pass

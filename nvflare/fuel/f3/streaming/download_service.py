@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional, Tuple
 from nvflare.apis.fl_constant import SystemConfigs
 from nvflare.apis.signal import Signal
 from nvflare.fuel.f3.cellnet.cell import Cell
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.utils import make_reply, new_cell_message
 from nvflare.fuel.f3.message import Message
@@ -51,6 +51,7 @@ from nvflare.security.logging import secure_format_exception
 OBJ_DOWNLOADER_CHANNEL = "download_service__"
 OBJ_DOWNLOADER_TOPIC = "download_service__download"
 SOURCE_FAILURE_TOPIC = "download_service__source_failure"
+_CHUNK_EXTERNALIZE_THRESHOLD = 64 * 1024
 
 _DOWNLOAD_GRANT_SEPARATOR = "~nvf1~"
 _DOWNLOAD_GRANT_PATTERN = re.compile(r"[A-Za-z0-9_-]{32}")
@@ -1860,7 +1861,7 @@ class DownloadService:
                 # no CONFIRM_EXPECTED on data chunks: the receiver only consumes it from the
                 # terminal reply (confirms are sent only after terminal serves), so advertising
                 # per chunk would be dead weight on the hottest wire message
-                return make_reply(
+                reply = make_reply(
                     ReturnCode.OK,
                     body={
                         _PropKey.STATUS: rc,
@@ -1869,6 +1870,8 @@ class DownloadService:
                         _PropKey.CANCEL_CAPABLE: True,
                     },
                 )
+                reply.set_prop(MessagePropKey.FOBS_MAX_VALUE_SIZE, _CHUNK_EXTERNALIZE_THRESHOLD)
+                return reply
 
         finally:
             ref.tx.end_op()

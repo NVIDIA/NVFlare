@@ -76,6 +76,7 @@ class MessagePropKey:
     TARGET_AUTH_PEER = CELLNET_PREFIX + "target_auth_peer"
     EXPECTED_REPLY_IDENTITY = CELLNET_PREFIX + "expected_reply_identity"
     FUTURES = CELLNET_PREFIX + "futures"
+    FOBS_MAX_VALUE_SIZE = CELLNET_PREFIX + "fobs_max_value_size"
 
 
 class Encoding:

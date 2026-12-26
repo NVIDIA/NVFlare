@@ -248,7 +248,7 @@ class TxTask(StreamTaskSpec):
         self.cell = cell
         self.chunk_size = chunk_size
         self.sid = gen_stream_id()
-        self.buffer = wrap_view(bytearray(chunk_size))
+        self._buffer: Optional[memoryview] = None
         # Optimization to send the original buffer without copying
         self.direct_buf: Optional[bytes] = None
         self.buffer_size = 0
@@ -327,6 +327,12 @@ class TxTask(StreamTaskSpec):
                 return StreamTargetUnreachable(msg)
         return StreamError(msg)
 
+    @property
+    def buffer(self) -> memoryview:
+        if self._buffer is None:
+            self._buffer = wrap_view(bytearray(self.chunk_size))
+        return self._buffer
+
     def send_loop(self):
         """Read/send loop to transmit the whole stream with flow control"""
 
@@ -389,19 +395,24 @@ class TxTask(StreamTaskSpec):
 
             if size == self.chunk_size:
                 self.direct_buf = buf
+            elif self.buffer_size == 0:
+                self.direct_buf = buf if isinstance(buf, bytes) else bytes(buf)
             else:
-                self.buffer[self.buffer_size : self.buffer_size + size] = buf
+                buf_view = self.buffer
+                if self.direct_buf is not None:
+                    buf_view[0 : self.buffer_size] = self.direct_buf
+                    self.direct_buf = None
+                buf_view[self.buffer_size : self.buffer_size + size] = buf
             self.buffer_size += size
 
     def send_pending_buffer(self, final=False):
 
         if self.buffer_size == 0:
             payload = bytes(0)
+        elif self.direct_buf is not None:
+            payload = self.direct_buf
         elif self.buffer_size == self.chunk_size:
-            if self.direct_buf:
-                payload = self.direct_buf
-            else:
-                payload = self.buffer
+            payload = self.buffer
         else:
             payload = self.buffer[0 : self.buffer_size]
 

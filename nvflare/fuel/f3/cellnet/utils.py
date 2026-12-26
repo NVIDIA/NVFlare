@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 import nvflare.fuel.utils.fobs as fobs
-from nvflare.fuel.f3.cellnet.defs import Encoding, MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import Encoding, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
 from nvflare.fuel.utils.buffer_list import BufferList
@@ -158,7 +158,10 @@ def encode_payload(message: Message, encoding_key=MessageHeaderKey.PAYLOAD_ENCOD
             encoding = Encoding.BYTES
         else:
             encoding = Encoding.FOBS
-            message.payload = fobs.dumps(message.payload, buffer_list=True, fobs_ctx=fobs_ctx)
+            max_value_size = message.get_prop(MessagePropKey.FOBS_MAX_VALUE_SIZE)
+            message.payload = fobs.dumps(
+                message.payload, buffer_list=True, max_value_size=max_value_size, fobs_ctx=fobs_ctx
+            )
         message.set_header(encoding_key, encoding)
 
     size = buffer_len(message.payload)
