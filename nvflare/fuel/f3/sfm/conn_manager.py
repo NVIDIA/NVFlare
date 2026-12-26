@@ -474,7 +474,7 @@ class ConnManager(ConnMonitor):
                         if getattr(receiver, "accepts_memoryview", False):
                             payload = mv[PREFIX_LEN + prefix.header_len :]
                         else:
-                            payload = frame[PREFIX_LEN + prefix.header_len :]
+                            payload = bytes(mv[PREFIX_LEN + prefix.header_len :])
                     else:
                         payload = None
 

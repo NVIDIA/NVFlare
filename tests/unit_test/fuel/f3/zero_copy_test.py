@@ -117,7 +117,7 @@ def test_process_frame_task_slices_payload_as_memoryview():
         Prefix(length=len(buf_default), header_len=len(header_bytes), type=Types.DATA, app_id=1).to_buffer(
             buf_default, 0
         )
-        cm.process_frame_task(sfm_conn, bytes(buf_default))
+        cm.process_frame_task(sfm_conn, buf_default)
 
         assert len(default_receiver.messages) == 1
         default_msg = default_receiver.messages[0]
