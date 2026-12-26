@@ -238,3 +238,11 @@ def test_strict_json_preserves_hierarchical_arrays_and_text(tmp_path):
     saved = json.loads((tmp_path / "job/result.json").read_text(), parse_constant=_reject_constant)
     assert saved["Sites"] == [{"Name": "NaN", "Local": {"samples": ["-Infinity", 1.5, "Infinity", "NaN"]}}]
     assert saved["label"] == report["label"]
+
+
+def test_visualization_restores_nested_quantiles_without_modifying_the_report():
+    quantiles = {"0.1": "-Infinity", "0.5": 3.5, "0.9": "Infinity"}
+    metrics = {"quantile": {"site-1": {"train": quantiles}}}
+    converted = convert_data(metrics)
+    assert converted["quantile"]["site-1-train"] == {"0.1": -np.inf, "0.5": 3.5, "0.9": np.inf}
+    assert quantiles == {"0.1": "-Infinity", "0.5": 3.5, "0.9": "Infinity"}
