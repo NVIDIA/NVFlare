@@ -36,7 +36,7 @@ class AdaQuantizer:
 
     def quantize(self, values_tensor: torch.Tensor) -> tuple[Union[torch.Tensor, np.ndarray], dict]:
         old_values_tensor = values_tensor
-        values_tensor = values_tensor.to(dtype=torch.float64).view(-1)
+        values_tensor = values_tensor.to(dtype=torch.float64).reshape(-1)
         offset = self.get_offset(values_tensor)
         values_tensor = values_tensor + offset
         res = self.get_number_of_quantization_levels(
@@ -81,12 +81,21 @@ class AdaQuantizer:
     def dequantized(self, quantized_tensor: torch.Tensor, quant_state: dict) -> torch.Tensor:
         offset = quant_state["offset"]
         if "norm" not in quant_state:
+            if (
+                quant_state.keys() != {"offset", "tensor_shape"}
+                or quantized_tensor.dtype != torch.bool
+                or quantized_tensor.shape != (1,)
+                or quantized_tensor.item()
+            ):
+                raise ValueError("Invalid AdaQuant constant encoding")
             return torch.zeros(quant_state["tensor_shape"], dtype=torch.float64) - offset
         norm = quant_state["norm"]
+        quantization_level = quant_state["quantization_level"]
+        if type(quantization_level) is not int or quantization_level <= 0:
+            raise ValueError("AdaQuant quantization level must be a positive integer")
         if "compressed_tensor" in quant_state:
             decompressed_tensor = bz2.decompress(quant_state["compressed_tensor"].tobytes())
             quantized_tensor = torch.from_numpy(np.frombuffer(decompressed_tensor, dtype=quant_state["new_dtype"]))
-        quantization_level = quant_state["quantization_level"]
         quantized_tensor = quantized_tensor.to(dtype=torch.float64).reshape(quant_state["tensor_shape"])
 
         return (quantized_tensor * norm / quantization_level) - offset
@@ -101,7 +110,7 @@ class AdaQuantizer:
         norm = values_tensor.max().item()
         element_bits = element_size * 8
         quantization_level = math.ceil(max(1, math.sqrt(norm * element_bits * math.log(4) / self.weight)))
-        new_element_bits = math.ceil(math.log2(quantization_level))
+        new_element_bits = max(1, math.ceil(math.log2(quantization_level)))
         quantization_level = int(2**new_element_bits) - 1
         new_dtype = None
         if new_element_bits < element_bits:

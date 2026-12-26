@@ -16,13 +16,13 @@ import re
 from typing import List, Union
 
 from nvflare.apis.dxo import DataKind
-from nvflare.apis.dxo_filter import DXO, DXOFilter
+from nvflare.apis.dxo_filter import DXO, ModelParameterFilter
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.fuel.utils.validation_utils import check_str
 
 
-class ExcludeVars(DXOFilter):
+class ExcludeVars(ModelParameterFilter):
     def __init__(self, exclude_vars: Union[List[str], str, None] = None, data_kinds: List[str] = None):
         """Exclude variables from a Shareable.
 

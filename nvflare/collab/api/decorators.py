@@ -58,6 +58,21 @@ def _set_attrs(func, wrapper, require_fixed_args=False):
 
 
 def publish(func):
+    """Mark a function or method as callable through Collab proxies.
+
+    Published calls share a serial delivery queue with response callbacks
+    owned by the same object. A delivery waiting for a result can run a
+    same-object call in the same job cell or a response callback needed by
+    that wait inline. Synchronize state shared with lifecycle code, other
+    objects, or user threads.
+
+    Args:
+        func: A function or method with fixed parameters.
+
+    Returns:
+        The published function or method.
+    """
+
     def wrapper(*args, **kwargs):
         return func(*args, **kwargs)
 

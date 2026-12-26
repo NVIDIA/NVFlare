@@ -4,33 +4,48 @@ This example demonstrates using the NVFLARE Convert Hugging Face Agent Skill
 with Codex or Claude Code. The standalone Transformers `Trainer` project is
 converted to a two-site NVFLARE FedAvg job.
 
-## Setup
+## Install
 
-Install NVFLARE using the [Installation guide](https://nvflare.readthedocs.io/en/main/installation.html), keeping
-the release, local wheel, or editable installation already selected. Then install the example dependencies:
+Activate your coding agent's Python environment. Run this command from the
+example directory to install NVFLARE and the example dependencies.
 
 ```bash
-python -m pip install -r source/requirements.txt
+python -m pip install -r requirements.txt
 ```
 
-For an example downloaded with `nvflare examples get`, install the skills from its recorded source revision:
+### One-time skill setup
+
+Choose the command that matches how you obtained the example.
+
+**Git checkout** — Run once from the NVFLARE repository root for all five
+examples, then return to this directory.
 
 ```bash
-NVFLARE_REVISION=$(nvflare examples revision)
+npx skills add ./skills --skill '*' -a codex -a claude-code -y
+```
+
+**Source ZIP** — Run once in this example directory so Codex can find the
+skills when you open it.
+
+```bash
+npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
+```
+
+**Standalone download** — If you used `nvflare examples get`, run this
+command in the example directory to use its recorded revision.
+
+```bash
+NVFLARE_REVISION=$(nvflare examples revision) &&
 npx skills add "https://github.com/NVIDIA/NVFlare/tree/${NVFLARE_REVISION}/skills" --skill '*' -a codex -a claude-code -y
-```
-
-If you already have NVFLARE cloned at the same revision, use its top-level skills directory instead:
-
-```bash
-npx skills add "<nvflare-repo>/skills" --skill '*' -a codex -a claude-code -y
 ```
 
 ## Code Structure
 
 ```text
 huggingface-conversion/
+├── prompt.md               # prompt for the coding agent
 ├── README.md
+├── requirements.txt        # NVFLARE and source dependencies
 └── source/
     ├── train.py            # standalone Transformers Trainer workflow
     ├── train.jsonl         # synthetic training records
@@ -52,14 +67,14 @@ and a one-epoch local training budget.
 
 ## Run Agent Conversion
 
-Open this directory in Codex or Claude Code and use this prompt:
+Review [prompt.md](prompt.md). It lets the agent download required public model
+files that are missing from the cache and proceed without further confirmation.
 
-```text
-I have an existing Hugging Face Trainer project in ./source. Convert it to
-federated learning and validate it locally. You may download any required
-public model artifacts, including tokenizer and configuration files, if they
-are not already cached. Proceed without asking for additional confirmation.
-```
+Open this example directory in Codex or Claude Code and choose one option.
+
+- **Paste the prompt.** Copy the full text of `prompt.md`, paste it into the
+  chat, and send it.
+- **Let the agent read the file.** Send `Follow the instructions in ./prompt.md`.
 
 ## Run the Starting Project
 

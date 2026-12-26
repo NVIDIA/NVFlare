@@ -21,7 +21,16 @@ from monai.data import ITKReader, load_decathlon_datalist
 from monai.transforms import LoadImage
 
 from nvflare.apis.fl_context import FLContext
-from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
+from nvflare.app_common.abstract.statistics_spec import (
+    Bin,
+    BinRange,
+    DataType,
+    Feature,
+    Histogram,
+    HistogramType,
+    Statistics,
+)
+from nvflare.app_common.statistics.numpy_utils import get_std_histogram_buckets
 from nvflare.security.logging import secure_log_traceback
 
 
@@ -97,16 +106,19 @@ class ImageStatistics(Statistics):
     ) -> Histogram:
         histogram_bins: list[Bin] = []
         histogram = np.zeros((num_of_bins,), dtype=np.int64)
-        bin_edges = []
+        # the controller derives the shared grid with get_std_histogram_buckets, so ask it
+        # for the same edges once. Letting np.histogram derive them from the pixels gives a
+        # float32 image float32 edges, which the controller cannot match to its own grid.
+        shared = get_std_histogram_buckets(
+            np.empty(0, dtype=np.float64), num_of_bins, BinRange(global_min_value, global_max_value)
+        )
+        bin_edges = [bucket.low_value for bucket in shared] + [shared[-1].high_value]
         for i, entry in enumerate(self.data_list[dataset_name]):
             file = entry.get("image")
             try:
                 img = self.loader(file)
-                curr_histogram, bin_edges = np.histogram(
-                    img, bins=num_of_bins, range=(global_min_value, global_max_value)
-                )
+                curr_histogram, _ = np.histogram(img, bins=bin_edges)
                 histogram += curr_histogram
-                bin_edges = bin_edges.tolist()
 
                 if i % 100 == 0:
                     self.logger.info(
