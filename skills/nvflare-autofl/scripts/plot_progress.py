@@ -26,7 +26,8 @@ Arguments:
     ``RESULTS`` is the campaign TSV ledger; options select the output PNG,
     metric label, label limits, and y-axis behavior.
 Output:
-    Atomically writes the PNG and prints baseline, best, and delta values.
+    Creates parent directories, atomically replaces the output PNG if present,
+    and prints baseline, best, and delta values.
 Exit codes:
     0 when plotting succeeds; argparse uses 2 for invalid CLI syntax and data
     or dependency failures return a nonzero process status.

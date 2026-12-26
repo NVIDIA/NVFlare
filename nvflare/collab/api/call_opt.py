@@ -30,9 +30,11 @@ class CallOption:
 
         Args:
             expect_result: whether result is expected from the remote object.
-            blocking: whether a group call waits for all outcomes and returns re-iterable results. A non-blocking
-                group call returns a live, single-pass result stream.
-            timeout: when expecting result, the max number of secs to wait for result.
+            blocking: with expect_result=True, whether a group call waits for all outcomes and response callbacks
+                before returning re-iterable results. If False, return a live, single-pass result stream.
+            timeout: per-call result timeout in seconds. For a result-producing CellNet call, a finite
+                timeout also sets a receiver queue deadline at dispatch. A timed-out call can still
+                execute or finish.
             secure: whether to use P2P secure messaging.
             optional: whether the call is optional.
             target: name of the collab object to be called.

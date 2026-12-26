@@ -167,7 +167,7 @@ class StatisticsTaskHandler(TaskHandler):
         fl_ctx: FLContext,
     ) -> float:
 
-        result = round(self.stats_generator.sum(dataset_name, feature_name), self.precision)
+        result = self.stats_generator.sum(dataset_name, feature_name)
         return result
 
     def get_mean(
@@ -214,7 +214,6 @@ class StatisticsTaskHandler(TaskHandler):
             global_count = self._get_global_value_from_input(StC.STATS_GLOBAL_COUNT, dataset_name, feature_name, inputs)
             if global_mean is not None and global_count is not None:
                 result = self.stats_generator.variance_with_mean(dataset_name, feature_name, global_mean, global_count)
-                result = round(result, self.precision)
 
         return result
 
