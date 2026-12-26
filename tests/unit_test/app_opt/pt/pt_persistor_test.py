@@ -476,8 +476,9 @@ def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_director
     locator.handle_event(EventType.START_RUN, ctx)
 
     assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
-    # No trained output uses "pretrained.pt", so the initial checkpoint keeps its own name (issue #6096).
-    initial_key = bundled.name
+    # Initial checkpoints are always keyed under "initial_ckpt_" so they never shadow a trained
+    # output name (issue #6096).
+    initial_key = f"initial_ckpt_{bundled.name}"
     assert locator.get_model_names(ctx) == [initial_key]
     assert locator.locate_model(initial_key, ctx).data["weight"].item() == 1.0
     # An inventory callback can have a fresh context after START_RUN.
@@ -511,7 +512,7 @@ def test_initial_checkpoint_shares_basename_with_best_model(tmp_path, model_audi
 
     inventory = persistor.get_model_inventory(ctx)
 
-    # The initial checkpoint shares the trained best filename, so it takes the fallback key.
+    # The bare trained name is never occupied by the initial checkpoint.
     initial_key = f"initial_ckpt_{source_name}"
     assert initial_key in inventory
     assert inventory[initial_key].location == str(source)
@@ -525,6 +526,50 @@ def test_initial_checkpoint_shares_basename_with_best_model(tmp_path, model_audi
     assert source_name in inventory
     assert inventory[source_name].location == str(tmp_path / persistor.best_global_model_file_name)
     assert inventory[initial_key].location == str(source)
+    assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
+
+
+def test_initial_checkpoint_prefixed_key_does_not_shadow_trained_output(tmp_path, model_audit_records):
+    """A fallback key that itself matches a trained filename must keep extending until unique.
+
+    Regression test for the gap greptile flagged on #6098: a single ``initial_ckpt_`` prefix is not
+    enough when the trained output is configured as ``initial_ckpt_best.pt`` while the initial
+    checkpoint is also ``best.pt``.  Without the loop the initial entry and the trained output land
+    on the same key and the trained one silently overwrites the initial model.
+    """
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source_name = "best.pt"
+    source = tmp_path / "custom" / source_name
+    source.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=source_name,
+        global_model_file_name="initial_ckpt_best.pt",
+        best_global_model_file_name="best.pt",
+        load_device="cpu",
+    )
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    # First prefix collides with the configured global name, so the key extends once more.
+    initial_key = "initial_ckpt_initial_ckpt_best.pt"
+    inventory = persistor.get_model_inventory(ctx)
+    assert list(inventory) == [initial_key]
+    assert inventory[initial_key].location == str(source)
+    assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
+
+    # Both trained outputs appear under their own names and the initial model survives.
+    trained_global = tmp_path / persistor.global_model_file_name
+    torch.save({"weight": torch.tensor([2.0])}, trained_global)
+    torch.save({"weight": torch.tensor([3.0])}, tmp_path / persistor.best_global_model_file_name)
+    inventory = persistor.get_model_inventory(ctx)
+    assert set(inventory) == {initial_key, "initial_ckpt_best.pt", "best.pt"}
+    assert inventory[initial_key].location == str(source)
+    assert inventory["initial_ckpt_best.pt"].location == str(trained_global)
     assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
 
 
