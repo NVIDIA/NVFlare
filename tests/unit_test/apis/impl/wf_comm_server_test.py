@@ -1190,3 +1190,29 @@ def test_broadcast_handles_cyclic_containers_and_still_deepcopies_numpy():
     assert data2["cycle"]["w"].data_ptr() == weight.data_ptr()
     assert data1["arr"][0] == 1.0
     assert data2["arr"][0] == 1.0
+
+
+@pytest.mark.parametrize("stub_torch", [None, SimpleNamespace(Tensor=object())])
+def test_broadcast_fallback_without_real_torch_module(monkeypatch, stub_torch):
+    if stub_torch is None:
+        monkeypatch.delitem(sys.modules, "torch", raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "torch", stub_torch)
+
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+
+    data = Shareable({"nested": {"items": [1, 2]}})
+    task = Task("train", data)
+    wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
+
+    _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
+    data["nested"]["items"].append(3)
+    _, _, data2 = wf.process_task_request(clients[1], fl_ctx)
+
+    if stub_torch is None:
+        assert "torch" not in sys.modules
+    assert data1["nested"] is not data["nested"]
+    assert data1["nested"]["items"] == [1, 2]
+    assert data2["nested"]["items"] == [1, 2]

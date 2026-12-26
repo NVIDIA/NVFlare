@@ -65,7 +65,7 @@ _COMPLETED_CLIENT_TASK_CACHE_SIZE = 10000
 def _deepcopy_broadcast_data(data):
     torch = sys.modules.get("torch")
     tensor_type = getattr(torch, "Tensor", None)
-    if tensor_type is None:
+    if not isinstance(tensor_type, type):
         return copy.deepcopy(data)
 
     memo = {}
@@ -959,8 +959,10 @@ class WFCommServer(FLComponent, WFCommSpec):
             of containers and non-tensor values. This copy is then reused for all subsequent clients. As a result:
             - Modifications to task.data in before_task_sent_cb ARE captured in the copy, but only for the
               first client whose callback runs before the snapshot is taken.
-            - Modifications to task.data AFTER broadcast returns (e.g., in-place aggregation) do NOT
-              affect clients - they receive the protected copy.
+            - Modifications to containers or non-tensor values in task.data AFTER broadcast returns (e.g., in-place
+              aggregation) do NOT affect clients - they receive the protected copy.
+            - In-place ``torch.Tensor`` storage mutations in ``task_data_filters`` or after ``broadcast()`` affect
+              both all clients and the caller's live tensors.
             - Per-client data customization in before_task_sent_cb is NOT supported: although the callback
               runs for every client, only modifications from the first client's callback are reflected in the
               shared snapshot, and all clients receive that same snapshot.
@@ -1042,7 +1044,10 @@ class WFCommServer(FLComponent, WFCommSpec):
             for the first client to protect against data corruption from concurrent in-place modifications of
             containers and non-tensor values. This copy is then reused for all subsequent clients. As a result:
             - Modifications to task.data in before_task_sent_cb ARE captured in the copy (for first client only)
-            - Modifications to task.data after the first client receives the task do NOT affect clients
+            - Modifications to containers or non-tensor values in task.data after the first client receives the task
+              do NOT affect clients
+            - In-place ``torch.Tensor`` storage mutations in ``task_data_filters`` or after ``broadcast_forever()``
+              affect both all clients and the caller's live tensors
             - Per-client data customization in before_task_sent_cb is NOT supported (all clients get same copy)
 
         Args:
