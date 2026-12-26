@@ -476,8 +476,8 @@ def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_director
     locator.handle_event(EventType.START_RUN, ctx)
 
     assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
-    # The initial checkpoint is exposed under a distinct "initial::<name>" key (issue #6096).
-    initial_key = f"initial::{bundled.name}"
+    # No trained output uses "pretrained.pt", so the initial checkpoint keeps its own name (issue #6096).
+    initial_key = bundled.name
     assert locator.get_model_names(ctx) == [initial_key]
     assert locator.locate_model(initial_key, ctx).data["weight"].item() == 1.0
     # An inventory callback can have a fresh context after START_RUN.
@@ -511,7 +511,8 @@ def test_initial_checkpoint_shares_basename_with_best_model(tmp_path, model_audi
 
     inventory = persistor.get_model_inventory(ctx)
 
-    initial_key = f"initial::{source_name}"
+    # The initial checkpoint shares the trained best filename, so it takes the fallback key.
+    initial_key = f"initial_ckpt_{source_name}"
     assert initial_key in inventory
     assert inventory[initial_key].location == str(source)
     assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
@@ -648,8 +649,8 @@ def test_pt_named_retrieval_inside_custom_save_does_not_audit_inventory_load(tmp
             raise NotImplementedError
 
         def save_model(self, model, fl_ctx):
-            # The initial checkpoint is keyed as "initial::<name>" (issue #6096).
-            self.retrieved = retrieval.get_model(f"initial::{source.name}", fl_ctx)
+            # The initial checkpoint keeps its own filename when no trained output uses it (#6096).
+            self.retrieved = retrieval.get_model(source.name, fl_ctx)
 
     assert retrieval.persistence_manager is None
     custom = _SavingPersistor()

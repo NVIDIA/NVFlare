@@ -169,8 +169,8 @@ class TestPrepareLocalModelPersistorFirst:
         submitted = DXO(DataKind.WEIGHTS, {"weight": torch.tensor([9.0])})
         ctrl.submit_model_executor.execute.return_value = submitted.to_shareable()
         ctrl.inventory = persistor.get_model_inventory(ctx)
-        # Initial checkpoints are exposed under a distinct "initial::<name>" key (issue #6096).
-        global_name = f"initial::{source_name}"
+        # None of these source names collide with a trained output, so the key is the source name (#6096).
+        global_name = source_name
         assert ctrl._prepare_global_model(global_name, ctx).get_return_code() == ReturnCode.OK
         initial = ctrl._get_prepared_model(ModelType.GLOBAL, global_name)
         assert from_shareable(initial).data["weight"].item() == 1.0
