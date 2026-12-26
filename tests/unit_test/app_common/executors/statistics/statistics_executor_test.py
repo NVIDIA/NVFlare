@@ -274,6 +274,28 @@ def test_executor_preserves_legacy_histogram_override_and_original_bounds():
     assert handler.get_histogram("train", "Age", target, inputs, None).bins == []
 
 
+def test_executor_preserves_positional_only_histogram_override():
+    class Legacy(DFStatisticsCore):
+        def histogram(self, dataset, feature, count, low, high, bin_edges=None, /):
+            assert bin_edges is None
+            return Histogram(HistogramType.STANDARD, [Bin(low, high, 3)])
+
+    handler = StatisticsTaskHandler("")
+    handler.stats_generator = Legacy()
+    inputs = {"min": {"train": {"Age": 1}}, "max": {"train": {"Age": 4}}}
+    target = StatisticConfig("histogram", {"*": {"bins": 1}})
+    assert handler.get_histogram("train", "Age", target, inputs, None).bins == [Bin(1, 4, 3)]
+
+
+@pytest.mark.parametrize("inputs", [{}, {"min": {"train": {"Age": 1}}, "max": {"train": {}}}])
+def test_executor_skips_counting_without_an_estimated_range(inputs):
+    handler = StatisticsTaskHandler("")
+    handler.stats_generator = Mock()
+    target = StatisticConfig("histogram", {"*": {"bins": 2}})
+    assert handler.get_histogram("train", "Age", target, inputs, None) == Histogram(HistogramType.STANDARD, [])
+    handler.stats_generator.histogram.assert_not_called()
+
+
 def test_executor_does_not_retry_generator_errors_without_edges():
     calls = []
 
