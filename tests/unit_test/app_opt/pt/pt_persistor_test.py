@@ -694,8 +694,8 @@ def test_pt_named_retrieval_inside_custom_save_does_not_audit_inventory_load(tmp
             raise NotImplementedError
 
         def save_model(self, model, fl_ctx):
-            # The initial checkpoint keeps its own filename when no trained output uses it (#6096).
-            self.retrieved = retrieval.get_model(source.name, fl_ctx)
+            # The initial checkpoint is always keyed under "initial_ckpt_" (#6096).
+            self.retrieved = retrieval.get_model(f"initial_ckpt_{source.name}", fl_ctx)
 
     assert retrieval.persistence_manager is None
     custom = _SavingPersistor()
