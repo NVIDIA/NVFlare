@@ -16,6 +16,7 @@ This code shows how to use NVIDIA FLARE Job Recipe to connect both Federated lea
 and run it under different environments
 """
 import argparse
+import math
 import os
 
 from data.cifar10_data_split import split_and_save
@@ -36,6 +37,17 @@ def define_parser():
         "--num_workers", type=int, default=2, help="Number of worker processes for data loading (0 = main process only)"
     )
     parser.add_argument("--lr", type=float, default=5e-2, help="Learning rate")
+    clipping = parser.add_mutually_exclusive_group()
+    clipping.add_argument(
+        "--max_grad_norm", type=float, default=10.0, help="L2 norm limit for local gradients (default: 10)"
+    )
+    clipping.add_argument(
+        "--no_grad_clip", dest="max_grad_norm", action="store_const", const=None, help="Disable gradient clipping"
+    )
+    parser.add_argument("--partition_seed", type=int, default=0, help="Seed for the Dirichlet split (default: 0)")
+    parser.add_argument(
+        "--training_seed", type=int, help="Base seed for client training (default: continue from model initialization)"
+    )
     parser.add_argument("--batch_size", type=int, default=64, help="Training batch size for each client")
     parser.add_argument(
         "--aggregation_epochs", type=int, default=4, help="Number of local training epochs per client and FL round"
@@ -49,7 +61,15 @@ def define_parser():
     )
     parser.add_argument("--name", type=str, default=None, help="Custom name for the recipe (overrides default naming)")
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.partition_seed < 0:
+        parser.error("--partition_seed must be nonnegative")
+    # NumPy's seed must fit in 32 bits, including the offset for the last client.
+    if args.training_seed is not None and not 0 <= args.training_seed <= 2**32 - args.n_clients:
+        parser.error("--training_seed must be nonnegative and fit in 32 bits after adding the client offset")
+    if args.max_grad_norm is not None and (not math.isfinite(args.max_grad_norm) or args.max_grad_norm <= 0):
+        parser.error("--max_grad_norm must be finite and positive")
+    return args
 
 
 def main():
@@ -65,14 +85,30 @@ def main():
     job_name = args.name if args.name else f"cifar10_fedavg_alpha{alpha}"
 
     print(f"Running FedAvg ({num_rounds} rounds) with alpha = {alpha} and {n_clients} clients")
+    print(
+        f"partition_seed={args.partition_seed} training_seed={args.training_seed} "
+        f"lr={lr} max_grad_norm={args.max_grad_norm}"
+    )
 
     if alpha > 0.0:
         print(f"Preparing CIFAR10 and doing data split with alpha = {alpha}")
         train_idx_root = split_and_save(
-            num_sites=n_clients, alpha=alpha, split_dir_prefix="/tmp/cifar10_splits/cifar10_fedavg"
+            num_sites=n_clients,
+            alpha=alpha,
+            seed=args.partition_seed,
+            split_dir_prefix="/tmp/cifar10_splits/cifar10_fedavg",
         )
     else:
         raise ValueError("Alpha must be greater than 0 for federated settings")
+
+    train_args = (
+        f"--train_idx_root {train_idx_root} --num_workers {num_workers} --lr {lr} "
+        f"--batch_size {batch_size} --aggregation_epochs {aggregation_epochs}"
+    )
+    if args.training_seed is not None:
+        train_args += f" --training_seed {args.training_seed}"
+    if args.max_grad_norm is not None:
+        train_args += f" --max_grad_norm {args.max_grad_norm}"
 
     recipe = FedAvgRecipe(
         name=job_name,
@@ -80,7 +116,7 @@ def main():
         num_rounds=num_rounds,
         model=ModerateCNN(),
         train_script=os.path.join(os.path.dirname(__file__), "client.py"),
-        train_args=f"--train_idx_root {train_idx_root} --num_workers {num_workers} --lr {lr} --batch_size {batch_size} --aggregation_epochs {aggregation_epochs}",
+        train_args=train_args,
         aggregator_data_kind=DataKind.WEIGHT_DIFF,
     )
     add_experiment_tracking(recipe, tracking_type="tensorboard")
