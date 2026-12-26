@@ -9,7 +9,10 @@ NVIDIA FLARE will provide built-in federated statistics operators (controllers a
 
 At each client site, we could have one or more datasets (such as "train" and "test" datasets); each dataset may have many features. For each feature in the dataset, we will calculate the statistics and then combine them to produce global statistics for all the numeric features. The output would be complete statistics for all datasets in clients and global.
 
-The statistics here are commonly used statistics: count, sum, mean, std_dev and histogram for the numerical features. The max, min are not included as it might violate the client's data privacy. Median is not included due to the complexity of the algorithms. If the statistics sum and count are selected, the mean will be calculated with count and sum.
+For numerical features, FedStats computes counts, sums, means, standard
+deviations and histograms. When you select both sum and count, FedStats
+uses them to calculate the mean. The site's privacy policy applies to
+reported bounds such as ``min`` and ``max``.
 
 Each client implements the selected methods of :class:`~nvflare.app_common.abstract.statistics_spec.Statistics`.
 
@@ -219,14 +222,19 @@ zero at the default four decimal places. Coarser rounding can remove the offset.
 A nonfinite minimum or maximum blocks the result. This adjustment alone provides no
 formal differential privacy guarantee.
 
-The DataFrame generator estimates histogram bounds from finite samples.
-A site with no finite samples supplies no bounds. The standard controller
-shares each feature's range across datasets. The hierarchical controller
-estimates each dataset's range separately. When an eligible range exists,
-negative and positive infinities still count in the first and last bins.
-Without a finite range, the histogram has no bins. Set a finite ``range`` explicitly to count an infinity-only
-feature. These rules apply only to histograms. Other statistics, such as
-the sum, still use the original data.
+Explicit ``min`` and ``max`` requests use the same first-round bounds as the
+histogram. A configured histogram ``range`` supplies those bounds regardless
+of configuration order. Otherwise, the DataFrame generator estimates
+them from finite samples. When no finite estimate exists, the site logs
+and omits the missing bound. The sum still uses the original data.
+
+The standard controller shares a feature's range across datasets. The
+hierarchical controller estimates each dataset's range separately.
+Even a site without a local estimate can count infinities in the first
+and last bins if another site supplies a range. Without a finite range,
+the histogram has no bins. Set a finite ``range`` to count a feature
+containing only infinities. The histogram uses the configured range
+even when the privacy filter adds noise to the reported bounds.
 
 The absolute offset can dominate a narrow feature range. For example, if values
 span ``[0, 2e-6]``, noise levels of 0.1 to 0.3 move the minimum to between
@@ -256,7 +264,7 @@ Federated statistics includes numerical statistics measures for:
 * histogram
 * quantile
 
-We did not include min, max value to avoid data privacy concerns.
+If you explicitly request ``min`` or ``max``, the report uses the available bounds described under **AddNoiseToMinMax**.
 
 Quantiles
 ~~~~~~~~~

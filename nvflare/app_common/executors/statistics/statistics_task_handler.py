@@ -126,6 +126,11 @@ class StatisticsTaskHandler(TaskHandler):
                     value = fn(ds_name, feature.feature_name, tm, shareable, fl_ctx)
                     # A site without a finite bound can still count on the grid supplied in round two.
                     if value is None and tm.name in (StC.STATS_MIN, StC.STATS_MAX):
+                        self.log_info(
+                            fl_ctx,
+                            f"Skipping {tm.name} for dataset '{ds_name}', feature '{feature.feature_name}' "
+                            "because no finite bound is available.",
+                        )
                         continue
                     statistics_result[tm.name][ds_name][feature.feature_name] = value
                 except Exception as e:

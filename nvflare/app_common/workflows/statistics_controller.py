@@ -529,31 +529,19 @@ class StatisticsController(Controller):
 
     @staticmethod
     def _get_target_statistics(statistic_configs: dict, ordered_statistics: list) -> List[StatisticConfig]:
-        # make sure the execution order of the statistics calculation
-
+        """Select this round's statistics and request each histogram bound once."""
         targets = []
-        if statistic_configs:
-            for metric in statistic_configs:
-                # if target statistic has histogram, we are not in 2nd statistic task
-                # we only need to estimate the global min/max if we have histogram statistic,
-                # If the user provided the global min/max for a specified feature, then we do nothing
-                # if the user did not provide the global min/max for the feature, then we need to ask
-                # client to provide the local estimated min/max for that feature.
-                # then we used the local estimate min/max to estimate global min/max.
-                # to do that, we calculate the local min/max in 1st statistic task.
-                # in all cases, we will still send the STATS_MIN/MAX tasks, but client executor may or may not
-                # delegate to stats generator to calculate the local min/max depends on if the global bin ranges
-                # are specified. to do this, we send over the histogram configuration when calculate the local min/max
-                if metric == StC.STATS_HISTOGRAM and metric not in ordered_statistics:
-                    targets.append(StatisticConfig(StC.STATS_MIN, statistic_configs[StC.STATS_HISTOGRAM]))
-                    targets.append(StatisticConfig(StC.STATS_MAX, statistic_configs[StC.STATS_HISTOGRAM]))
-
-                if metric == StC.STATS_STDDEV and metric in ordered_statistics:
+        for metric, config in (statistic_configs or {}).items():
+            if metric == StC.STATS_HISTOGRAM and metric not in ordered_statistics:
+                # Explicit min/max share these bounds. An empty target must never replace a configured range.
+                targets.append(StatisticConfig(StC.STATS_MIN, config))
+                targets.append(StatisticConfig(StC.STATS_MAX, config))
+            elif metric in ordered_statistics:
+                if metric in (StC.STATS_MIN, StC.STATS_MAX) and StC.STATS_HISTOGRAM in statistic_configs:
+                    continue
+                if metric == StC.STATS_STDDEV:
                     targets.append(StatisticConfig(StC.STATS_VAR, {}))
-
-                for rm in ordered_statistics:
-                    if rm == metric:
-                        targets.append(StatisticConfig(metric, statistic_configs[metric]))
+                targets.append(StatisticConfig(metric, config))
         return targets
 
     def _prepare_inputs(self, statistic_task: str) -> Shareable:

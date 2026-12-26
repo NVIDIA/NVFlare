@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -33,8 +35,12 @@ from nvflare.fuel.utils import fobs
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_histogram_estimation_uses_only_finite_samples(isolated_fobs, reverse):
+@pytest.mark.parametrize("explicit_bounds", [None, "first", "last"])
+def test_histogram_estimation_uses_only_finite_samples(isolated_fobs, reverse, explicit_bounds):
     config = {"count": {}, "histogram": {"*": {"bins": 2}, "fixed": {"bins": 1, "range": [-1, 1]}}}
+    if explicit_bounds:
+        bounds = {"min": {}, "max": {}}
+        config = bounds | config if explicit_bounds == "first" else config | bounds
     controller = StatisticsController(config, writer_id="writer")
     # Fix the noise level so the first round must expand [-2, 2] to [-2.5, 2.5].
     cleansers = [MinCountCleanser(10), AddNoiseToMinMax(0.25, 0.25), HistogramBinsCleanser(10)]
@@ -78,6 +84,31 @@ def test_histogram_estimation_uses_only_finite_samples(isolated_fobs, reverse):
     assert stats["histogram"]["test"]["x"].bins == [Bin(-np.inf, 0, 40), Bin(0, np.inf, 40)]
     assert histograms["unbounded"].bins == []
     assert histograms["fixed"].bins == [Bin(-1, np.inf, 140)]
+    if explicit_bounds:
+        report = controller._combine_all_statistics()
+        assert report["fixed"]["min"][StC.GLOBAL]["train"] == -1.25
+        assert report["fixed"]["max"][StC.GLOBAL]["train"] == 1.25
+        assert "min" not in report["unbounded"] and "max" not in report["unbounded"]
+        first_round = controller._prepare_inputs(StC.STATS_1st_STATISTICS)
+        names = [t.name for t in fobs.loads(first_round[StC.STATS_TARGET_STATISTICS])]
+        assert names.count("min") == names.count("max") == 1
+
+
+def test_explicit_bounds_explain_missing_estimates(isolated_fobs, caplog):
+    generator = DFStatisticsCore()
+    generator.data = {"train": pd.DataFrame({"missing": [np.nan, np.nan], "infinite": [-np.inf, np.inf], "x": [1, 2]})}
+    handler = StatisticsTaskHandler("stats")
+    handler.stats_generator = generator
+    controller = StatisticsController({"min": {}, "max": {}}, writer_id="writer")
+    inputs = controller._prepare_inputs(StC.STATS_1st_STATISTICS)
+    with caplog.at_level(logging.INFO):
+        result = handler.execute_task(StC.FED_STATS_TASK, inputs, FLContext(), Signal())
+    stats = fobs.loads(result[StC.STATS_1st_STATISTICS])
+    assert stats["min"]["train"] == {"x": 1}
+    assert stats["max"]["train"] == {"x": 2}
+    for name in ("missing", "infinite"):
+        for metric in ("min", "max"):
+            assert f"Skipping {metric} for dataset 'train', feature '{name}' because no finite bound" in caplog.text
 
 
 @pytest.mark.parametrize("values", [[np.nan], [np.inf], [-np.inf], [-np.inf, np.nan, np.inf]])
