@@ -29,6 +29,18 @@ def _to_python_scalar(value):
     return value.item() if isinstance(value, np.generic) else value
 
 
+def _for_reduction(series):
+    # Subtracting a Python float from a low-precision Series can round the
+    # global mean before centering. Widen before the arithmetic, not after it.
+    dtype = getattr(series, "dtype", None)
+    if isinstance(dtype, pd.SparseDtype):
+        if dtype.subtype.kind == "f" and dtype.subtype.itemsize < 8:
+            return series.astype(pd.SparseDtype(np.float64, dtype.fill_value))
+    elif pd.api.types.is_float_dtype(dtype) and getattr(dtype, "itemsize", 8) < 8:
+        return series.astype(np.float64)
+    return series
+
+
 class DFStatisticsCore(Statistics, ABC):
     def __init__(self, max_bin=None):
         # assumption: the data can be loaded and cached in the memory
@@ -53,7 +65,7 @@ class DFStatisticsCore(Statistics, ABC):
 
     def sum(self, dataset_name: str, feature_name: str) -> float:
         df: pd.DataFrame = self.data[dataset_name]
-        return _to_python_scalar(df[feature_name].sum())
+        return _to_python_scalar(_for_reduction(df[feature_name]).sum())
 
     def mean(self, dataset_name: str, feature_name: str) -> float:
 
@@ -63,14 +75,14 @@ class DFStatisticsCore(Statistics, ABC):
 
     def stddev(self, dataset_name: str, feature_name: str) -> float:
         df = self.data[dataset_name]
-        return _to_python_scalar(df[feature_name].std())
+        return _to_python_scalar(_for_reduction(df[feature_name]).std())
 
     def variance_with_mean(
         self, dataset_name: str, feature_name: str, global_mean: float, global_count: float
     ) -> float:
         df = self.data[dataset_name]
-        tmp = (df[feature_name] - global_mean) * (df[feature_name] - global_mean)
-        variance = tmp.sum() / (global_count - 1)
+        centered = _for_reduction(df[feature_name]) - global_mean
+        variance = (centered * centered).sum() / (global_count - 1)
         return _to_python_scalar(variance)
 
     def histogram(
