@@ -24,6 +24,7 @@ from nvflare.app_common.abstract.learnable import Learnable
 from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
+from nvflare.app_common.utils.fl_model_utils import restore_batch_count
 from nvflare.security.logging import secure_format_exception
 
 
@@ -252,7 +253,7 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
                         value = value.detach().cpu()
                     else:
                         value = torch.as_tensor(value)
-                weights[key] = base_value + value
+                weights[key] = restore_batch_count(key, base_value, base_value + value, value)
                 n_fedavg += 1
 
         self.log_info(

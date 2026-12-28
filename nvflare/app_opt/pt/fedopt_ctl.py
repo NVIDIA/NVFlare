@@ -18,6 +18,7 @@ from typing import Union
 import torch
 
 from nvflare.app_common.abstract.fl_model import FLModel
+from nvflare.app_common.utils.fl_model_utils import restore_batch_count
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.security.logging import secure_format_exception
 
@@ -156,7 +157,8 @@ class FedOpt(FedAvg):
         n_fedavg = 0
         for key, value in model_diff.items():
             if key not in updated_params:
-                weights[key] = global_model.params[key] + value
+                old_value = global_model.params[key]
+                weights[key] = restore_batch_count(key, old_value, old_value + value, value)
                 n_fedavg += 1
 
         self.info(
