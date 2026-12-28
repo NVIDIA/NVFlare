@@ -172,6 +172,8 @@ We plot the RMSE and Pearson Coefficients for different downstream tasks (lower 
 
 Pearson Coefficients closer to 1.0 would indicate a direct positive correlation between the ground truth and predicted values. It can be observed that several downstream tasks are challenging for the 120M and only achieve low correlation scores. See the [FLAb paper](https://www.biorxiv.org/content/10.1101/2024.01.13.575504v1) for comparison. However, the FedAvg experiment shows benefits for several downstream tasks.
 
+Pearson's r is invariant to scale, so a nearly constant prediction head can still report a high correlation. The clients therefore also log `PredStd`, `LabelStd`, `SpreadRatio` (`PredStd / LabelStd`), and `PearsonValid` next to each `Pearson` scalar. `PearsonValid` is `1` when the spread ratio is at least `MIN_SPREAD_RATIO = 0.01` and `0` otherwise. A `PearsonValid` value of `0` means the predictions are effectively constant relative to the labels (or the spread is undefined), so the correlation should not be interpreted on its own.
+
 > Note, by default, we smooth the training curves with a smoothing window of 30 (controlled by the `smoothing_window` argument).
 
 ### Root Mean Squared Error
