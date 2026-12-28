@@ -106,18 +106,20 @@ def test_synthesis_rejects_discarded_losses_without_updating_pool_or_history(tin
 
     monkeypatch.setattr(dfkd.F, "cross_entropy", invalid_loss)
     _, metrics = reviver.revive(base, teachers, current_version=0)
-    assert not metrics["synthesis_performed"]
+    assert metrics["synthesis_performed"] and "synthesis_loss" not in metrics
     assert not reviver.meta_optimizer.state and len(reviver.pool) == 0
     assert not any(reviver._loss_windows.values())
 
     monkeypatch.setattr(dfkd.F, "cross_entropy", cross_entropy)
     _, metrics = reviver.revive(base, teachers, current_version=0)
-    assert metrics["synthesis_performed"] and len(reviver.pool) == 2
+    assert metrics["synthesis_performed"] and "synthesis_loss" in metrics
+    assert len(reviver.pool) == 2
 
     # The objective is finite, but sqrt at zero has an infinite derivative.
     monkeypatch.setattr(dfkd.F, "cross_entropy", lambda logits, *args, **kwargs: 1 + (logits[:, 0] * 0).sqrt())
     _, metrics = reviver.revive(base, teachers, current_version=0)
-    assert not metrics["synthesis_performed"] and len(reviver.pool) == 2
+    assert metrics["synthesis_performed"] and "synthesis_loss" not in metrics
+    assert len(reviver.pool) == 2
     assert len(reviver._loss_windows["one_hot"]) == 1
     assert all(state["step"].item() == 1 for state in reviver.meta_optimizer.state.values())
 

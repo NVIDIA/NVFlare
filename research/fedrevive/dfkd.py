@@ -15,6 +15,7 @@
 """Server-only DFKD implementation for the FedRevive CIFAR-10 experiment."""
 
 import logging
+import math
 import os
 import time
 from collections import Counter
@@ -336,12 +337,12 @@ class DFKDReviver:
         self._loss_windows = {name: [] for name in ("feature", "one_hot", "adversarial", "kd")}
 
     def _stabilize(self, loss: torch.Tensor, name: str, step_losses: dict[str, float]) -> torch.Tensor:
-        if not torch.isfinite(loss):
+        value = loss.item()
+        if not math.isfinite(value):
             # A zero gradient into an invalid graph can still become NaN upstream.
             logger.warning("Discarding non-finite FedRevive %s loss", name)
             return loss.new_zeros(())
         values = self._loss_windows[name]
-        value = loss.item()
         if len(values) >= 10:
             mean = sum(values) / len(values)
             if mean > 0 and value > 3 * mean:
@@ -459,7 +460,7 @@ class DFKDReviver:
             _step_with_finite_gradients(self.meta_optimizer, "meta-generator")
             self.pool.add(best_inputs, targets)
             components["synthesis_loss"] = best_cost
-        components.update({"synthesis_performed": best_inputs is not None, "synthesis_time": time.time() - started})
+        components["synthesis_time"] = time.time() - started
         return components
 
     def revive(
@@ -481,6 +482,7 @@ class DFKDReviver:
 
         if self.config.should_generate(current_version):
             metrics = self._synthesize(teachers, distributions, self.student_model)
+            metrics["synthesis_performed"] = True
         else:
             # The periodic configuration reuses the bounded synthetic pool
             # between generator updates while still performing KD for every
