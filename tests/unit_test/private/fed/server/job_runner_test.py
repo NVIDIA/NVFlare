@@ -2515,3 +2515,36 @@ def test_real_storage_corruption_after_admission_releases_reservation(tmp_path, 
     assert not runner._pending_failed_jobs
     assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
     runner._deploy_job.assert_not_called()
+
+
+def test_post_deployment_read_failure_does_not_repeat_deployment(storage_fault_scheduler, monkeypatch):
+    runner, manager, store, engine, ctx, _, bad, flags = storage_fault_scheduler
+    flags["denied"] = False
+    flags["read_denied"] = False
+    get_meta = store.get_meta
+
+    def read(uri):
+        if flags["read_denied"] and uri.endswith(bad):
+            raise StorageException("temporary read failure")
+        return get_meta(uri)
+
+    monkeypatch.setattr(store, "get_meta", read)
+
+    def deploy(job, sites, context):
+        flags["read_denied"] = True
+        return job.job_id, []
+
+    runner._deploy_job.side_effect = deploy
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert bad in runner._pending_failed_jobs
+    runner._deploy_job.assert_called_once()
+    runner._start_run.assert_not_called()
+    engine.cancel_client_resources.assert_called_once()
+    assert not runner._starting_jobs
+
+    flags["read_denied"] = False
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
+    runner._deploy_job.assert_called_once()
+    runner._start_run.assert_not_called()

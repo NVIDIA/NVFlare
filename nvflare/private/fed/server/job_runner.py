@@ -1064,14 +1064,9 @@ class JobRunner(FLComponent):
         custom managers without that optional check retain the retry safely.
         """
         with self._get_job_start_lock(job_id):
-            job = job_manager.get_job(job_id, fl_ctx)
+            job = self._load_job_for_status(job_manager, job_id, fl_ctx)
             if job is None:
-                try:
-                    if job_manager.job_exists(job_id, fl_ctx) is False:
-                        return
-                except NotImplementedError:
-                    pass
-                raise StorageException(f"Cannot read failed job {job_id} to persist its status")
+                return
             if job.meta.get(JobMetaKey.STATUS) != RunStatus.FINISHED_ABORTED:
                 job_manager.set_status(job_id, status, fl_ctx)
             if deploy_detail:
@@ -1153,8 +1148,27 @@ class JobRunner(FLComponent):
             self.log_exception(fl_ctx, f"Failed to cancel resources for job {job_id}")
 
     @staticmethod
+    def _load_job_for_status(job_manager, job_id, fl_ctx):
+        """Distinguish an unreadable job from confirmed deletion at every status reload.
+
+        get_job() can hide a storage read error by returning None. After deployment,
+        treating that as a status change would skip failure persistence and allow
+        the still-SUBMITTED job to deploy again once reads recover. Raise instead
+        so the startup handler retains the failed attempt for persistence retry.
+        """
+        job = job_manager.get_job(job_id, fl_ctx)
+        if job is not None:
+            return job
+        try:
+            if job_manager.job_exists(job_id, fl_ctx) is False:
+                return None
+        except NotImplementedError:
+            pass
+        raise StorageException(f"Cannot read job {job_id} to check its status")
+
+    @staticmethod
     def _check_job_status(job_manager, job_id, job_run_status, fl_ctx: FLContext):
-        reload_job = job_manager.get_job(job_id, fl_ctx)
+        reload_job = JobRunner._load_job_for_status(job_manager, job_id, fl_ctx)
         return reload_job is None or reload_job.meta.get(JobMetaKey.STATUS) != job_run_status
 
     def stop(self):
