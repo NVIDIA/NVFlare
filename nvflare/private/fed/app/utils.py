@@ -50,7 +50,11 @@ def _parent_process_alive(parent_pid, direct_parent):
     if os.name != "posix":
         return psutil.pid_exists(parent_pid)
     # Some launchers (for example torchrun) insert an intermediate parent.
-    # Signal 0 checks PID existence without reading procfs or sending a signal.
+    # Despite its name, kill(pid, 0) does not kill or deliver a signal to the process.
+    # Signal 0 asks the kernel to check PID existence and signalling permission,
+    # without reading procfs: success means the process exists and is signalable;
+    # ProcessLookupError means it is gone; PermissionError means it exists but
+    # cannot be signalled. Treat that permission denial as alive, not parent loss.
     try:
         os.kill(parent_pid, 0)
     except ProcessLookupError:
