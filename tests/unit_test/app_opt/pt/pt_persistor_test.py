@@ -669,3 +669,21 @@ def test_pt_named_retrieval_observes_only_the_selected_file(tmp_path, model_audi
     assert "private-" not in serialized_records
     assert str(tmp_path) not in serialized_records
     assert all("621" not in record.get("message", "") for record in records)
+
+
+@pytest.mark.parametrize("conversion", [None, True, False])
+def test_conversion_without_recipe_keeps_legacy_default(tmp_path, conversion):
+    import numpy as np
+    import torch
+
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "weights.pt"
+    torch.save({"weight": torch.tensor([3.0])}, checkpoint)
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=str(checkpoint),
+        load_device="cpu",
+        **({} if conversion is None else {"allow_numpy_conversion": conversion}),
+    )
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], torch.Tensor if conversion is False else np.ndarray)

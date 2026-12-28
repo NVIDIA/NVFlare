@@ -399,7 +399,10 @@ class FedJobConfig:
                 shutil.copy(src_path, dest_file)
             else:
                 # this is a dir
-                shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
+                ignore = (
+                    None if app_folder_type == "config" else shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+                )
+                shutil.copytree(src_path, dest_path, dirs_exist_ok=True, ignore=ignore)
 
     def _copy_ext_scripts(self, custom_dir, ext_scripts, ext_script_destinations=None):
         ext_script_destinations = ext_script_destinations or {}
@@ -455,7 +458,9 @@ class FedJobConfig:
 
     def _copy_ext_dirs(self, custom_dir, app_config: BaseAppConfig):
         for dir in app_config.ext_dirs:
-            shutil.copytree(dir, custom_dir, dirs_exist_ok=True)
+            shutil.copytree(
+                dir, custom_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            )
 
     def _get_relative_script(self, script):
         script_path = self._resolved_path(script)

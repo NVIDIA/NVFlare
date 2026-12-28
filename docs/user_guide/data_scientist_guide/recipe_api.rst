@@ -158,6 +158,57 @@ perform additional evaluations. With ``NumpyFedAvgRecipe``, enabling
 ``evaluate_final_model`` makes the client script answer cross-site validation
 tasks too. The recipe omits the synthetic ``NPValidator``.
 
+Best and final checkpoints
+--------------------------
+
+Standard FedAvg recipes configure ``IntimeModelSelector`` by default, using
+``key_metric="accuracy"`` and maximizing it unless another direction is configured.
+Clients must report the corresponding validation metric. With the default
+PyTorch persistor and ``stop_cond=None``, the checkpoints have different purposes:
+
+* ``FL_global_model.pt`` holds the latest saved global model and, after normal
+  completion, the final aggregate.
+* ``best_FL_global_model.pt`` holds the global model selected using the reported
+  validation metrics. A best checkpoint is written only when selection succeeds.
+
+In the usual evaluate-before-training client loop, the reported metrics describe
+the global model received at the start of a round. They do not describe the new
+aggregate produced after that round. The selector skips round zero because its
+metrics describe the initial model, before any federated aggregation.
+
+By default, a one-round run can produce ``FL_global_model.pt`` without producing
+``best_FL_global_model.pt``. In longer runs, the last round's metrics still
+describe the preceding global model. Set ``evaluate_final_model=True`` to let
+the selector consider the final aggregate as well. A separate cross-site
+evaluation reports performance without updating the training-time selector.
+
+With ``stop_cond`` configured, FedAvg saves only models that improve its stopping
+metric, so ``FL_global_model.pt`` can retain an earlier aggregate rather than the
+last aggregate produced.
+
+PyTorch persistor conversion
+----------------------------
+
+For a supplied ``PTFileModelPersistor``, the PyTorch ``FedAvgRecipe`` configures
+an unspecified ``allow_numpy_conversion`` setting to match
+``server_expected_format``: PyTorch exchange preserves tensors, and NumPy
+exchange enables conversion. Explicit ``True`` or ``False`` values are respected.
+For example::
+
+   persistor = PTFileModelPersistor(source_ckpt_file_full_name="/models/initial.pt")
+   recipe = FedAvgRecipe(
+       name="training",
+       min_clients=2,
+       train_script="client.py",
+       model_persistor=persistor,
+       server_expected_format=ExchangeFormat.PYTORCH,
+   )
+
+The resulting persistor preserves tensors without requiring
+``allow_numpy_conversion=False``. Other custom persistor types retain their own
+conversion policy. When used outside a recipe, ``PTFileModelPersistor`` continues
+to enable NumPy conversion by default.
+
 Recipe Execution
 ----------------
 
@@ -231,14 +282,28 @@ not use them to replace generated ``components``, ``workflows``, or
 
 File packaging helpers:
 
-``recipe.add_client_file(file_path, clients=None)``
+``recipe.add_client_file(file_path, clients=None, *, dest_dir=None)``
    Bundle a file or directory into generated client app packages.
 
-``recipe.add_server_file(file_path)``
+``recipe.add_server_file(file_path, *, dest_dir=None)``
    Bundle a file or directory into the generated server app package.
 
-For Python files, job export performs best-effort discovery of locally
-resolvable imports and includes discovered modules in the same target app.
+By default, adding a directory copies its contents directly into ``custom``.
+To preserve an importable package root, set ``dest_dir`` to its package name::
+
+   recipe.add_client_file("src/my_package", dest_dir="my_package")
+   recipe.add_server_file("src/my_package", dest_dir="my_package")
+
+Both calls produce ``custom/my_package/`` with nested source files and resources
+intact. ``dest_dir`` must be relative and must not contain ``..`` path segments.
+Directory copies into ``custom`` exclude ``__pycache__``, ``*.pyc``, and ``*.pyo``;
+this also applies when ``dest_dir`` is omitted. Explicitly added individual files
+are copied as requested.
+
+With ``dest_dir`` omitted, Python file export performs best-effort discovery of
+locally resolvable imports and includes discovered modules in the same target
+app. An explicit ``dest_dir`` copies the supplied file or directory as a resource
+without scanning imports; include all required dependencies yourself.
 
 For a registered Python entry script, discovery follows the module names used
 by its imports:

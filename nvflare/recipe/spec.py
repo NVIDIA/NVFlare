@@ -28,6 +28,7 @@ from nvflare.fuel.utils.secret_utils import (
 )
 from nvflare.job_config.api import FedJob
 from nvflare.job_config.defs import FilterType
+from nvflare.job_config.file_source import FileSource
 from nvflare.recipe import _args, _run_summary
 
 # Preserve the existing public default while keeping argument handling private.
@@ -466,7 +467,7 @@ class Recipe(ABC):
         warn_on_unsupported_secret_ref_keys(config, context="add_client_config config")
         self._add_to_client_apps(config, clients=clients)
 
-    def add_client_file(self, file_path: str, clients: Optional[List[str]] = None):
+    def add_client_file(self, file_path: str, clients: Optional[List[str]] = None, *, dest_dir: Optional[str] = None):
         """Add a file or directory to client apps.
 
         The file will be added to the client's custom directory and bundled with the job.
@@ -475,6 +476,10 @@ class Recipe(ABC):
         Args:
             file_path: Path to the file or directory to add to clients.
             clients: Optional list of specific client names. If None, applies to all clients.
+            dest_dir: Relative destination within custom. Directory contents are copied into it;
+                use the package name to preserve its root (e.g. dest_dir="my_package"). If omitted,
+                existing placement and Python import scanning are preserved. Directory copies exclude
+                __pycache__, *.pyc, and *.pyo. Explicit destinations copy resources without import scanning.
 
         Raises:
             TypeError: If file_path is not a string.
@@ -489,7 +494,7 @@ class Recipe(ABC):
         if not isinstance(file_path, str):
             raise TypeError(f"file_path must be a str, got {type(file_path).__name__}")
 
-        self._add_to_client_apps(file_path, clients=clients)
+        self._add_to_client_apps(self._prepare_file_source(file_path, dest_dir), clients=clients)
 
     def add_server_output_filter(self, filter: Filter, tasks: str | list[str] | None = None):
         """Add a filter to the server for outgoing tasks to clients.
@@ -536,7 +541,7 @@ class Recipe(ABC):
         warn_on_unsupported_secret_ref_keys(config, context="add_server_config config")
         self._job.to_server(config)
 
-    def add_server_file(self, file_path: str):
+    def add_server_file(self, file_path: str, *, dest_dir: Optional[str] = None):
         """Add a file or directory to server app.
 
         The file will be added to the server's custom directory and bundled with the job.
@@ -544,6 +549,10 @@ class Recipe(ABC):
 
         Args:
             file_path: Path to the file or directory to add to server.
+            dest_dir: Relative destination within custom. Directory contents are copied into it;
+                use the package name to preserve its root (e.g. dest_dir="my_package"). If omitted,
+                existing placement and Python import scanning are preserved. Directory copies exclude
+                __pycache__, *.pyc, and *.pyo. Explicit destinations copy resources without import scanning.
 
         Raises:
             TypeError: If file_path is not a string.
@@ -555,7 +564,17 @@ class Recipe(ABC):
         if not isinstance(file_path, str):
             raise TypeError(f"file_path must be a str, got {type(file_path).__name__}")
 
-        self._job.to_server(file_path)
+        self._job.to_server(self._prepare_file_source(file_path, dest_dir))
+
+    @staticmethod
+    def _prepare_file_source(file_path: str, dest_dir: Optional[str]):
+        if dest_dir is None:
+            return file_path
+        if not isinstance(dest_dir, str):
+            raise TypeError(f"dest_dir must be a str, got {type(dest_dir).__name__}")
+        if ".." in dest_dir.replace("\\", "/").split("/"):
+            raise ValueError("dest_dir must not contain parent directory traversal")
+        return FileSource(file_path, dest_dir=dest_dir)
 
     @staticmethod
     def _get_full_class_name(obj):

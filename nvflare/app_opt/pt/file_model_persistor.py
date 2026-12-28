@@ -48,7 +48,7 @@ class PTFileModelPersistor(ModelPersistor):
         source_ckpt_file_full_name: Optional[str] = None,
         filter_id: Optional[str] = None,
         load_weights_only: bool = True,
-        allow_numpy_conversion: bool = True,
+        allow_numpy_conversion: Optional[bool] = None,
         load_device: Optional[str] = None,
     ):
         """Persist pytorch-based model to/from file system.
@@ -108,9 +108,10 @@ class PTFileModelPersistor(ModelPersistor):
             load_weights_only: Indicates whether torch's unpickler should be restricted to loading only tensors, primitive types, dictionaries
                 and any types added via :func:`torch.serialization.add_safe_globals`. Defaults to True (safe mode). Set to False
                 for legacy checkpoints that require full unpickling (pre-PyTorch 2.6 behavior).
-            allow_numpy_conversion (bool): If set to True, enables conversion between PyTorch tensors and NumPy arrays.
-                PyTorch tensors will be converted to NumPy arrays during 'load_model',
-                and NumPy arrays will be converted to PyTorch tensors during 'save_model'. Defaults to True.
+            allow_numpy_conversion (bool, optional): If True, converts PyTorch tensors to NumPy arrays during
+                'load_model' and NumPy arrays to PyTorch tensors during 'save_model'. If omitted, a PyTorch
+                recipe can choose the default based on its exchange format. Outside a recipe, defaults to
+                enabling conversion. Explicit True or False values are preserved by the recipe.
             load_device: Optional torch device for loading the initial checkpoint. Defaults to None, which loads on
                 cuda:0 when CUDA is available, otherwise cpu.
         Raises:
@@ -139,6 +140,15 @@ class PTFileModelPersistor(ModelPersistor):
         # Note: We don't validate existence here because the checkpoint path may be
         # a server-side path that doesn't exist on the job submission machine.
         # Existence is validated at runtime in load_model() when the job executes.
+
+    def set_default_numpy_conversion(self, allow_numpy_conversion: bool):
+        """Set the conversion default when the constructor did not specify a policy.
+
+        Recipes call this before registering the persistor so that the resolved policy
+        is included in the exported job. Explicit constructor settings are preserved.
+        """
+        if self._allow_numpy_conversion is None:
+            self._allow_numpy_conversion = allow_numpy_conversion
 
     def _initialize(self, fl_ctx: FLContext):
         app_root = fl_ctx.get_prop(FLContextKey.APP_ROOT)
@@ -327,7 +337,9 @@ class PTFileModelPersistor(ModelPersistor):
             self.default_train_conf = {"train": {"model": type(self.model).__name__}}
 
         self.persistence_manager = PTModelPersistenceFormatManager(
-            data, default_train_conf=self.default_train_conf, allow_numpy_conversion=self._allow_numpy_conversion
+            data,
+            default_train_conf=self.default_train_conf,
+            allow_numpy_conversion=self._allow_numpy_conversion is not False,
         )
         return self.persistence_manager.to_model_learnable(self.exclude_vars)
 
@@ -432,7 +444,9 @@ class PTFileModelPersistor(ModelPersistor):
                 self, "file_read", torch.load, location, map_location=device, weights_only=self.load_weights_only
             )
             persistence_manager = PTModelPersistenceFormatManager(
-                data, default_train_conf=self.default_train_conf, allow_numpy_conversion=self._allow_numpy_conversion
+                data,
+                default_train_conf=self.default_train_conf,
+                allow_numpy_conversion=self._allow_numpy_conversion is not False,
             )
             return persistence_manager.to_model_learnable(self.exclude_vars)
         except Exception:

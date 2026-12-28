@@ -21,7 +21,9 @@ from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+import torch
 import torch.nn as nn
 
 from nvflare.apis.dxo import DataKind
@@ -1544,3 +1546,39 @@ class TestNumpyFedAvgRecipeInitialCkpt:
 
         assert recipe._np_initial_ckpt == "/abs/path/to/model.npy"
         assert recipe._np_model is None
+
+
+@pytest.mark.parametrize("exchange_format", ["pytorch", "numpy"])
+@pytest.mark.parametrize("conversion", [None, True, False])
+def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_format, conversion):
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+    from nvflare.client.config import ExchangeFormat
+
+    train_script = tmp_path / "train.py"
+    train_script.write_text("# training script\n")
+    checkpoint = tmp_path / "initial.pt"
+    torch.save({"weight": torch.tensor([1.0, 2.0])}, checkpoint)
+    expected_conversion = conversion if conversion is not None else exchange_format == "numpy"
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=str(checkpoint),
+        load_device="cpu",
+        **({} if conversion is None else {"allow_numpy_conversion": conversion}),
+    )
+    recipe = FedAvgRecipe(
+        name="custom_conversion",
+        min_clients=1,
+        train_script=str(train_script),
+        model_persistor=persistor,
+        server_expected_format=ExchangeFormat.PYTORCH if exchange_format == "pytorch" else ExchangeFormat.NUMPY,
+    )
+    recipe.export(str(tmp_path / "export"))
+    config_path = next((tmp_path / "export").rglob("config_fed_server.json"))
+    components = json.loads(config_path.read_text())["components"]
+    config = next(c for c in components if c["id"] == recipe._job.comp_ids["persistor_id"])
+    assert config["args"].get("allow_numpy_conversion", True) is expected_conversion
+    # Reconstruct the deployed component from the exported arguments, not the recipe object.
+    deployed = PTFileModelPersistor(**config["args"])
+    weights = deployed.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], np.ndarray if expected_conversion else torch.Tensor)
+    np.testing.assert_array_equal(weights["weight"], [1.0, 2.0])

@@ -72,6 +72,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
         model_persistor: Custom model persistor. If None, PTFileModelPersistor will be used.
+            For a supplied PTFileModelPersistor, an unspecified allow_numpy_conversion follows the
+            recipe's exchange format; explicit conversion settings are preserved.
         model_locator: Custom model locator. If None, PTFileModelLocator will be used.
         per_site_config: Deprecated constructor form. New code should call
             ``set_per_site_config(recipe, config)`` immediately after construction.
@@ -234,6 +236,11 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
 
             ckpt_path = resolve_initial_ckpt(self.initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
             self.model_persistor = DiskFedAvgPersistor(ckpt_path)
+
+        from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+        if isinstance(self.model_persistor, PTFileModelPersistor):
+            self.model_persistor.set_default_numpy_conversion(self.server_expected_format != ExchangeFormat.PYTORCH)
 
         persistor_id = setup_custom_persistor(job=job, model_persistor=self.model_persistor)
         if persistor_id:
