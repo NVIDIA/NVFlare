@@ -6,27 +6,20 @@ actual `client.py`, `model.py`, and `prepare_data.py`; only the Recipe options a
 Keep this directory at `advanced/hello-pt-environments` beside `hello-world/hello-pt`. A full source checkout already
 has that layout. `nvflare examples get hello-pt-environments` downloads both catalog entries at those relative paths.
 
-Complete the beginner simulation first so you already understand its training, evaluation, and artifacts:
+From this directory, activate a virtual environment and install the example's requirements.
+Pip keeps an existing compatible NVFlare installation.
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+If you haven't run the beginner example yet, run it once to see the training metrics and saved model.
 
 ```bash
 cd ../../hello-world/hello-pt
-python job.py
+python job.py --log_config progress
 cd ../../advanced/hello-pt-environments
 ```
-
-If you started from a source checkout, install that checkout with its PyTorch
-extra before entering this directory:
-
-```bash
-cd /path/to/NVFlare
-python -m pip install -e ".[PT]"
-cd examples/advanced/hello-pt-environments
-```
-
-If you arrived through `nvflare examples get hello-pt-environments`, keep using
-the revision-matched NVFlare installation and `PT` extra already in that
-environment. Do not install this directory's `requirements.txt` over a local wheel
-or editable NVFlare installation.
 
 ## Compare the three environments
 

@@ -86,39 +86,26 @@ An optional short "What you'll learn" list may follow for teaching examples.
 
 ### 2. Install
 
-1. Recommend a virtual environment.
-2. Get the example: `nvflare examples get <id>` and the folder to enter when
-   the example is in the catalog, and the path in a source checkout.
-3. Install NVFlare with the extra the example needs, for a stable release:
+1. Recommend a virtual environment. For catalog entries, give the
+   `nvflare examples get <id>` command and the folder to enter. The download
+   command requires an existing NVFlare installation with the examples CLI.
+2. For readers who already have the example, start in the example folder.
+   Use one command to install NVFlare and the example dependencies.
 
    ```bash
-   # Stable installation
-   python -m pip install "nvflare[PT]"
+   python -m pip install -r requirements.txt
    ```
 
-   For a source checkout, install that checkout in editable mode so the example
-   and NVFlare revision stay aligned. The editable install runs from the
-   repository root; show the move back to the example folder afterwards, as
-   [Hello PyTorch](hello-world/hello-pt/README.md#install) does:
-
-   ```bash
-   git clone https://github.com/NVIDIA/NVFlare.git
-   cd NVFlare
-   python -m pip install -e ".[PT]"
-   cd examples/hello-world/hello-pt
-   ```
-
-   Link the
-   [installation guide](https://nvflare.readthedocs.io/en/main/installation.html)
-   for local wheels and other options.
-4. Install the example's own dependencies from the example folder:
-   `python -m pip install -r requirements.txt`. Install NVFlare explicitly in
-   the previous step rather than relying on `requirements.txt` for it; a
-   version pin in `requirements.txt` follows
-   [AGENTS.md](../AGENTS.md#main-branch-versioning).
-5. State hardware, container, or account requirements here: GPU type and
-   memory, a framework container (as in Hello TensorFlow), or a Hugging Face
-   token.
+   Declare the minimum compatible NVFlare version and any required extras
+   in the example's `requirements.txt`. Check that it accepts the release
+   that ships the example. Follow the
+   [main branch versioning rules](../AGENTS.md#main-branch-versioning).
+   Keep standalone training inputs independent of NVFlare. Document separate
+   setup for containers or other environments that supply their own runtime.
+3. Link the [installation guide](https://nvflare.readthedocs.io/en/main/installation.html)
+   for local wheels, editable installs and other options.
+4. State hardware, container or account requirements, such as GPU memory,
+   a framework container or a Hugging Face token.
 
 ### 3. Code Structure
 

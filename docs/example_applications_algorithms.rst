@@ -8,7 +8,9 @@ NVIDIA FLARE has several tutorials and examples to help you get started with fed
 
 1. Hello World Examples
 =======================
-Can be run from :github_nvflare_link:`hello_world notebook <examples/hello-world/hello_world.ipynb>`.
+Run the training examples in the :github_nvflare_link:`Hello World notebook
+<examples/hello-world/hello_world.ipynb>` or try the Agent Skills examples in
+Codex or Claude Code.
 
 .. toctree::
   :maxdepth: 1
@@ -31,6 +33,12 @@ Can be run from :github_nvflare_link:`hello_world notebook <examples/hello-world
   * :ref:`Hello TensorFlow <hello_tf_job_api>` - Example image classifier using FedAvg and TensorFlow as the deep learning training frameworks
   * :ref:`Hello HuggingFace <hello_huggingface>` - Qwen SFT/PEFT with the HuggingFace Client API
 
+1.3. Agent Skills
+-----------------
+
+Use :doc:`Hello Agent Skills <hello-world/agent-skills/index>` to convert a
+PyTorch, Lightning, or Hugging Face project to federated learning, or to
+compute federated statistics from CSV files or images.
 
 2. Tutorial Notebooks
 =====================
