@@ -1,3 +1,1 @@
-torch
-torchvision
-tensorboard
+nvflare>=2.10.0.dev0,<2.11
