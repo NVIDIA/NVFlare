@@ -120,7 +120,17 @@ def test_process_frame_task_slices_payload_as_memoryview():
         cm.process_frame_task(sfm_conn, buf_default)
 
         assert len(default_receiver.messages) == 1
-        default_msg = default_receiver.messages[0]
+        tcp_msg = default_receiver.messages[0]
+        assert tcp_msg.headers == headers
+        assert isinstance(tcp_msg.payload, bytearray)
+        assert tcp_msg.payload == payload_bytes
+        tcp_msg.payload.extend(b"!")
+
+        conn.prefers_bytes_payload = True
+        cm.process_frame_task(sfm_conn, buf_default)
+
+        assert len(default_receiver.messages) == 2
+        default_msg = default_receiver.messages[1]
         assert default_msg.headers == headers
         assert isinstance(default_msg.payload, bytes)
         assert default_msg.payload == payload_bytes

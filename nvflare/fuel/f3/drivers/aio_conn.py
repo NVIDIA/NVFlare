@@ -53,6 +53,8 @@ def _release_pending_bytes(n: int):
 
 
 class AioConnection(Connection):
+    prefers_bytes_payload = True
+
     def __init__(
         self,
         connector: ConnectorInfo,

@@ -473,8 +473,10 @@ class ConnManager(ConnMonitor):
                     if prefix.length > PREFIX_LEN + prefix.header_len:
                         if getattr(receiver, "accepts_memoryview", False):
                             payload = mv[PREFIX_LEN + prefix.header_len :]
-                        else:
+                        elif getattr(sfm_conn.conn, "prefers_bytes_payload", False):
                             payload = bytes(mv[PREFIX_LEN + prefix.header_len :])
+                        else:
+                            payload = frame[PREFIX_LEN + prefix.header_len :]
                     else:
                         payload = None
 

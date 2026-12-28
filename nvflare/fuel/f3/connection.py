@@ -66,6 +66,7 @@ class Connection(ABC):
     """FCI connection spec. A connection is used to transfer opaque frames"""
 
     handshake_complete = False
+    prefers_bytes_payload = False
 
     def __init__(self, connector: ConnectorInfo):
         self.name = create_connection_name()
