@@ -1069,7 +1069,7 @@ def test_hello_world_readmes_distinguish_runtime_and_download_requirements():
     examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
     for readme in (examples_root / "README.md", *examples_root.glob("*/README.md")):
         text = " ".join(readme.read_text(encoding="utf-8").split())
-        assert "Node.js" in text and "`npx`" in text, readme
+        assert "Node.js 22.20.0 or later" in text and "`npx`" in text, readme
         assert "Git checkout or source ZIP requires NVFLARE 2.9.0 or later" in text, readme
         assert "standalone download requires NVFLARE 2.10.0 or later" in text, readme
         assert "`nvflare examples get`" in text and "`nvflare examples revision`" in text, readme

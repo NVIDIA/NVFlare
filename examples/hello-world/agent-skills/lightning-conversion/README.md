@@ -8,7 +8,7 @@ it to a two-site NVFLARE FedAvg job.
 ## Install
 
 Use Codex or Claude Code with a Python virtual environment. Install Node.js
-with `npx` to run the skill setup commands.
+22.20.0 or later with `npx` to run the skill setup commands.
 
 - A Git checkout or source ZIP requires NVFLARE 2.9.0 or later.
 - A standalone download requires NVFLARE 2.10.0 or later for
