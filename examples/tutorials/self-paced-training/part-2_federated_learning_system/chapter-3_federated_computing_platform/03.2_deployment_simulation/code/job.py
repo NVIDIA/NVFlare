@@ -52,8 +52,8 @@ def main():
         workspace = args.workspace_root or "/tmp/nvflare/simulation"
         env = SimEnv(num_clients=2, log_config="progress", workspace_root=workspace)
 
-    run = recipe.execute(env)
     try:
+        run = recipe.execute(env)
         result = run.get_result(timeout=300, clean_up=False)
     except KeyboardInterrupt:
         if args.env == "poc":

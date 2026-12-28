@@ -18,9 +18,11 @@ import json
 import re
 import runpy
 import shutil
+import signal
+import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -104,14 +106,46 @@ def test_rejects_invalid_job_options(section, args, message, monkeypatch, capsys
     main.__globals__["create_recipe"].assert_not_called()
 
 
-def test_interrupt_stops_local_poc_and_preserves_workspace(monkeypatch):
+@pytest.mark.parametrize("stage", ["execute", "get_result"])
+def test_interrupt_stops_local_poc_and_preserves_workspace(monkeypatch, stage):
     main = _lesson_main("03.2", monkeypatch)
     monkeypatch.setattr(sys, "argv", ["job.py", "--env", "poc"])
-    run = main.__globals__["create_recipe"].return_value.execute.return_value
-    run.get_result.side_effect = KeyboardInterrupt
+    execute = main.__globals__["create_recipe"].return_value.execute
+    interrupted = execute if stage == "execute" else execute.return_value.get_result
+    interrupted.side_effect = KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         main()
     main.__globals__["PocEnv"].return_value.stop.assert_called_once_with(clean_up=False)
+
+
+def _run_poc_cell(process):
+    notebook = next(PART.glob("chapter-*/03.2_*/*.ipynb"))
+    cells = json.loads(notebook.read_text(encoding="utf-8"))["cells"]
+    source = next("".join(c["source"]) for c in cells if c["id"] == "lesson-007")
+    with patch.object(subprocess, "Popen") as launch:
+        launch.return_value.__enter__.return_value = process
+        exec(source, {"subprocess": subprocess, "sys": sys, "settings": {}})
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_poc_cell_forwards_interrupt_and_waits_for_cleanup(timeout):
+    process = Mock()
+    cleanup = [subprocess.TimeoutExpired("job.py", 90), -9] if timeout else [-2]
+    process.wait.side_effect = [KeyboardInterrupt, *cleanup]
+    with pytest.raises(KeyboardInterrupt):
+        _run_poc_cell(process)
+    expected = [call.wait(), call.send_signal(signal.SIGINT), call.wait(timeout=90)]
+    if timeout:
+        expected.extend([call.kill(), call.wait()])
+    assert process.method_calls == expected
+
+
+def test_poc_cell_propagates_job_failure():
+    process = Mock()
+    process.wait.return_value = 1
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        _run_poc_cell(process)
+    assert exc.value.returncode == 1
 
 
 def test_invalid_last_site_leaves_earlier_monitoring_files_untouched(tmp_path):
