@@ -218,11 +218,27 @@ class ServerFedEventRunner(FedEventRunner):
         """Bind incoming events to the client authenticated by the server's aux transport."""
         client_name = fl_ctx.get_prop(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME)
         peer_name = request.get_peer_prop(ReservedKey.IDENTITY_NAME, None)
+        # Use only receiver-owned fields. log_warning would include the untrusted peer context.
         if not isinstance(peer_name, str) or not peer_name:
+            self.logger.warning(
+                "Rejected federated event with missing or invalid peer name (job=%r, verified_client=%r).",
+                fl_ctx.get_job_id(),
+                client_name,
+            )
             return make_reply(ReturnCode.MISSING_PEER_CONTEXT)
-        if not isinstance(client_name, str) or not client_name.strip() or peer_name != client_name:
-            # The peer context used by log_warning also comes from the unverified request.
-            self.logger.warning("Rejected federated event with unverified client identity.")
+        if not isinstance(client_name, str) or not client_name.strip():
+            self.logger.warning(
+                "Rejected federated event from an unverified sender (job=%r). "
+                "Check the job participant credentials, Cell address and parent connection.",
+                fl_ctx.get_job_id(),
+            )
+            return make_reply(ReturnCode.BAD_PEER_CONTEXT)
+        if peer_name != client_name:
+            self.logger.warning(
+                "Rejected federated event due to a peer name mismatch (job=%r, verified_client=%r).",
+                fl_ctx.get_job_id(),
+                client_name,
+            )
             return make_reply(ReturnCode.BAD_PEER_CONTEXT)
 
         # The posting thread uses a fresh context. Keep the event origin consistent

@@ -50,22 +50,24 @@ def _make_receiver():
 
 
 @pytest.mark.parametrize(
-    "sender, peer, expected",
+    "sender, peer, expected, reason",
     [
-        (None, "site-1", ReturnCode.BAD_PEER_CONTEXT),
-        ("", "site-1", ReturnCode.BAD_PEER_CONTEXT),
-        ("site-2", "site-1", ReturnCode.BAD_PEER_CONTEXT),
-        ("SITE-1", "site-1", ReturnCode.BAD_PEER_CONTEXT),
-        ("site-1", None, ReturnCode.MISSING_PEER_CONTEXT),
-        ("site-1", ["site-1"], ReturnCode.MISSING_PEER_CONTEXT),
+        (None, "site-1", ReturnCode.BAD_PEER_CONTEXT, "unverified sender"),
+        ("", "site-1", ReturnCode.BAD_PEER_CONTEXT, "unverified sender"),
+        ("site-2", "site-1", ReturnCode.BAD_PEER_CONTEXT, "peer name mismatch"),
+        ("site-2", "forged\nlog entry", ReturnCode.BAD_PEER_CONTEXT, "peer name mismatch"),
+        ("SITE-1", "site-1", ReturnCode.BAD_PEER_CONTEXT, "peer name mismatch"),
+        ("site-1", None, ReturnCode.MISSING_PEER_CONTEXT, "missing or invalid peer name"),
+        ("site-1", ["site-1"], ReturnCode.MISSING_PEER_CONTEXT, "missing or invalid peer name"),
     ],
 )
-def test_server_rejects_unbound_sender_before_queueing_or_deduplication(sender, peer, expected):
+def test_server_rejects_unbound_sender_before_queueing_or_deduplication(sender, peer, expected, reason, caplog):
     receiver = ServerFedEventRunner()
     ctx = FLContext()
+    ctx.put(ReservedKey.RUN_NUM, "job-a", private=True, sticky=False)
     ctx.put(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME, sender, private=True, sticky=False)
     event = _make_incoming_event(1.0, "event-1", peer)
-    event.set_header(FedEventHeader.ORIGIN, "site-1")
+    event.set_header(FedEventHeader.ORIGIN, "forged-origin")
 
     with patch("nvflare.widgets.fed_event.threading.Thread") as poster:
         reply = receiver._receive("fed.event", event, ctx)
@@ -74,6 +76,15 @@ def test_server_rejects_unbound_sender_before_queueing_or_deduplication(sender, 
     poster.assert_not_called()
     assert receiver.in_events == []
     assert receiver.received_event_ids == {}
+
+    (warning,) = [r.getMessage() for r in caplog.records if r.name == receiver.logger.name and r.levelname == "WARNING"]
+    assert reason in warning
+    assert "job-a" in warning
+    assert "forged" not in warning
+    if sender:
+        assert sender in warning
+    if isinstance(peer, str):
+        assert peer not in warning
 
 
 @pytest.mark.parametrize("event_id", [None, "event-1"])
