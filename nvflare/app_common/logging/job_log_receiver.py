@@ -36,6 +36,7 @@ from nvflare.app_common.logging.constants import (
 from nvflare.app_common.logging.log_staging import ClientLogStaging, lock_file, private_directory
 from nvflare.app_common.streamers.log_streamer import LogStreamer
 from nvflare.fuel.utils.app_config_utils import get_positive_float_var
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.widgets.widget import Widget
 
 # Cap on the number of (client, job_id) pairs we remember for "log once"
@@ -213,25 +214,26 @@ class JobLogReceiver(Widget):
         client = fl_ctx.get_prop(FLContextKey.CLIENT_NAME)
         if peer_ctx is None or not isinstance(client, str) or peer_ctx.get_identity_name() != client:
             raise ValueError("Log stream identity does not match the authenticated sender")
-        return client, peer_ctx.get_job_id()
+        job_id = peer_ctx.get_job_id()
+        origin = fl_ctx.get_prop(InternalFLContextKey.AUX_MESSAGE_ORIGIN)
+        if not isinstance(origin, str) or not origin:
+            raise ValueError("Log stream job does not match the authenticated origin")
+        if not origin.rpartition(".")[0] or origin.rpartition(".")[2] != job_id:
+            # The active client parent also uploads completed error logs. Its
+            # server-owned site origin may represent multiple jobs; a CJ's may not.
+            engine = fl_ctx.get_engine()
+            getter = getattr(engine, "get_client_from_name", None)
+            registered = getter(client) if callable(getter) else None
+            if registered is None or origin != registered.get_fqcn():
+                raise ValueError("Log stream job does not match the authenticated origin")
+        return client, job_id
 
     def _is_site_allowed_to_stream(self, client_name: str, fl_ctx: FLContext) -> bool:
-        """Look up the registered Client and check its site_config (forwarded
-        from the client's resources.json during registration).
-
-        Default-allow: only an explicit ``allow_log_streaming=False`` in the
-        site_config disables streaming. Missing fields, unknown clients, and
-        unavailable engine all resolve to allowed.
-        """
-        engine = fl_ctx.get_engine()
-        if engine is None:
-            return True
-        getter = getattr(engine, "get_client_from_name", None)
-        if getter is None:
-            return True
-        client = getter(client_name)
+        """Prefer the active site's policy, then the authenticated job snapshot."""
+        getter = getattr(fl_ctx.get_engine(), "get_client_from_name", None)
+        client = getter(client_name) if callable(getter) else None
         if client is None:
-            return True
+            return fl_ctx.get_prop(InternalFLContextKey.JOB_LOG_STREAMING_ALLOWED, True)
         site_config = client.get_site_config() or {}
         return bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
 
@@ -365,19 +367,26 @@ class JobLogReceiver(Widget):
         file_id = LogStreamer.get_file_id(stream_ctx)
         with self._stream_lock:
             state = self._stream_files.get(id(stream_ctx))
+            if stream_ctx.get(_STREAM_ENDED):
+                # A chunk can pass the consumer's closed check just before its stream ends.
+                raise ValueError("Log stream has already ended")
+            if state is not None and (state["client"], state["job_id"]) != (client, job_id):
+                raise ValueError("Log stream owner changed")
+            if not self._is_site_allowed_to_stream(client, fl_ctx):
+                if self._record_unauthorized((client, job_id)):
+                    self.log_error(
+                        fl_ctx,
+                        f"Dropping live log chunk from {client} for job {job_id}: site has "
+                        f"'{ALLOW_LOG_STREAMING_VAR}' disabled in its resources.json",
+                    )
+                if state is not None:
+                    if callable(state["end_stream"]):
+                        state["end_stream"](ReturnCode.TASK_ABORTED, fl_ctx)
+                    else:
+                        stream_ctx[StreamContextKey.RC] = ReturnCode.TASK_ABORTED
+                        self._on_stream_done(stream_ctx, fl_ctx)
+                return
             if state is None:
-                # A chunk can pass the consumer's closed check just before its
-                # stream ends; it must not reopen and truncate the log.
-                if stream_ctx.get(_STREAM_ENDED):
-                    raise ValueError("Log stream has already ended")
-                if not self._is_site_allowed_to_stream(client, fl_ctx):
-                    if self._record_unauthorized((client, job_id)):
-                        self.log_error(
-                            fl_ctx,
-                            f"Dropping live log chunk from {client} for job {job_id}: site has "
-                            f"'{ALLOW_LOG_STREAMING_VAR}' disabled in its resources.json",
-                        )
-                    return
                 file_name = LogStreamer.get_file_name(stream_ctx) or WorkspaceConstants.LOG_FILE_NAME
                 log = (client, job_id, file_name)
                 workspace = getattr(fl_ctx.get_engine(), "get_workspace", lambda: None)()
@@ -386,6 +395,9 @@ class JobLogReceiver(Widget):
                 if stream_ctx.get(_STREAM_ENDED):
                     # Ended while waiting for the log: nothing would close a file opened now.
                     raise ValueError("Log stream has already ended")
+                if not self._is_site_allowed_to_stream(client, fl_ctx):
+                    # Another stream may have held the lock's condition wait across a site restart.
+                    return
                 with staging.locked() if staging else nullcontext():
                     self._require_streamable_job(staging, job_id, fl_ctx)
                     path, stream = self._open_log(
@@ -407,8 +419,6 @@ class JobLogReceiver(Widget):
                     "end_stream": stream_ctx.get(StreamContextKey.END_STREAM),
                 }
                 self._stream_files[id(stream_ctx)] = state
-            elif (state["client"], state["job_id"]) != (client, job_id):
-                raise ValueError("Log stream owner changed")
             if isinstance(file_id, int):
                 self._log_origins[state["log"]] = (file_id, state["file"].tell())
                 self._log_origins.move_to_end(state["log"])
