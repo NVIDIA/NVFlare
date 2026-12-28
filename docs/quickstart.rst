@@ -139,6 +139,9 @@ want to learn:
   <hello-world/hello-cyclic/index>`, :doc:`Hello Differential Privacy
   <hello-world/hello-dp/index>`, or :doc:`Hello Tabular Statistics
   <hello-world/hello-tabular-stats/index>`.
+- **Build a job with a coding agent:** :doc:`Hello Agent Skills
+  <hello-world/agent-skills/index>` walks you through converting a training
+  project or computing federated statistics with synthetic data.
 
 These guides explain the purpose and structure of each introductory
 application. Follow the linked example README for its exact dependencies and
@@ -169,24 +172,14 @@ The generated code and validation results remain reviewable project artifacts.
 See :doc:`Agent Skills <user_guide/agent_skills/index>` for installation,
 supported workflows, validation, and limitations.
 
-Before applying a skill to your own project, try one of the
-:github_nvflare_link:`Agent Skills runnable examples
-<examples/hello-world/agent-skills>`. They provide standalone PyTorch,
-Lightning, Hugging Face, tabular-statistics, and image-statistics starting
-projects with synthetic inputs, exact prompts, and local validation paths. For
-example:
+To try this request on a sample project, download the PyTorch example.
 
 .. code-block:: bash
 
    nvflare examples get skill-pytorch-conversion
 
-Follow the downloaded README to install the dependencies and matching skills.
-Review ``prompt.md`` and open the example directory in your coding agent.
-Either paste the full text of ``prompt.md`` into the chat or send
-``Follow the instructions in ./prompt.md`` to have the agent read the file.
-
-Other entries in the ``AGENT SKILLS`` group from ``nvflare examples list``
-cover the remaining supported workflows.
+Follow :doc:`Hello Agent Skills <hello-world/agent-skills/index>` to set up
+the skills, run the prompt, and check the results.
 
 Manual Adaptation
 -----------------
@@ -325,3 +318,4 @@ workflow research, LLMs, deployment, or security, return to the
    hello-world/hello-lr/index
    hello-world/hello-tabular-stats/index
    hello-world/hello-cyclic/index
+   hello-world/agent-skills/index
