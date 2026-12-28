@@ -16,40 +16,17 @@ Ensure the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-n
   docker run --gpus=all -it --rm -v [path_to_NVFlare]:/NVFlare nvcr.io/nvidia/tensorflow:xx.xx-tf2-py3
 ```
 
-## Get NVFlare and the Example
+## Install
 
-Install a released NVFlare package:
+If you need the example, use `nvflare examples get hello-tf` with NVFlare 2.10 or later, then
+enter `hello-tf`. In a source checkout, enter `examples/hello-world/hello-tf`.
 
-```bash
-# Stable
-python -m pip install nvflare
-```
-
-Then download the matching example revision:
-
-```bash
-nvflare examples get hello-tf
-cd hello-tf
-```
-
-For a source checkout, install that checkout before entering the example directory:
-
-```bash
-git clone https://github.com/NVIDIA/NVFlare.git
-cd NVFlare
-git switch <release branch>
-python -m pip install -e .
-cd examples/hello-world/hello-tf
-```
-
-Then install the remaining example dependencies:
+In the example folder, activate a virtual environment and install NVFlare and the example dependencies.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-The requirements file intentionally does not install NVFlare. This preserves the release, local wheel,
-or editable installation that selected the example revision.
 ## Code Structure
 
 

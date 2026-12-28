@@ -366,6 +366,8 @@ def test_pytorch_family_construction_policy_is_canonical_and_capability_based():
 
     assert construction_path in pytorch_skill
     assert construction_path in lightning_skill
+    assert "result_dir = run.get_result() status = run.get_status()" in normalized_construction
+    assert "run.get_result(clean_up=False)" in construction_text
     assert "whose `name` field is the public constructor keyword" in normalized_construction
     assert "Only pass a recipe keyword when its name is in the exposed-name set" in normalized_construction
     assert (
@@ -1034,13 +1036,53 @@ def test_conversion_hello_world_prompts_authorize_required_public_model_artifact
     examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
 
     for example_name in ("pytorch-conversion", "lightning-conversion", "huggingface-conversion"):
-        readme = examples_root / example_name / "README.md"
-        normalized = " ".join(readme.read_text(encoding="utf-8").split())
+        prompt = examples_root / example_name / "prompt.md"
+        normalized = " ".join(prompt.read_text(encoding="utf-8").split())
 
-        assert "You may download any required public model artifacts" in normalized
-        assert "including tokenizer and configuration files" in normalized
-        assert "if they are not already cached" in normalized
-        assert "Proceed without asking for additional confirmation" in normalized
+        assert "You may download any required public model artifacts" in normalized, prompt
+        assert "including tokenizer and configuration files" in normalized, prompt
+        assert "if they are not already cached" in normalized, prompt
+        assert "Proceed without asking for additional confirmation" in normalized, prompt
+
+
+def test_hello_world_readmes_link_to_standalone_prompts():
+    repo_root = Path(__file__).resolve().parents[4]
+    examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
+
+    for example_name in (
+        "pytorch-conversion",
+        "lightning-conversion",
+        "huggingface-conversion",
+        "fedstats-tabular",
+        "fedstats-image",
+    ):
+        example = examples_root / example_name
+        prompt = (example / "prompt.md").read_text(encoding="utf-8")
+        readme = (example / "README.md").read_text(encoding="utf-8")
+
+        assert prompt.strip(), example_name
+        assert "[prompt.md](prompt.md)" in readme, example_name
+        assert " ".join(prompt.split()) not in " ".join(readme.split()), example_name
+
+
+def test_hello_world_readmes_distinguish_runtime_and_download_requirements():
+    examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
+    for readme in (examples_root / "README.md", *examples_root.glob("*/README.md")):
+        text = " ".join(readme.read_text(encoding="utf-8").split())
+        assert "Node.js 22.20.0 or later" in text and "`npx`" in text, readme
+        assert "Git checkout or source ZIP requires NVFLARE 2.9.0 or later" in text, readme
+        assert "standalone download requires NVFLARE 2.10.0 or later" in text, readme
+        assert "`nvflare examples get`" in text and "`nvflare examples revision`" in text, readme
+
+
+def test_hello_world_huggingface_prompt_preserves_local_epochs_and_site_splits():
+    examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
+    prompt = " ".join((examples_root / "huggingface-conversion" / "prompt.md").read_text(encoding="utf-8").split())
+
+    assert "2 clients and 2 rounds" in prompt
+    assert "one local epoch per client per round" in prompt
+    assert "deterministically" in prompt and "without overlap" in prompt
+    assert "two training records and one validation record per client" in prompt
 
 
 def test_skills_readme_frontmatter_example_includes_required_author():
@@ -1727,7 +1769,13 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "explicit non-client entry parameter" in normalized_validation
     assert "same resolved local model path and cache configuration" in normalized_validation
     assert "Instantiate the adapted `server_model.ServerModel`" in validation_text
-    assert "exact full-model key agreement" in normalized_validation
+    assert "exact full-model key agreement only for full-model exchange" in normalized_validation
+    for guide in (normalized_skill, normalized_validation):
+        assert "`default` is the only active and trainable adapter" in guide
+    assert 'status.active_adapters == ["default"]' in normalized_state
+    assert 'status.requires_grad.get("default") is True' in normalized_state
+    assert "get_peft_model_state_dict(model)" in normalized_validation
+    assert '{(server_key_prefix or "") + key for key in get_peft_model_state_dict(model).keys()}' in normalized_skill
     assert "class_path`, train script, custom aggregator" in normalized_shared
     assert "Its name must exactly match one key delivered by the client" in normalized_recipe
     assert "Do not reduce simulator `num_threads` below the requested client count" in recipe_text

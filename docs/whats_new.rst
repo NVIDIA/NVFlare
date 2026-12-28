@@ -2,6 +2,15 @@
 
 .. note::
 
+   In FLARE 2.10, ``StatisticsPrivacyFilter`` blocks the client result if
+   ``result_cleanser_ids`` is empty or a listed cleanser is missing or disabled.
+   Earlier versions silently skipped unavailable cleansers. Before upgrading,
+   register and enable every cleanser required by your policy. Remove an ID
+   only if the policy no longer requires that cleanser.
+   See :ref:`federated_statistics`.
+
+.. note::
+
    Upcoming in FLARE 2.10: job export no longer copies the source of a
    component class that comes from an installed package into an app's
    ``custom`` folder. Such a class, for example ``torch.nn.Linear``, is
@@ -29,6 +38,18 @@
    now raises ``TimeoutError`` and fails the job before aggregating or saving that round.
    Previously it logged a warning and continued, which could let pending worker updates
    contaminate a later round. The failed aggregator instance must be discarded.
+
+.. note::
+
+   **Collab API migration for FLARE 2.10.** Published calls and response
+   callbacks now share a serial queue per receiving object. Work that relied
+   on overlapping deliveries to one object in 2.9 can use separate objects
+   for independent operations. Blocking calls and live result streams can
+   reenter the waiting object, so review which locks are held and which state
+   is visible at those points. Keep synchronization for state shared with
+   lifecycle code, other objects, or user threads. A timed-out operation
+   can still finish, so check its outcome or use an idempotent operation
+   before retrying. See :ref:`collab_delivery_and_concurrency`.
 
 .. include:: release_notes/flare_290.rst
 

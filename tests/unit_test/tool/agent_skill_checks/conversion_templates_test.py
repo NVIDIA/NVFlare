@@ -171,6 +171,149 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     assert client.failure_count("data", "intensity") == 1
 
 
+def _write_single_tile_tiff(path, tile):
+    # Pillow's regular TIFF writer emits strips. Build a single uncompressed 16-bit tile.
+    from PIL import TiffImagePlugin as tiff
+
+    pixels = tile.tobytes()
+    tags = tiff.ImageFileDirectory_v2()
+    tags[tiff.IMAGEWIDTH] = tags[tiff.TILEWIDTH] = tile.width
+    tags[tiff.IMAGELENGTH] = tags[tiff.TILELENGTH] = tile.height
+    tags[tiff.BITSPERSAMPLE] = 16
+    tags[tiff.PHOTOMETRIC_INTERPRETATION] = 1
+    tags[tiff.TILEBYTECOUNTS] = len(pixels)
+    tags[tiff.TILEOFFSETS] = 0
+    tags[tiff.TILEOFFSETS] = 8 + len(tags.tobytes())  # TIFF header followed by the image directory
+    with path.open("wb") as stream:
+        tags.save(stream)
+        stream.write(pixels)
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    ["invalid-signature", "short-ihdr", "truncated-iccp", "oversized", "rational-strip-offset", "rational-tile-offset"],
+)
+def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(tmp_path, monkeypatch, corruption):
+    image = pytest.importorskip("PIL.Image")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    site = tmp_path / "site-1"
+    site.mkdir()
+    tiled = corruption == "rational-tile-offset"
+    mode, suffix = ("I;16", ".tiff") if corruption.endswith("-offset") else ("L", ".png")
+    side = 16 if tiled else 2
+    late = site / f"patient-late{suffix}"
+    sample = image.new(mode, (side, side), color=90)
+    if tiled:
+        _write_single_tile_tiff(late, sample)
+    else:
+        sample.save(late)
+    data = late.read_bytes()
+    (site / f"patient-readable{suffix}").write_bytes(data)
+    corrupt = b"invalid"
+    if corruption == "short-ihdr":
+        # Pillow raises ValueError if the PNG header declares fewer than 13 bytes.
+        corrupt = bytearray(data)
+        corrupt[11] = 12
+    elif corruption == "truncated-iccp":
+        from io import BytesIO
+
+        from PIL import PngImagePlugin
+
+        # Omit the compression byte after the profile name. Place the chunk after IDAT so load() parses it.
+        chunk = BytesIO()
+        PngImagePlugin.putchunk(chunk, b"iCCP", b"profile\x00")
+        assert data[-8:-4] == b"IEND"
+        corrupt = data[:-12] + chunk.getvalue() + data[-12:]
+    elif corruption == "oversized":
+        # Trigger Pillow's hard limit (> twice MAX_IMAGE_PIXELS) with a tiny, valid PNG.
+        monkeypatch.setattr(image, "MAX_IMAGE_PIXELS", side * side)
+        oversized = tmp_path / "oversized.png"
+        image.new("L", (3, 3)).save(oversized)
+        with pytest.raises(image.DecompressionBombError):
+            image.open(oversized)
+        corrupt = oversized.read_bytes()
+    elif suffix == ".tiff":
+        from PIL import TiffImagePlugin
+
+        # Change the little-endian offset tag from LONG to RATIONAL.
+        tag = TiffImagePlugin.TILEOFFSETS if tiled else TiffImagePlugin.STRIPOFFSETS
+        key = tag.to_bytes(2, "little")
+        corrupt = data.replace(key + b"\x04\x00", key + b"\x05\x00", 1)
+        assert corrupt != data
+    (site / f"patient-initial{suffix}").write_bytes(corrupt)
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value=site.name, private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(tmp_path))
+    messages = []
+    monkeypatch.setattr(client, "log_warning", lambda ctx, msg, **kwargs: messages.append(msg))
+    client.initialize(context)
+    assert client.failure_count("data", "intensity") == 1
+    late.write_bytes(corrupt)
+    for _ in range(2):
+        histogram = client.histogram("data", "intensity", 2, 0, 256)
+        assert [bucket.sample_count for bucket in histogram.bins] == [side * side, 0]
+        assert client.failure_count("data", "intensity") == 2
+    assert len(messages) == 1
+    assert "patient" not in messages[0] and str(site.resolve()) not in messages[0]
+
+
+@pytest.mark.parametrize(("suffix", "error"), [(".tiff", TypeError), (".png", IndexError)])
+def test_fedstats_image_valid_file_propagates_unexpected_decoder_error(tmp_path, monkeypatch, suffix, error):
+    image = pytest.importorskip("PIL.Image")
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    path = tmp_path / f"valid{suffix}"
+    image.new("I;16", (2, 2), color=90).save(path)
+
+    def broken_decode(self):
+        raise error("decoder bug")
+
+    with image.open(path) as valid:
+        monkeypatch.setattr(type(valid), "load", broken_decode)
+    with pytest.raises(error, match="decoder bug"):
+        module.ImageIntensityStatistics._load_image(path)
+
+
+@pytest.mark.parametrize("phase", ["initialize", "decode", "histogram"])
+def test_fedstats_image_errors_do_not_masquerade_as_corruption(tmp_path, monkeypatch, phase):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    site = tmp_path / "site-1"
+    site.mkdir()
+    (site / "image.png").touch()
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value=site.name, private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(tmp_path))
+
+    def broken_loader(path):
+        raise RuntimeError("loader bug")
+
+    def broken_histogram(arr, bins):
+        raise OSError("histogram backend failed")
+
+    if phase == "initialize":
+        monkeypatch.setattr(client, "_load_image", broken_loader)
+        with pytest.raises(RuntimeError, match="loader bug"):
+            client.initialize(context)
+    else:
+        monkeypatch.setattr(client, "_load_image", lambda path: np.array([10]))
+        client.initialize(context)
+        if phase == "decode":
+            monkeypatch.setattr(client, "_load_image", broken_loader)
+        else:
+            monkeypatch.setattr(np, "histogram", broken_histogram)
+        with pytest.raises(RuntimeError if phase == "decode" else OSError):
+            client.histogram("data", "intensity", 2, 0, 256)
+    assert client.failure_count("data", "intensity") == 0
+
+
 @pytest.mark.parametrize(
     ("dtype", "extension", "values", "value_range"),
     [
@@ -491,6 +634,45 @@ def test_huggingface_model_resolver_blocks_download_when_offline(
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
 
 
+@pytest.mark.parametrize("approved,other", [("model", "dataset"), ("dataset", "model")])
+def test_huggingface_resolver_scopes_network_opt_in_to_one_artifact(monkeypatch, tmp_path, capsys, approved, other):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    revision = "a" * 40
+    lookups = []
+    snapshots = []
+
+    def resolve_revision(identifier, repo_type):
+        lookups.append((identifier, repo_type))
+        return revision
+
+    def snapshot_download(*, repo_id, repo_type="model", revision, local_files_only, token, cache_dir):
+        snapshots.append((repo_id, repo_type, revision, local_files_only, token))
+        if local_files_only:
+            raise FileNotFoundError("not cached")
+        return str(tmp_path)
+
+    monkeypatch.setattr(module, "_resolve_hub_revision", resolve_revision)
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, FileNotFoundError))
+    # A model and dataset can share a Hub ID. Only the first invocation opts in.
+    args = ["--source", "hub", "org/shared", "--repo-type"]
+    assert module.main([*args, approved, "--allow-download"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["download_authorized"] is True
+    assert result["identifier"] == "org/shared"
+    assert result["repo_type"] == approved
+    assert result["revision"] == revision
+
+    assert module.main([*args, other]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["download_authorized"] is False
+    assert result["repo_type"] == other
+    assert result["status"] == "missing"
+    assert lookups == [("org/shared", approved)]
+    assert snapshots == [("org/shared", approved, revision, False, False), ("org/shared", other, None, True, False)]
+
+
 def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")
@@ -693,6 +875,27 @@ def test_huggingface_model_resolver_requires_immutable_revision_for_download(mon
 
     with pytest.raises(ValueError, match="40-character commit SHA"):
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
+
+
+@pytest.mark.parametrize("repo_type,revision", [("model", "main"), ("dataset", None)])
+def test_huggingface_model_resolver_rejects_unpinned_hub_metadata(monkeypatch, repo_type, revision):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
+
+    def metadata(*, repo_id, token):
+        assert repo_id == "org/artifact" and token is False
+        return types.SimpleNamespace(sha=revision)
+
+    def unexpected_download(**kwargs):
+        pytest.fail("An invalid Hub revision must stop resolution before snapshot_download")
+
+    hub = types.ModuleType("huggingface_hub")
+    hub.HfApi = lambda: types.SimpleNamespace(**{f"{repo_type}_info": metadata})
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (unexpected_download, FileNotFoundError))
+    with pytest.raises(ValueError, match="40-character commit SHA"):
+        module.main(["--source", "hub", "--repo-type", repo_type, "--allow-download", "org/artifact"])
 
 
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):

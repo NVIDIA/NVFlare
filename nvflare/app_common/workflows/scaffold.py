@@ -126,9 +126,10 @@ class Scaffold(BaseFedAvg):
 
             clients = self.sample_clients(self.num_clients)
 
-            # Add SCAFFOLD global control terms to global model meta
-            global_model = self.model
-            global_model.meta[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL] = self._global_ctrl_weights
+            # Controls belong to the training task. Keep NumPy control arrays out of
+            # both best and final checkpoints so PyTorch can load them with weights_only.
+            global_model = copy.copy(self.model)
+            global_model.meta = {**self.model.meta, AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL: self._global_ctrl_weights}
 
             results = self.send_model_and_wait(targets=clients, data=global_model)
             if self.abort_signal and self.abort_signal.triggered:
@@ -137,12 +138,14 @@ class Scaffold(BaseFedAvg):
 
             aggregate_results = self.aggregate(results, aggregate_fn=scaffold_aggregate_fn)
 
+            ctr_diff = (
+                {}
+                if _keeps_model(aggregate_results)
+                else aggregate_results.meta.pop(AlgorithmConstants.SCAFFOLD_CTRL_DIFF)
+            )
             self.model = self.update_model(self.model, aggregate_results)
 
             # update SCAFFOLD global controls
-            ctr_diff = (
-                {} if _keeps_model(aggregate_results) else aggregate_results.meta[AlgorithmConstants.SCAFFOLD_CTRL_DIFF]
-            )
             for v_name, v_value in ctr_diff.items():
                 if v_name not in self._global_ctrl_weights:
                     if v_name not in self.model.params:

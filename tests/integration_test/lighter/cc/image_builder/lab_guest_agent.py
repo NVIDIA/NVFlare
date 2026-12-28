@@ -178,7 +178,7 @@ def cross_vault(path):
         except urllib.error.HTTPError as error:
             with error:
                 detail = json.load(error)
-                denied = error.code == 401 and detail.get("type", "").endswith("/PolicyDeny")
+                denied = error.code in (401, 403) and detail.get("type", "").endswith("/PolicyDeny")
             return {"cross_vault_denied": denied, "fresh_positive_appraisal": True}
     return {"cross_vault_denied": False}
 

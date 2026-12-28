@@ -63,6 +63,38 @@ Send the positive count as `MetaKey.NUM_STEPS_CURRENT_ROUND`. A round with zero
 completed updates fails before it sends a training result. If the source and
 its counters cannot establish the count, follow the skill's ask-or-stop rule.
 
+## SCAFFOLD Round Loop
+
+When the user selects `scaffold-pt` for standalone PyTorch code, keep the
+normal Client API loop and add the following control-variate exchange.
+
+1. Import `PTScaffoldHelper` from `nvflare.app_opt.pt.scaffold`. Create
+   `helper = PTScaffoldHelper()` and call `helper.init(model)` once after
+   placing the model on the training device, before the round loop.
+2. Load the received parameters and retain a copy of the received model for
+   `terms_update`. Load the controls from
+   `input_model.meta[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]` with
+   `helper.load_global_controls(weights=...)`, converting NumPy values to
+   tensors as needed. Get the round controls with
+   `c_global, c_local = helper.get_params()`.
+3. Use a single learning rate shared across optimizer parameter groups. After
+   each completed optimizer step, call
+   `helper.model_update(model, lr, c_global, c_local)` with the step's learning
+   rate. After local training, call
+   `helper.terms_update(model, mean_lr, c_global, c_local, model_global)` using
+   the retained global model and the mean learning rate of the completed
+   steps. Use the fixed rate when it is constant. The sum of the completed
+   learning rates must be positive.
+4. Send `helper.get_delta_controls()` under
+   `AlgorithmConstants.SCAFFOLD_CTRL_DIFF` in `FLModel.meta`, alongside the
+   completed local step count. Import `AlgorithmConstants` from
+   `nvflare.app_common.app_constant`.
+
+Evaluate the received model before local training as in the paired evaluation
+template. When the source metric is validation accuracy, send that scalar as
+`accuracy` for the recipe's default selector and retain the source metric name
+in reporting.
+
 ## PyTorch Parameter Payload Type
 
 Use the exact outbound payload contract and send snippet in
@@ -175,9 +207,10 @@ the completed optimizer-step count for FedAvg weighting.
 The round `FLModel.metrics` reports this pre-training evaluation of the received
 global model. Keep post-training metrics separate.
 
-When the task is evaluation-only or cross-site evaluation, use
-`flare.is_evaluate()` to send `flare.FLModel(metrics=...)` without local
-training and without params.
+For final global evaluation, keep the `while flare.is_running()` loop active
+after the last training round. On `flare.is_evaluate()`, evaluate the received
+model on the site's own loader, send only `flare.FLModel(metrics=...)` and
+`continue` before training. This handles evaluation tasks scheduled by `job.py`.
 
 ## Checkpoint Loading Safety
 

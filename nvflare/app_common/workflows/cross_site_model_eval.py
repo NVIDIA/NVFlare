@@ -20,7 +20,7 @@ from typing import Union
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.dxo import DXO, from_file, from_shareable, get_leaf_dxos
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.fl_constant import FLMetaKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
@@ -227,15 +227,10 @@ class CrossSiteModelEval(Controller):
                 return
 
             # Load server models and assign those tasks
-            if self._model_locator:
-                success = self._locate_server_models(fl_ctx)
-                if not success:
-                    return
-
-                for server_model in self._server_models:
-                    self._send_validation_task(server_model, fl_ctx)
-            else:
-                self.log_info(fl_ctx, "ModelLocator not present. No server models will be included.")
+            if not self._locate_server_models(fl_ctx):
+                return
+            for server_model in self._server_models:
+                self._send_validation_task(server_model, fl_ctx)
 
             while self.get_num_standing_tasks():
                 if abort_signal.triggered:
@@ -290,6 +285,18 @@ class CrossSiteModelEval(Controller):
             )
             return
 
+        if model_name in self._server_models:
+            # A server checkpoint can contain the last Cyclic site's metrics or per-site
+            # aggregation weights. Strip them from this send, preserving model processing metadata.
+            model_dxo.remove_meta_props(
+                [
+                    FLMetaKey.INITIAL_METRICS,
+                    AppConstants.PROGRESS_METRICS,
+                    FLMetaKey.NUM_STEPS_CURRENT_ROUND,
+                    AppConstants.METRICS_AGGREGATION_INFO,
+                ]
+            )
+
         model_shareable = model_dxo.to_shareable()
         model_shareable.set_header(AppConstants.MODEL_OWNER, model_name)
         model_shareable.add_cookie(AppConstants.MODEL_OWNER, model_name)
@@ -315,6 +322,10 @@ class CrossSiteModelEval(Controller):
         client_task.result = None
 
     def _locate_server_models(self, fl_ctx: FLContext) -> bool:
+        if not self._model_locator:
+            self.log_info(fl_ctx, "ModelLocator not present. No server models will be included.")
+            return True
+
         # Load models from model_locator
         self.log_info(fl_ctx, "Locating server models.")
         server_model_names = self._model_locator.get_model_names(fl_ctx)

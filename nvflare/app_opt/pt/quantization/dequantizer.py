@@ -26,7 +26,8 @@ except ImportError:
     dequantize_blockwise = None
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
-from nvflare.apis.dxo_filter import DXOFilter
+from nvflare.apis.dxo_filter import ModelParameterFilter
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_opt.pt.quantization.constant import QUANTIZATION_TYPE
@@ -35,7 +36,7 @@ from .ada_quant import AdaQuantizer
 from .int4_block import Int4BlockQuantizer
 
 
-class ModelDequantizer(DXOFilter):
+class ModelDequantizer(ModelParameterFilter):
     def __init__(self):
         """Filter to dequantize Shareable object to recover from quantization
 
@@ -48,6 +49,24 @@ class ModelDequantizer(DXOFilter):
         data_kinds = [DataKind.WEIGHTS, DataKind.WEIGHT_DIFF]
         super().__init__(supported_data_kinds=data_kinds, data_kinds_to_filter=data_kinds)
         self.logger.info("Using model dequantizer.")
+
+    def _supports_native_parameter_algorithm(self, algorithm: str) -> bool:
+        return algorithm.upper() in QUANTIZATION_TYPE
+
+    def _validate_native_protection(self, params, outer_meta, model_meta):
+        super()._validate_native_protection(params, outer_meta, model_meta)
+        if not params:
+            return
+        meta = {**outer_meta, **model_meta}
+        state, source_datatype = meta.get("quant_state"), meta.get("source_datatype")
+        if (
+            not isinstance(meta.get(MetaKey.PROCESSED_ALGORITHM), str)
+            or not isinstance(state, dict)
+            or not isinstance(source_datatype, dict)
+            or not params.keys() <= state.keys()
+            or not params.keys() <= source_datatype.keys()
+        ):
+            raise ContentBlockedException("Native FLModel is missing supported quantization metadata")
 
     def dequantization(
         self,
@@ -65,9 +84,30 @@ class ModelDequantizer(DXOFilter):
         n_quant_params = 0
         for i, param_name in enumerate(params.keys()):
             source_data_type = source_datatype[param_name]
+            values = params[param_name]
+            state = quant_state.get(param_name)
+            actual_type = None
+            if isinstance(values, np.ndarray):
+                actual_type = values.dtype.name
+            elif isinstance(values, torch.Tensor):
+                actual_type = str(values.dtype).removeprefix("torch.")
+
+            int4_source_types = ("float16", "float32", "float64", "bfloat16")
+            if quantization_type == "int4":
+                if not state:
+                    # INT4 packs every floating-point input, including empty tensors.
+                    if actual_type != source_data_type or source_data_type in int4_source_types:
+                        raise ValueError(f"Missing INT4 quantization state for {param_name!r}")
+                    continue
+                if source_data_type not in int4_source_types:
+                    raise ValueError(
+                        f"Unexpected INT4 quantization state for {param_name!r} of type {source_data_type}"
+                    )
+            if quantization_type == "adaquant" and not state and actual_type != source_data_type:
+                raise ValueError(f"Missing ADAQUANT quantization state for {param_name!r}")
             if source_data_type == "bool":
-                continue
-            if quantization_type == "int4" and not quant_state.get(param_name):
+                if state or actual_type != source_data_type:
+                    raise ValueError(f"Invalid boolean pass-through parameter {param_name!r}")
                 continue
 
             if quantization_type != "adaquant":
@@ -77,12 +117,13 @@ class ModelDequantizer(DXOFilter):
 
                 # only dequantize if the quantization type is lower than the source data type
                 if quantization_bits >= source_data_bits:
+                    if state or actual_type != source_data_type:
+                        raise ValueError(f"Invalid quantization pass-through parameter {param_name!r}")
                     self.log_info(
                         fl_ctx,
                         f"Skipping dequantization for {param_name}, quantization bit {quantization_type} >= source data bit {source_data_type}",
                     )
                     continue
-            values = params[param_name]
             n_bytes_before += values.nbytes
             if quant_state[param_name]:
                 for item in quant_state[param_name].values():
@@ -99,8 +140,9 @@ class ModelDequantizer(DXOFilter):
 
             n_quant_params += 1
             if quantization_type == "float16":
-                # direct assign and convert back to higher precision
-                params[param_name] = values
+                if actual_type != "float16":
+                    raise ValueError(f"Expected float16 encoded values for {param_name!r}, got {actual_type}")
+                # Convert back to the original precision below.
             elif quantization_type in ["blockwise8", "float4", "normfloat4"]:
                 if dequantize_blockwise is None or dequantize_4bit is None or QuantState is None:
                     raise ImportError(f"bitsandbytes is required for {quantization_type} dequantization")
@@ -231,8 +273,9 @@ class ModelDequantizer(DXOFilter):
 
         # check config
         quantization_type = dxo.get_meta_prop(key=MetaKey.PROCESSED_ALGORITHM, default=None)
-        if quantization_type.upper() not in QUANTIZATION_TYPE:
+        if not isinstance(quantization_type, str) or quantization_type.upper() not in QUANTIZATION_TYPE:
             raise ValueError(f"Invalid quantization type: {quantization_type}, valid: {QUANTIZATION_TYPE}")
+        quantization_type = quantization_type.lower()
         source_datatype = dxo.get_meta_prop(key="source_datatype", default=None)
         dequantized_params = self.dequantization(
             params=dxo.data,

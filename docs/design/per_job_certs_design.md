@@ -100,10 +100,11 @@ redeployed.
 
 A customer-supplied root passed to `nvflare provision` is covered: `CertBuilder`
 signs the job CA with whatever root key it holds. The distributed flow
-(`nvflare cert` at the CA side, `nvflare package` at the site) is not: the
-packaging step has no root key, so those kits have no job CA and cannot run
-jobs in secure mode. Extending that flow (job-CA CSR signed by `nvflare cert`,
-installed by `nvflare package`) is addressed separately.
+(`nvflare cert` at the CA side, `nvflare package` at the site) is covered too:
+`nvflare cert request` for a server generates the job CA key and a second CSR
+on the server, `nvflare cert approve` signs it with the root using the same
+profile, and `nvflare package` installs the pair in the server kit. The job CA
+key never leaves the server.
 
 ## Runtime Issuance (SP)
 
@@ -293,7 +294,7 @@ create the run directory root-owned and break extraction for non-root pods.
 
 | Deployment | Behavior |
 | ---------- | -------- |
-| Server kit without job CA (pre-feature, `enable_job_ca: false`, `nvflare package`) | Secure mode: every job deploy fails with an explicit error until the project is re-provisioned. Non-secure mode: unaffected |
+| Server kit without job CA (pre-feature, `enable_job_ca: false`, `nvflare package` from a request made before job CA support) | Secure mode: every job deploy fails with an explicit error until the project is re-provisioned or the server is requested, approved and packaged again. Non-secure mode: unaffected |
 | Server kit with job CA, matching client release (default for new provision and POC) | CJ certs pushed and used; SJ cert used; launchers withhold site keys |
 | Server kit with job CA, older client release | Not supported: the old CJ would run on site certificates. Run matching releases |
 | Non-secure mode / simulator | No certificates in use; feature inactive |

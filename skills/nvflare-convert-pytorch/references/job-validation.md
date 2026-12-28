@@ -33,6 +33,13 @@ If no supported correction is established, report the unvalidated draft and stop
   verify disabled model selection, and use terminal training and configured model
   output evidence. Disabling model selection does not suppress metrics when the
   converted client still sends them.
+- For requested final global evaluation, check this simulation's
+  `<result_dir>/server/simulate_job/cross_site_val/cross_val_results.json`.
+  With the default PyTorch persistor, verify a finite value at
+  `results[site]["SRV_FL_global_model.pt"][metric_name]` for every expected site,
+  even if `SRV_best_FL_global_model.pt` also appears. For a custom locator,
+  use its final model key. Report missing evidence as incomplete. Never
+  substitute last-round metrics or scores computed centrally in `job.py`.
 - Validate the "Best-Model Metric" contract in
   `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
   Warnings that the selected validation metric is missing from site metrics

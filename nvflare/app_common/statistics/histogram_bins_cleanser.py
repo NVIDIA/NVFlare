@@ -34,8 +34,8 @@ class HistogramBinsCleanser(FLComponent, StatisticsPrivacyCleanser):
         self.validate_inputs()
 
     def validate_inputs(self):
-        if self.max_bins_percent < 0 or self.max_bins_percent > 100:
-            raise ValueError(f"max_bins_percent {self.max_bins_percent} is not within (0, 100) ")
+        if not 0 <= self.max_bins_percent <= 100:
+            raise ValueError("max_bins_percent must be in [0, 100]")
 
     def hist_bins_validate(self, client_name: str, statistics: Dict) -> Dict[str, Dict[str, bool]]:
         result = {}
@@ -43,15 +43,11 @@ class HistogramBinsCleanser(FLComponent, StatisticsPrivacyCleanser):
             hist_statistics = statistics[StC.STATS_HISTOGRAM]
             for ds_name in hist_statistics:
                 result[ds_name] = {}
-                feature_item_counts = statistics[StC.STATS_COUNT][ds_name]
-                feature_item_failure_counts = statistics[StC.STATS_FAILURE_COUNT][ds_name]
                 feature_statistics = hist_statistics[ds_name]
                 for feature in feature_statistics:
                     hist: Histogram = feature_statistics[feature]
                     num_of_bins: int = len(hist.bins)
-                    item_count = feature_item_counts[feature]
-                    item_failure_count = feature_item_failure_counts[feature]
-                    effective_count = item_count - item_failure_count
+                    effective_count = self._effective_count(statistics, ds_name, feature)
                     result[ds_name][feature] = True
                     limit_count = round(effective_count * self.max_bins_percent / 100)
                     if num_of_bins >= limit_count:

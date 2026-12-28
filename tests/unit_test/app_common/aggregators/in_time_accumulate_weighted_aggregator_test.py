@@ -16,6 +16,7 @@ import copy
 import random
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Event, Lock, current_thread
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ import numpy as np
 import pytest
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
+from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
@@ -129,9 +131,137 @@ class TestInTimeAccumulateWeightedAggregator:
         assert aggregator.accept(first, "site-1", 0, fl_ctx)
         second = DXO(DataKind.WEIGHT_DIFF, {"early": np.ones(2), "late": FailingValue()})
 
-        # Arithmetic may fail after an earlier key was accumulated; it is not a safe rejection.
+        # Unexpected arithmetic errors still propagate, but staged values are discarded.
         with pytest.raises(ValueError, match="arithmetic failure"):
             aggregator.accept(second, "site-2", 0, fl_ctx)
+        helper = aggregator.aggregation_helper
+        np.testing.assert_array_equal(helper.total["early"], np.ones(2))
+        assert helper.counts == {"early": 1.0, "late": 1.0}
+        assert helper.get_len() == 1
+
+    @pytest.mark.parametrize(
+        ("steps", "site_weight"),
+        [
+            pytest.param(-10, 1.0, id="negative-steps-cancel-the-valid-denominator"),
+            pytest.param(-10, -1.0, id="two-negative-factors"),
+            pytest.param(float("nan"), 1.0, id="nan-steps"),
+            pytest.param(float("inf"), 1.0, id="infinite-steps"),
+            pytest.param("invalid", 1.0, id="malformed-steps"),
+            pytest.param("1e-99999999999999999999", 1.0, id="decimal-exponent-underflow"),
+            pytest.param(True, 1.0, id="boolean-steps"),
+            pytest.param([1, 2], 1.0, id="nonscalar-steps"),
+            pytest.param(10, float("nan"), id="nan-site-weight"),
+            pytest.param(0, float("inf"), id="infinite-site-weight-even-with-zero-steps"),
+            pytest.param(10, -1.0, id="negative-site-weight"),
+            pytest.param(2, 1.7e308, id="effective-weight-overflow"),
+            pytest.param(1e-200, 1e-200, id="effective-weight-underflow"),
+        ],
+    )
+    def test_invalid_weight_does_not_change_dxo_state(self, steps, site_weight):
+        aggregator = DXOAggregator(aggregation_weights={"bad": site_weight})
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        def update(value, n_iter):
+            return DXO(DataKind.WEIGHT_DIFF, {"w": np.array([value])}, {MetaKey.NUM_STEPS_CURRENT_ROUND: n_iter})
+
+        assert aggregator.accept(update(1.0, 10), "first", 0, fl_ctx)
+        rejected = update(1.0, steps)
+        rejected.set_meta_prop(MetaKey.PROCESSED_ALGORITHM, "rejected")
+        assert not aggregator.accept(rejected, "bad", 0, fl_ctx)
+        helper = aggregator.aggregation_helper
+        assert helper.get_len() == 1
+        assert helper.counts == {"w": 10.0}
+        np.testing.assert_array_equal(helper.total["w"], [10.0])
+        assert aggregator.processed_algorithm is None
+
+        assert aggregator.accept(update(3.0, 10), "second", 0, fl_ctx)
+        np.testing.assert_array_equal(aggregator.aggregate(fl_ctx).data["w"], [2.0])
+        assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
+
+    @pytest.mark.parametrize("large_weight_first", [False, True])
+    def test_fp16_large_weight_contribution_is_accepted_in_either_order(self, large_weight_first):
+        torch = pytest.importorskip("torch")
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        updates = [("first", 2.0, 1), ("second", 0.0001, 100_000)]
+        if large_weight_first:
+            updates.reverse()
+
+        for site, value, steps in updates:
+            dxo = DXO(
+                DataKind.WEIGHT_DIFF,
+                {"w": torch.tensor([value], dtype=torch.float16)},
+                {MetaKey.NUM_STEPS_CURRENT_ROUND: steps},
+            )
+            assert aggregator.accept(dxo, site, 0, fl_ctx)
+        result = aggregator.aggregate(fl_ctx)
+        assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
+        torch.testing.assert_close(result.data["w"], torch.tensor([12 / 100_001], dtype=torch.float16))
+
+    @pytest.mark.parametrize("bad_steps", [0, 10])
+    def test_collection_with_nonfinite_member_can_be_retried(self, bad_steps):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}
+        )
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        aggregator.handle_event(EventType.START_RUN, fl_ctx)
+
+        def update(site, value, loss, steps):
+            shareable = DXO(
+                DataKind.COLLECTION,
+                {
+                    "weights": DXO(DataKind.WEIGHTS, {"w": np.array([value])}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 10}),
+                    "metrics": DXO(DataKind.METRICS, {"loss": loss}, {MetaKey.NUM_STEPS_CURRENT_ROUND: steps}),
+                },
+            ).to_shareable()
+            shareable.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            return shareable
+
+        assert aggregator.accept(update("site-1", 1.0, 2.0, 10), fl_ctx)
+        assert not aggregator.accept(update("site-2", 100.0, float("nan"), bad_steps), fl_ctx)
+        for member in aggregator.dxo_aggregators.values():
+            assert member.aggregation_helper.get_len() == 1
+
+        assert aggregator.accept(update("site-2", 3.0, 4.0, 10), fl_ctx)
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_array_equal(result.data["weights"].data["w"], [2.0])
+        assert result.data["metrics"].data["loss"] == 3.0
+        assert fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)[AggregationStatsKey.ACCEPTED_CONTRIBUTIONS] == 2
+
+    def test_dxo_default_warnings_run_after_the_helper_unlocks(self, monkeypatch):
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        helper = aggregator.aggregation_helper
+        accepted_at_warning = []
+
+        def read_stats(context, message):
+            assert helper.lock.acquire(blocking=False)
+            helper.lock.release()
+            accepted_at_warning.append(helper.get_aggregation_stats()[AggregationStatsKey.ACCEPTED_CONTRIBUTIONS])
+
+        monkeypatch.setattr(aggregator, "log_warning", read_stats)
+        assert aggregator.accept(DXO(DataKind.WEIGHT_DIFF, {"w": 1.0}), "site-1", 0, fl_ctx)
+        assert accepted_at_warning == [1, 1]
+
+    def test_zero_step_dxo_does_not_materialize_lazy_values(self):
+        class LazyValue:
+            def materialize(self):
+                raise AssertionError("zero-step DXO read a lazy value")
+
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        dxo = DXO(DataKind.WEIGHT_DIFF, {"w": LazyValue()}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+        assert aggregator.accept(dxo, "site-1", 0, fl_ctx)
+
+        result = aggregator.aggregate(fl_ctx)
+        assert result.data == {}
+        assert result.get_meta_prop(AppConstants.ALL_ZERO_STEPS) is True
 
     @pytest.mark.parametrize("operation", ["accept", "aggregate"])
     def test_collection_accumulation_cannot_be_interleaved(self, monkeypatch, operation):
@@ -157,15 +287,21 @@ class TestInTimeAccumulateWeightedAggregator:
 
         monkeypatch.setattr(aggregator, "_lock", ObservedLock())
         helper = aggregator.dxo_aggregators["first"].aggregation_helper
-        original_add = helper.add
+        original_prepare = helper.prepare_add
 
-        def pause_after_first_member(data, weight, contributor_name, contribution_round):
-            original_add(data, weight, contributor_name, contribution_round)
-            if contributor_name == "site-1":
-                first_added.set()
-                assert release.wait(5), "test did not release collection accumulation"
+        @contextmanager
+        def pause_after_first_member(data, weight, contributor_name, contribution_round, **kwargs):
+            with original_prepare(data, weight, contributor_name, contribution_round, **kwargs) as commit:
 
-        monkeypatch.setattr(helper, "add", pause_after_first_member)
+                def pause_after_commit():
+                    commit()
+                    if contributor_name == "site-1":
+                        first_added.set()
+                        assert release.wait(5), "test did not release collection accumulation"
+
+                yield pause_after_commit
+
+        monkeypatch.setattr(helper, "prepare_add", pause_after_first_member)
 
         def contribution(name, last_shape):
             members = {

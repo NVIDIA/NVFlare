@@ -172,13 +172,51 @@ plus `selection`, `outcome_summary`, `abandoned_candidates`, and
 Each `literature_reviews` entry carries `completion`, either an object with
 `completed`, `required`, `complete`, and `reason`, or `null` when campaign state
 does not record a matching exploration batch.
-Missing plotting dependencies or an invalid existing PNG produce warnings and
-`progress_plot_available=false`, but do not suppress the Markdown or JSON
-report. The invalid or failed plot artifact is preserved and is not embedded
-in Markdown.
+If plotting fails, the reporter records a warning and still writes the Markdown
+and JSON reports. It keeps the receipt for a preserved plot in the final
+summary, even on the first report. A valid existing PNG remains available.
+If the image is missing or invalid, the reporter sets
+`progress_plot_available=false` and omits the image from Markdown.
 
-All relative helper path arguments, including `--plotter`, resolve from the
-campaign directory rather than the invoking shell's current working directory.
+Relative helper paths resolve from the campaign directory. The optional
+`--plotter` argument must identify the installed `nvflare-autofl` plotter.
+Custom Markdown, summary, and plot exports use `.md`, `.json`, and `.png`
+respectively. Each destination can be inside the campaign or in a separate
+export directory. Use the physical path to that directory. The helper rejects
+symbolic links in output paths except for the standard macOS `/tmp` and
+`/var` aliases. To refresh a custom PNG, reuse the previous summary and plot paths.
+The reporter checks the file identity and checksum in the summary or in the
+runner's `.nvflare/autofl/progress_receipt.json`. The runner and reporter update
+that receipt when they publish the runner's configured external plot. They
+record the previous and staged files so a refresh can recover after interruption.
+Reuse the same summary for retries. The reporter can recognize a local
+runner plot by its path or the missing-Pillow placeholder only on the first
+report or when a legacy summary lists that same plot as available. If the
+summary records a missing plot or a different path, the reporter can create
+a new PNG but cannot replace an existing one based on its filename alone.
+
+Before rendering, the reporter records the original plot's identity and
+checksum in the summary. It adds the staged plot's receipt before replacement.
+A retry using that summary rejects a different file at the same path, even
+if its contents match. Choose a fresh
+`--progress` filename if another writer or a resumed campaign replaced the
+plot, or if an external plot has no matching receipt.
+
+To refresh a Markdown report or JSON summary, the recorded ledger, campaign
+state, and destination must match the current export. Use fresh filenames for
+a different campaign or if a previous summary exceeds the 16 MiB verification
+limit. New exports require a writable directory on a filesystem that supports
+hard links. Cooperating writers lock the destination directory during publication.
+The reporter rechecks each file before replacing it, including the pending
+summary written while refreshing a plot. If another writer has replaced an
+export, preserve that file and choose a fresh destination.
+
+After copying or moving a campaign,
+the helper recognizes the runner plot and previous Markdown and JSON reports
+at their original positions within the copied directory. Use fresh destinations
+for exports that were stored outside that directory. If copying changed the
+file identity of a plot with a saved receipt, the report can still display
+the copy when its checksum matches. Use a fresh plot filename to render it again.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in

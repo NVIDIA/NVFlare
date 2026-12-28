@@ -14,6 +14,7 @@
 
 from collections import OrderedDict
 
+import numpy as np
 import torch
 
 from nvflare.apis.dxo import MetaKey
@@ -25,6 +26,20 @@ from nvflare.app_common.abstract.model import (
 )
 from nvflare.app_common.app_constant import ModelFormat
 from nvflare.app_opt.pt.utils import inspect_model_params
+
+
+def _checkpoint_metadata(value):
+    """Copy nested metadata for weights-only loading, leaving tensors and live values intact."""
+    # NumPy's tolist() also turns zero-dimensional arrays into native scalars.
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {_checkpoint_metadata(k): _checkpoint_metadata(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_checkpoint_metadata(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_checkpoint_metadata(v) for v in value)
+    return value
 
 
 class PTModelPersistenceFormatManager(object):
@@ -119,7 +134,7 @@ class PTModelPersistenceFormatManager(object):
         persistence_dict = OrderedDict()
         persistence_dict[self.PERSISTENCE_KEY_MODEL] = weights_dict
         if self.meta:
-            persistence_dict[self.PERSISTENCE_KEY_META_PROPS] = self.meta
+            persistence_dict[self.PERSISTENCE_KEY_META_PROPS] = _checkpoint_metadata(self.meta)
         if self.train_conf:
             persistence_dict[self.PERSISTENCE_KEY_TRAIN_CONF] = self.train_conf
         if self.other_props:

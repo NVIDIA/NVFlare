@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ..common.errors import require
 from ..common.io import digest_file
-from ..common.versions import GUEST_COMPONENTS_SELECTOR_COMMIT, TRUSTEE_COMMIT
+from ..common.versions import GUEST_COMPONENTS_SELECTOR_COMMIT, TRUSTEE_COMMIT, TRUSTEE_NVREMOTE_COMMIT
 
 CLIENT_PATCH = Path(__file__).parents[1] / "build/kbs_client_policy_selector.patch"
 
@@ -37,13 +37,14 @@ def _canonical_patch(diff):
 
 def provenance(source, binary):
     commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
-    require(commit == TRUSTEE_COMMIT, "Use the CoCo Trustee v0.22.0 source revision")
+    require(commit in (TRUSTEE_COMMIT, TRUSTEE_NVREMOTE_COMMIT), "Use a supported upstream Trustee revision")
     status = subprocess.check_output(
         ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=all"], text=True
     )
     result = {"trustee_commit": commit, "binary_sha256": digest_file(binary)}
     if not status:
         return dict(result, source_clean=True)
+    require(commit == TRUSTEE_COMMIT, "The NvRemote Trustee server source must be unmodified")
     diff = subprocess.check_output(
         [
             "git",

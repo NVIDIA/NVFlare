@@ -30,6 +30,17 @@ def get_feature_bin_range(feature_name: str, hist_config: dict) -> Optional[List
     return bin_range
 
 
+def get_feature_num_bins(feature_name: str, hist_config: dict) -> Optional[int]:
+    """Return the number of bins the server asks a site for, or None when the feature is not configured."""
+    num_bins = None
+    if feature_name in hist_config:
+        num_bins = hist_config[feature_name].get(StC.STATS_BINS)
+    elif "*" in hist_config:
+        num_bins = hist_config["*"].get(StC.STATS_BINS)
+
+    return num_bins
+
+
 def get_target_quantiles(percentile_config: dict, feature_name: str) -> list:
     if feature_name in percentile_config:
         percents = percentile_config.get(feature_name)

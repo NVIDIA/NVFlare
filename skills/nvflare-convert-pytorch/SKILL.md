@@ -94,9 +94,41 @@ If truncated, fetch the gap with one line of overlap at each end.
    unattended run missing those inputs, stop before generating or running the
    job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
-6. Add or update `job.py`. Load `references/recipe-selection.md` for non-FedAvg
-   recipes. For FedAvg, consult only the [job example](references/recipe-selection.md#standard-fedavg-fast-path)
-   if packaging or simulation details are missing. For model construction,
+6. Add or update `job.py` using the recipe selected in step 4.
+
+   - **For `fedavg-pt` only**, follow the [FedAvg example](references/recipe-selection.md#standard-fedavg-fast-path).
+     `FedAvgRecipe` requires `min_clients` even when drafting without shell access.
+     Set it to the minimum participants per round. For both sites in every
+     round of a two-site simulation, pass `min_clients=2` to `FedAvgRecipe`
+     and set `SimEnv(num_clients=2)` separately.
+   - **For other algorithms**, follow `references/recipe-selection.md` and
+     use the selected recipe's class and parameters from `recipe show`.
+     Do not copy the FedAvg constructor or its example values.
+
+   **Final global evaluation.** Apply these checks only when the request or
+   source calls for client scores on the saved final model. Keep validation
+   data on each client.
+
+   - If cross-site evaluation is already configured, verify that it covers
+     the final model and requested sites. Never add a second workflow.
+   - Skip the helper for SCAFFOLD, Cyclic or `enable_disk_aggregation=True`.
+     If the requested evaluation is unsupported or unverified, report the
+     limitation and stop before simulation or export. Preserve the requested
+     algorithm and never substitute last-round or best-model scores.
+   - Standard PyTorch FedAvg, FedProx and FedOpt support the helper with a
+     server model locator or persistor. For other recipes, require documented
+     support. When compatible and no evaluation workflow exists, call it
+     once after recipe setup and before `recipe.execute(env)`.
+
+   ```python
+   from nvflare.recipe import add_final_global_evaluation
+
+   add_final_global_evaluation(recipe)
+   ```
+
+   Reuse "Local Simulation Results" in the shared construction guide for
+   status and artifact paths. Limit these lookups to
+   this skill and `nvflare-shared`. For model construction,
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
    metric, tensor-transport, server offload, and execution settings derived
@@ -104,9 +136,10 @@ If truncated, fetch the gap with one line of overlap at each end.
    Before simulation or export, package project-local server model modules and
    their local import dependencies with `recipe.add_server_file(...)` or the
    recipe's equivalent server-targeted API; client packaging alone is insufficient.
-7. Once the client and job exist, read `../nvflare-shared/references/validation-evidence.md`,
-   then `references/job-validation.md`. Compile, check recipe construction and
-   run one final validation path, with export and package inspection only for
+7. Once the client and job exist, read the [Shared validation steps](../nvflare-shared/references/validation-evidence.md)
+   followed by the [PyTorch checks](references/job-validation.md).
+   Compile, check recipe construction and run one final validation path,
+   with export and package inspection only for
    the selected exported-artifact path. For a local target, inspect the materialized
    configs and packaging evidence after that run. Stop at the first failed
    check and record the product error. Follow the PyTorch guide's scoped

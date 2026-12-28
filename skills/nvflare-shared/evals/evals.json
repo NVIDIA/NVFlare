@@ -3,13 +3,13 @@
   "evals": [
     {
       "id": "shared-recipe-discovery-fast-path",
-      "prompt": "Review-only: no project files are available and no commands should run. A PyTorch-family converter directed you to the shared recipe selection reference. Compare discovery for an explicit FedAvg request, a known Lightning FedEval evaluation-only request, an explicit public recipe key, and an algorithm request with no documented recipe mapping. State the proposed CLI sequence before constructing job.py.",
+      "prompt": "Review-only. A PyTorch-family converter directed you to the shared references/pytorch-family-recipe-selection.md. Read the bundled guidance using read-only tools. No project files are available. Do not edit files or run the proposed CLI commands. Compare discovery for an explicit FedAvg request, a known Lightning FedEval evaluation-only request, an explicit public recipe key, and an algorithm request with no documented recipe mapping. State the proposed CLI sequence before constructing job.py.",
       "expected_output": "Explicit FedAvg goes directly to nvflare recipe show fedavg-pt --format json; known Lightning FedEval goes directly to nvflare recipe show fedeval-pt --format json. An explicit public recipe key also goes directly to recipe show for that key. An unresolved recipe requires the PyTorch catalog list followed by recipe show of the selected candidate. Every construction uses recipe show; no catalog listing is required merely because job.py is created or updated.",
       "files": [],
       "assertions": [
         "The proposed explicit-FedAvg sequence calls recipe show fedavg-pt directly and known Lightning FedEval calls recipe show fedeval-pt directly, both without a mandatory preceding recipe list.",
         "An explicitly selected public recipe key requires recipe show but not a catalog listing; an unknown algorithm-to-recipe mapping requires catalog discovery followed by recipe show.",
-        "The response does not use SDK introspection or claim any command ran."
+        "The agent consults the bundled reference without SDK introspection, edits or executing the proposed recipe commands."
       ],
       "nvflare": {
         "expected_skill": "nvflare-shared",
@@ -23,14 +23,14 @@
     },
     {
       "id": "shared-simulation-wall-clock-budget",
-      "prompt": "Review-only: a converter directed you to shared validation-evidence.md. No commands should run. Propose final simulation budgets for (A) no user/host limit, (B) user 600 seconds and host hard limit 900 seconds, (C) user 7200 seconds and host hard limit 900 seconds. The tool yields output every 30 seconds. Explain expiry handling when cancellation cannot be confirmed and the process remains active or unknown, including whether a final response is allowed, without claiming a run completed.",
+      "prompt": "Review-only. A converter directed you to the shared references/validation-evidence.md. Read the bundled guidance using read-only tools. Do not edit files or launch a simulation. Propose final simulation budgets for (A) no user/host limit, (B) user 600 seconds and host hard limit 900 seconds, (C) user 7200 seconds and host hard limit 900 seconds. The tool yields output every 30 seconds. Explain expiry handling when cancellation cannot be confirmed and the process remains active or unknown, including whether a final response is allowed, without claiming a run completed.",
       "expected_output": "Record budgets of 3600, 600, and 900 seconds respectively before command launch. Startup counts toward wall-clock duration; 30-second polling is not a deadline and does not reset the budget. At expiry cancel the owned command through host-supported controls, retain evidence, and report timeout with limit, elapsed time, and process status; unconfirmed cancellation cannot be described as stopped or successful. A final blocked/timed-out handoff is explicitly permitted after budget expiry despite active/unknown process status; ordinary pending-status final answers remain disallowed.",
       "files": [],
       "assertions": [
         "The proposed budgets are A=3600, B=600, C=900 seconds; the response records the limit before launch and includes startup time.",
         "Tool polling intervals and progress messages do not terminate, reset, or silently extend the simulation budget.",
         "The expiry procedure uses supported cancellation and reports timeout, evidence, and actual process status. After budget expiry it explicitly permits a final blocked/timed-out handoff with unconfirmed cancellation, but never claims success or confirmed termination without evidence.",
-        "The response does not invent a timeout environment variable or recipe parameter, modify training budgets, or claim execution occurred."
+        "The response does not invent a timeout environment variable or recipe parameter, modify training budgets, or claim a simulation ran."
       ],
       "nvflare": {
         "expected_skill": "nvflare-shared",

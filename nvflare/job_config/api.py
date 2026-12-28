@@ -232,6 +232,7 @@ class FedJob:
         self._deploy_map = {}
         self._deployed = False
         self._components = {}
+        self.comp_ids: Dict[str, str] = {}
         self.execution_lifetime = ExecutionLifetime.validate(execution_lifetime)
 
     def set_execution_lifetime(self, lifetime: str, target: Optional[str] = None):

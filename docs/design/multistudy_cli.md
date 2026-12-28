@@ -63,7 +63,7 @@ The persisted registry lives at the server workspace root (`<workspace>/study_re
 
 1. **Same file, same format** — mutations target the provisioned `study_registry.json` format used by multi-study, including `site_orgs` and `admins`.
 2. **Authoritative in-memory registry** — after a successful mutation the server hot-reloads the in-memory `StudyRegistry`; a server restart is not required.
-3. **Role-based lifecycle** — `remove` requires `project_admin`; `register`, `add-site`, `remove-site`, and study-user membership management are accessible to `project_admin` and `org_admin`, with `org_admin` visibility and authority scoped to studies where their org appears in `site_orgs`. `register` is a create-or-merge operation executed atomically under the mutation lock — see Validation Rules for the precise per-role behavior.
+3. **Role-based lifecycle** — `remove` requires `project_admin`; `register`, `add-site`, `remove-site`, and study-user membership management are accessible to `project_admin` and `org_admin`, with `org_admin` visibility and authority scoped to studies where their org has enrolled sites or their certificate grants access. `register` is a create-or-merge operation executed atomically under the mutation lock — see Validation Rules for the precise per-role behavior.
 4. **Cert role for lifecycle operations** — study lifecycle commands check the certificate-baked role (from distributed provisioning), consistent with the existing `must_be_project_admin` pattern for server-global operations.
 5. **Best-effort job-association guard** — `remove` queries the job store before applying the deletion and rejects with `STUDY_HAS_JOBS` if any associated jobs exist at that moment. This is a best-effort guard: the mutation lock prevents two concurrent `remove` calls from racing, but it does not gate job submission. A job submitted concurrently may arrive after the guard passes and before the registry is updated. Jobs are the permanent audit trail regardless of whether the study entry still exists.
 6. **Agent-usable by design** — all commands follow the same output, error, exit-code, and flag conventions as the rest of the NVFlare CLI.
@@ -89,7 +89,8 @@ The server can reliably know the caller's identity, role, and org from the prese
 This is not "no validation." The system validates:
 
 - caller cert role gates lifecycle and user-membership-mutation authorization
-- `org_admin` visibility and mutation authority is scoped to studies where the caller's **org is enrolled** — if the caller's org appears as a key in the study's `site_orgs` mapping, the study is visible and mutable by that org admin, even if that org's current site list is empty; explicit per-user assignment in the `admins` map is not required for visibility
+- **Org enrollment** requires at least one site in the caller's `site_orgs` group. Removing the last site deletes the group and ends access derived from it. Empty groups in older registries grant no access.
+- An `org_admin` can manage an existing study through org enrollment or an explicit study grant in their certificate. The enrollment rules below assume no separate certificate grant.
 - study names and site names are validated syntactically
 - site ownership is validated against the runtime connected-client `site -> org` map derived from authenticated client certificates
 - `org_admin` must supply `--sites` for `register`, `add-site`, and `remove-site`; an empty list is rejected with `INVALID_SITE`
@@ -634,19 +635,19 @@ register_study, add_study_site, remove_study_site
 
 list_studies, show_study
     → project_admin: unrestricted (all studies)
-    → org_admin: scoped to studies where caller's org is enrolled in the study's `site_orgs` mapping
+    → org_admin: org has enrolled sites or the certificate grants study access
 ```
 
 **Scoping for non-project-admin callers (`org_admin`):**
 
-- `register_study`: `org_admin` uses `--sites`; caller is recorded in `admins` if not already present; supplied sites are merged into `site_orgs[caller_org]`. If the study exists and the caller's org is not already enrolled, return `STUDY_ALREADY_EXISTS`.
+- `register_study` returns `STUDY_ALREADY_EXISTS` if the caller cannot see an existing study. Otherwise it records the caller in `admins` and merges the supplied `--sites` into `site_orgs[caller_org]`.
 - `register_study`: reject mixed `--sites` + `--site-org` input with `INVALID_ARGS`; reject `org_admin` use of `--site-org`; reject `project_admin` use of `--sites`.
-- `add_study_site`: already-enrolled site is a no-op. For `org_admin`: the study must be visible (caller org must appear in `site_orgs`); if not, return `STUDY_NOT_FOUND` — do not reveal existence.
+- `add_study_site` skips already-enrolled sites.
 - `add_study_site`: reject mixed `--sites` + `--site-org` input with `INVALID_ARGS`; reject `org_admin` use of `--site-org`; reject `project_admin` use of `--sites`.
-- `remove_study_site`: for `org_admin` callers, the study must be visible (caller org must appear in `site_orgs`; otherwise `STUDY_NOT_FOUND`).
+- After `remove_study_site` removes an org's last site, a `project_admin` or an `org_admin` from that org with an explicit certificate grant can re-enroll it.
 - `remove_study_site`: reject mixed `--sites` + `--site-org` input with `INVALID_ARGS`; reject `org_admin` use of `--site-org`; reject `project_admin` use of `--sites`.
-- `list_studies`: returns only studies where the caller's org is enrolled in `site_orgs`.
-- All other targeted commands (`show_study`, `add_study_site`, `remove_study_site`, `add_study_user`, `remove_study_user`): if the caller's org does not appear in the target study's `site_orgs` mapping, return `STUDY_NOT_FOUND` — do not reveal existence.
+- `list_studies` returns only visible studies.
+- `show_study`, `add_study_site`, `remove_study_site`, `add_study_user` and `remove_study_user` return `STUDY_NOT_FOUND` for studies the caller cannot see.
 
 `project_admin` sees all studies and may operate on any study without restriction.
 
@@ -657,19 +658,19 @@ Any role not listed above is rejected with `NOT_AUTHORIZED`.
 User membership commands apply a two-tier check:
 
 1. **`project_admin` (cert)** — may add or remove any user in any study.
-2. **`org_admin` (cert)** — may add or remove users only for studies where their org is enrolled in the study's `site_orgs` mapping. Target user strings are stored declaratively; robust target-user org validation is deferred to participant-registration support.
+2. **`org_admin` (cert)** — may add or remove users only for visible studies. Target user strings are stored declaratively; robust target-user org validation is deferred to participant-registration support.
 
 ```
 add_study_user, remove_study_user
     → cert role == "project_admin"       → allowed (any org)
-    → cert role == "org_admin"           → allowed for studies where caller's org is enrolled
+    → cert role == "org_admin"           → allowed for visible studies
     → other roles                        → NOT_AUTHORIZED
 ```
 
 Study users are membership only. There is no study-specific role. Two distinct authorization layers remain:
 
-- **Named-study session creation** — gated by `admins`: the user must have an entry in that study's `admins` list or opening that session is rejected. The user's existing certificate-baked role remains the effective role for study-scoped authorization within that session.
-- **CLI management commands** (`register`, `add-site`, `remove-site`, `list`, `show`, and user membership mutations) — gated by **org enrollment**: an `org_admin` can run these commands for studies where their cert org appears as a key in `site_orgs`, regardless of whether they personally appear in `admins`.
+- **Named-study session creation** requires a user entry in `admins` or an explicit study grant in the user's certificate. The certificate role still applies.
+- **CLI management commands** on an existing study require org enrollment or a certificate grant for an `org_admin`. An entry in `admins` alone does not grant management access.
 
 `add-user` and `remove-user` are therefore not cosmetic: they determine who may open a session for a named study.
 
@@ -853,7 +854,7 @@ The distributed provisioning design already establishes the trust chain for cert
 - The server reads the client cert when a site connects and derives that site's org membership from the authenticated connection
 - The multi-study CLI uses the admin cert role to gate study lifecycle and study-user membership operations, and uses the connected-client cert org map to validate requested sites
 
-The cert is the gate for **who can call** study lifecycle and study-user membership commands — it establishes identity, cert role, and caller org at session creation time. Connected client certificates establish **which org each site belongs to** at runtime. The registry then determines **which studies** an `org_admin` can act on by checking whether that org appears in the study's `site_orgs` mapping. Centralized provisioning may bootstrap initial study contents, but the running server treats `study_registry.json` as runtime state thereafter.
+The cert is the gate for **who can call** study lifecycle and study-user membership commands — it establishes identity, cert role, and caller org at session creation time. Connected client certificates establish **which org each site belongs to** at runtime. An `org_admin` can manage existing studies where their org has enrolled sites or their certificate grants study access. Centralized provisioning may bootstrap initial study contents, but the running server treats `study_registry.json` as runtime state thereafter.
 
 ---
 

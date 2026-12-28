@@ -21,8 +21,8 @@ Global <br>
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
 ## Known Risks and Mitigations: <br>
-Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
-Mitigation: Review and scan skill before deployment. <br>
+Simulation runs project code with the current user's permissions. Review the adapted templates before execution. <br>
+The agent must obtain and record explicit approval for each model or dataset before passing `--allow-download`. The resolver blocks Hub requests in offline mode and pins downloads to a full commit SHA. <br>
 
 ## Reference(s): <br>
 - [Hugging Face Conversion Reference](references/huggingface-conversion.md) <br>

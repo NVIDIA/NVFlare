@@ -469,14 +469,15 @@ FedAvg with secure aggregation using homomorphic encryption.
 FedCE
 =====
 
-``FedCERecipe`` implements contribution-aware aggregation for PyTorch. It estimates each client's
-contribution from gradient-direction novelty and a client-computed leave-one-out (minus-model) score,
-then uses those estimates as aggregation weights.
+``FedCERecipe`` estimates each PyTorch client's contribution from gradient-direction novelty and
+a client-computed leave-one-out (minus-model) score. By default, it uses the estimates to weight
+model updates and metrics. Set ``estimate_only=True`` to measure contributions during standard FedAvg
+training. In either mode, ``fedce_mode`` selects how to combine the two signals (``"plus"`` or ``"times"``).
 
 FedCE requires at least two clients and assumes full participation in every round. Configure
 ``min_clients`` to include all participating clients whenever possible. If the client set changes,
-NVFlare logs a warning, initializes unseen clients with a uniform prior, and carries the most recent
-contribution weights of absent clients forward.
+NVFlare logs a warning. The default mode uses a uniform prior for unseen clients and retains
+the most recent estimates of absent clients.
 
 .. code-block:: python
 
@@ -489,18 +490,49 @@ contribution weights of absent clients forward.
         num_rounds=10,
         train_script="client.py",
         fedce_mode="plus",
+        estimate_only=True,
     )
 
-FedCE requires a compatible client training script. The script must return model differences and set
-``FLModel.meta["fedce_minus_val"]``. The ``PTFedCEHelper`` utility constructs the minus model,
-reads the prior contribution weight from the received model metadata, and attaches the score to the result.
+In estimate-only mode, FedAvg weights updates and metrics by ``NUM_STEPS_CURRENT_ROUND``.
+A missing count gets weight one and a zero count excludes the update. FedAvg rejects a result
+with an incompatible parameter or metric shape before it affects the aggregate or estimates.
+
+The server compares each accepted update with the step-weighted sum of the other clients' updates.
+It computes these sums in blocks using a shared FP64 buffer on the server CPU (about 4 MiB).
+This calculation leaves message sizes and aggregation precision unchanged. The server still
+retains the accepted updates or their disk references until scoring. The estimates describe this
+FedAvg run and may differ from those observed when FedCE weights the updates.
+
+Each client receives the estimates (``fedce_coef``) and normalized aggregation weights
+(``fedce_aggregation_weights``) for all participating sites. In estimate-only mode, the weights
+reveal the relative number of optimizer steps at each site.
+
+For example, a client with an estimated contribution of 70% and
+25% of the steps must remove its 25% share to reconstruct the model without it. In your client script,
+use the applied weight for this calculation in both modes:
+
+.. code-block:: python
+
+    from nvflare.app_opt.pt.fedce import PTFedCEHelper
+
+    share = PTFedCEHelper.get_aggregation_weight(input_model, client_name)
+    if 0 < share < 1:
+        estimate = PTFedCEHelper.get_contribution_weight(input_model, client_name)
+        minus_model = PTFedCEHelper.make_minus_model(model, previous_local_state, share)
+
+If the client did not contribute or was the sole contributor, skip minus-model validation
+and reporting a new estimate. The model may still carry a previous estimate or a fallback prior.
+The client must still return model differences and set ``FLModel.meta["fedce_minus_val"]``
+using ``PTFedCEHelper.set_minus_model_score``. If no validation history is available, pass
+``None`` as the score. The server gives that client an equal share of the validation signal
+and still measures its gradient novelty. A score of zero counts as a measurement.
+
 The score must increase with estimated contribution, regardless of the validation metric's direction.
 For a higher-is-better metric such as Dice, use ``1 - minus_model_dice`` so a larger performance drop
 produces a larger score, matching the research implementation. For a lower-is-better metric such as loss,
 use ``minus_model_loss`` because a larger loss after removing the client already indicates greater contribution.
 When ``model`` is supplied as a dict config, pass ``trainable_param_names`` explicitly so contribution
 estimation excludes non-trainable state such as BatchNorm running statistics and counters.
-FedCE is therefore a dedicated algorithm recipe, not a passive option on ``FedAvgRecipe``.
 
 **Example:**
 
@@ -1443,6 +1475,48 @@ Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
     # or
     add_experiment_tracking(recipe, tracking_type="wandb")
 
+Evaluate the Final Global Model
+--------------------------------
+
+Use this helper before exporting or running a PyTorch FedAvg, FedProx,
+SCAFFOLD, or Cyclic recipe. Each selected site evaluates the server model
+after training and returns its own metrics. For Cyclic, the final model
+includes the update from the last site in the sequence. The server checkpoint
+retains that site's initial metrics, progress metrics, and step count. The
+round metrics file records supported scalar metrics and explains omissions
+in ``skipped_metrics``. Both final and full cross-site evaluation omit training
+statistics when sending server models to clients.
+
+.. code-block:: python
+
+    from nvflare.recipe import add_final_global_evaluation
+
+    add_final_global_evaluation(recipe, participating_clients=["site-1", "site-2"])
+
+Omit ``participating_clients`` to evaluate on all connected sites. In the client
+loop, load the received weights and handle evaluation before any training step.
+
+.. code-block:: python
+
+    while flare.is_running():
+        incoming = flare.receive()
+        model.load_state_dict(incoming.params)
+        if flare.is_evaluate():
+            flare.send(flare.FLModel(metrics={"accuracy": evaluate(model, test_loader)}))
+            continue
+        # Train and send the normal round update here.
+
+Read each site's scores in the server run directory under
+``cross_site_val/cross_val_results.json``. The default PyTorch locator reports
+``SRV_FL_global_model.pt`` separately from any ``SRV_best_FL_global_model.pt``
+or initial checkpoint.
+
+With :ref:`disk_backed_fedavg`, FedAvg and FedProx stream the last aggregate
+directly from disk. Its result key is ``SRV_FL_global_model.safetensors``
+when saved. If early stopping kept an earlier best in that file, the last
+aggregate is in the current file and the key is
+``SRV_.FL_global_model.current.safetensors``.
+
 Add Cross-Site Evaluation
 -------------------------
 
@@ -1458,7 +1532,6 @@ Add cross-site evaluation to supported training recipes.
 
 .. note::
 
-    Disk-backed aggregation does not support model locators or model inventory.
-    Both ``add_cross_site_evaluation()`` and ``add_final_global_evaluation()``
-    raise ``ValueError`` when PyTorch ``FedAvgRecipe`` or ``FedProxRecipe`` is
-    configured with ``enable_disk_aggregation=True``.
+    Full cross-site evaluation requires a model inventory and remains unavailable
+    with ``enable_disk_aggregation=True``. Use ``add_final_global_evaluation()``
+    to evaluate the last aggregate without requesting local models.

@@ -24,14 +24,11 @@ adapt [the client template](../assets/client_with_eval.py) into `client.py`.
 Reuse the source model and data loaders. Call the source training and any
 evaluation functions inside the template's model-exchange loop.
 
-This executable `job.py` excerpt packages the adapted `client.py` and its
-project modules. Its `recipe.execute(SimEnv(...))` runs local client training
-and writes logs, models, and results under the simulation workspace. Run it
-only when local simulation is the selected validation target. It implements
-that construction/execution step; framework detection happens earlier in the
-converter workflow. Add optional
-recipe keywords and decomposers only as directed by the selected recipe's
-capabilities.
+This executable `job.py` excerpt packages the adapted `client.py` and project
+modules. For a local simulation, `recipe.execute(SimEnv(...))` trains clients
+and writes logs, models, and results to the simulation workspace. Run it only
+for that validation target. Match `model_args` to the client's model constructor
+and add optional keywords and decomposers only as supported by the recipe.
 
 ```python
 # Executable local-simulation example: packages the adapted client and runs training.
@@ -59,13 +56,27 @@ recipe = FedAvgRecipe(**recipe_kwargs)
 recipe.add_server_file("model.py")  # Project-local server model, for local runs and exports.
 # Add any other project-local imports needed by the server model as server files.
 
+# Insert final global evaluation here only if step 6 of SKILL.md calls for it.
 env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
 ```
 
-The example runs federated training and produces logs and results under the
-simulator workspace. Use the same constructor arguments in `recipe_model` and
-the client-side model whenever reconstruction depends on them.
+Continue with this `run` as shown in [Local Simulation Results](../../nvflare-shared/references/pytorch-family-recipe-construction.md#local-simulation-results).
+
+For this FedAvg example, apply the [step 6 compatibility checks](../SKILL.md#workflow)
+before inserting these lines at the marked point in `job.py`. The helper needs
+a server model locator or persistor and rejects `enable_disk_aggregation=True`.
+If cross-site evaluation is already configured, verify that it covers the
+final model and requested sites instead of adding a second workflow.
+
+```python
+from nvflare.recipe import add_final_global_evaluation
+
+add_final_global_evaluation(recipe)
+```
+
+The helper sends the persisted model to all connected clients after the last
+aggregation. Set `participating_clients` only for a requested subset.
 
 Prefer `class_path` at recipe construction time; `path` is the normalized key
 used in exported job config, and recipes accept it as an alias.

@@ -18,16 +18,23 @@ def main():
     args = parser.parse_args()
 
     flare.init()
-    site = int(flare.system_info()["site_name"].split("-")[-1])
+    site_name = flare.get_site_name()
+    site = int(site_name.split("-")[-1])
     generator = torch.Generator().manual_seed(site)
     features = torch.randn(64, 4, generator=generator)
     labels = torch.randint(0, 2, (64,), generator=generator)
     loader = DataLoader(TensorDataset(features, labels), batch_size=args.batch_size)
     model = SimpleNetwork()
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01, momentum=0.9)
+    loss_fn = torch.nn.CrossEntropyLoss()
     while flare.is_running():
-        model.load_state_dict(flare.receive().params)
-        train_one_epoch(model, loader, optimizer, torch.nn.CrossEntropyLoss())
+        received = flare.receive()
+        model.load_state_dict(received.params)
+        train_one_epoch(model, loader, optimizer, loss_fn)
+        print(
+            f"{site_name} round={received.current_round} batch_size={loader.batch_size} "
+            f"momentum={optimizer.param_groups[0]['momentum']} steps={len(loader)}"
+        )
         flare.send(flare.FLModel(params=model.state_dict(), meta={MetaKey.NUM_STEPS_CURRENT_ROUND: len(loader)}))
 
 

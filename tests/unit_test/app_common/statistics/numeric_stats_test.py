@@ -17,13 +17,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.numeric_stats import (
+    _shared_edges,
+    accumulate_hists,
     exclude_withheld_features,
     get_global_stats,
     get_min_or_max_values,
 )
+from nvflare.app_common.statistics.numpy_utils import get_std_histogram_buckets
 from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
 
 TEST_CASE_1 = [
@@ -61,9 +65,7 @@ class TestNumericStats:
 
         global_stats = {}
         for client_name in client_stats:
-            global_stats = accumulate_metrics(
-                metrics=client_stats[client_name], global_metrics=global_stats, precision=4
-            )
+            global_stats = accumulate_metrics(metrics=client_stats[client_name], global_metrics=global_stats)
 
         assert global_stats.keys() == expected_global_stats.keys()
         assert global_stats == expected_global_stats
@@ -214,3 +216,371 @@ class TestWithheldFeatures:
 
         assert result[StC.STATS_COUNT]["train"]["x"] == 50
         assert result[StC.STATS_MEAN]["train"]["x"] == 9.4
+
+
+HIST_CONFIG = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2, StC.STATS_BIN_RANGE: [0, 2]}}}
+WIDE_HIST_CONFIG = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 20, StC.STATS_BIN_RANGE: [0, 256]}}}
+
+
+def _histogram(counts, edges):
+    return Histogram(
+        HistogramType.STANDARD,
+        [Bin(float(edges[index]), float(edges[index + 1]), counts[index]) for index in range(len(counts))],
+    )
+
+
+def _site_bins(values, num_bins, bin_range):
+    """Bin the samples the way a site does, with the generator the handler calls."""
+    return Histogram(HistogramType.STANDARD, get_std_histogram_buckets(values, num_bins, BinRange(*bin_range)))
+
+
+def _aggregate_sites(hist_config, sites, global_min=None, global_max=None):
+    """Aggregate the sites in the order they are given, the way the controller does."""
+    global_metrics = {}
+    if global_min is not None:
+        global_metrics[StC.STATS_MIN] = global_min
+    if global_max is not None:
+        global_metrics[StC.STATS_MAX] = global_max
+    return get_global_stats(global_metrics, {StC.STATS_HISTOGRAM: sites}, StC.STATS_2nd_STATISTICS, hist_config)[
+        StC.STATS_HISTOGRAM
+    ]
+
+
+def _boundaries(bins):
+    return [bins[0].low_value] + [bucket.high_value for bucket in bins]
+
+
+def _assert_shared_edges(bins):
+    boundaries = _boundaries(bins)
+    assert boundaries == sorted(set(boundaries)), f"the boundaries {boundaries} are not increasing"
+    for bucket, next_bucket in zip(bins, bins[1:]):
+        assert bucket.high_value == next_bucket.low_value, f"{bucket} and {next_bucket} do not share an edge"
+
+
+class TestAggregateByBinPosition:
+    """The controller asks every site for one grid, and the sites answer it in any order."""
+
+    @pytest.mark.parametrize("float32_first", [True, False])
+    def test_keeps_two_contiguous_bins_of_a_float32_and_a_float64_site(self, float32_first):
+        # the range is narrower than a float32 ulp; the generator bins both dtypes on the
+        # range the controller sent, so both report the same edges and summing by position
+        # keeps the two bins the controller asked for, in either order
+        bin_range = (1024.0, 1024.00019)
+        sites = {}
+        for dtype in (np.float32, np.float64):
+            values = np.array([1024.0, 1024.0001220703125] * 200, dtype=dtype)
+            sites[dtype.__name__] = {"train": {"x": _site_bins(values, 2, bin_range)}}
+
+        order = ["float32", "float64"] if float32_first else ["float64", "float32"]
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2, StC.STATS_BIN_RANGE: list(bin_range)}}}
+        merged = _aggregate_sites(hist_config, {f"site-{index}": sites[name] for index, name in enumerate(order)})
+
+        assert [bucket.sample_count for bucket in merged["train"]["x"].bins] == [400, 400]
+        _assert_shared_edges(merged["train"]["x"].bins)
+        assert _boundaries(merged["train"]["x"].bins) == _shared_edges(2, bin_range)
+
+    def test_keeps_every_edge_of_twenty_mixed_precision_bins(self):
+        # both sites bin the same range whatever their dtype, so all 20 bins share every
+        # edge, the counts add up by position, and the site order does not matter
+        bin_range = (0.0, 256.0)
+        sites = {}
+        counts_by_site = {}
+        for dtype in (np.float32, np.float64):
+            values = np.linspace(0.0, 256.0, 4001).astype(dtype)
+            sites[dtype.__name__] = {"train": {"x": _site_bins(values, 20, bin_range)}}
+            counts_by_site[dtype.__name__] = [b.sample_count for b in sites[dtype.__name__]["train"]["x"].bins]
+
+        forward = _aggregate_sites(WIDE_HIST_CONFIG, {"site-A": sites["float32"], "site-B": sites["float64"]})
+        backward = _aggregate_sites(WIDE_HIST_CONFIG, {"site-B": sites["float64"], "site-A": sites["float32"]})
+
+        expected = [one + two for one, two in zip(counts_by_site["float32"], counts_by_site["float64"])]
+        for merged in (forward, backward):
+            bins = merged["train"]["x"].bins
+            assert len(bins) == 20
+            assert [bucket.sample_count for bucket in bins] == expected
+            _assert_shared_edges(bins)
+
+        assert _boundaries(forward["train"]["x"].bins) == _boundaries(backward["train"]["x"].bins)
+
+    def test_rejects_a_range_shifted_by_one_bin(self):
+        # the requested range is one unit wide, so a site that reports the neighbouring
+        # unit answers another grid; summing it would publish a range nobody reported
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 1, StC.STATS_BIN_RANGE: [1000000, 1000001]}}}
+        sites = {"site-A": {"train": {"x": _histogram([5], [1000001.0, 1000002.0])}}}
+
+        with pytest.raises(ValueError, match=r"site-A / train / x: expected 1 bin with boundaries \[1000000.0"):
+            _aggregate_sites(hist_config, sites)
+
+    def test_rejects_a_range_shifted_by_one_bin_at_ten_millions(self):
+        # a tolerance that grows with the boundary accepts this one: 1e-6 of 1e7 is wider
+        # than the one-unit bin, so only an exact comparison rejects it
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 1, StC.STATS_BIN_RANGE: [10000000, 10000001]}}}
+        sites = {"site-A": {"train": {"x": _histogram([5], [10000001.0, 10000002.0])}}}
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(hist_config, sites)
+
+    def test_rejects_a_gap_between_adjacent_bins(self):
+        # the first bin ends at 1.0000001 and the second starts at 1.0: a relative
+        # tolerance cannot see a gap that narrow, but the two bins still do not share the
+        # boundary between them, so their counts cannot be summed by position
+        sites = {
+            "site-A": {"train": {"x": Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0000001, 5), Bin(1.0, 2.0, 5)])}}
+        }
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(HIST_CONFIG, sites)
+
+    def test_rejects_a_reversed_interval(self):
+        # the second bin reports its edges the other way round, so it spans no range
+        bin_range = (1024.0, 1024.00019)
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2, StC.STATS_BIN_RANGE: list(bin_range)}}}
+        edges = _shared_edges(2, bin_range)
+        sites = {
+            "site-A": {
+                "train": {
+                    "x": Histogram(HistogramType.STANDARD, [Bin(edges[0], edges[1], 5), Bin(edges[2], edges[1], 5)])
+                }
+            }
+        }
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(hist_config, sites)
+
+    def test_rejects_edges_the_site_rounded_to_float32_itself(self):
+        # a site that derives its own float32 grid answers another grid than the one it was
+        # asked for; the supported generator bins the range on a float64 array instead, so
+        # this one is rejected rather than summed into the requested bins
+        bin_range = (1024.0, 1024.00019)
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2, StC.STATS_BIN_RANGE: list(bin_range)}}}
+        rounded = [float(edge) for edge in np.histogram_bin_edges(np.empty(0, dtype=np.float32), 2, range=bin_range)]
+        sites = {"site-A": {"train": {"x": _histogram([200, 200], rounded)}}}
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(hist_config, sites)
+
+    def test_rejects_a_nan_lower_edge(self):
+        sites = {"site-A": {"train": {"x": _histogram([5, 5], [float("nan"), 1.0, 2.0])}}}
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(HIST_CONFIG, sites)
+
+    def test_rejects_a_positive_infinite_lower_edge(self):
+        # only the first lower edge may leave the grid, and only downwards
+        sites = {"site-A": {"train": {"x": _histogram([5, 5], [float("inf"), 1.0, 2.0])}}}
+
+        with pytest.raises(ValueError, match="site-A / train / x"):
+            _aggregate_sites(HIST_CONFIG, sites)
+
+    def test_accepts_the_infinite_outer_edges_of_a_site(self):
+        # a site that saw an infinity extends the outer edge it reports; its samples
+        # belong to the bin the controller asked for, so the counts are summed there
+        sites = {
+            "site-A": {"train": {"x": _histogram([50, 50], [0.0, 1.0, 2.0])}},
+            "site-B": {"train": {"x": _histogram([5, 7], [float("-inf"), 1.0, float("inf")])}},
+        }
+
+        merged = _aggregate_sites(HIST_CONFIG, sites)["train"]["x"].bins
+
+        assert [(bucket.low_value, bucket.high_value, bucket.sample_count) for bucket in merged] == [
+            (float("-inf"), 1.0, 55),
+            (1.0, float("inf"), 57),
+        ]
+
+    def test_rejects_the_same_site_whichever_order_it_answers_in(self):
+        good = {"train": {"x": _histogram([50, 50], [0.0, 1.0, 2.0])}}
+        wrong = {"train": {"x": _histogram([40, 60], [0.0, 0.5, 2.0])}}
+
+        for sites in ({"site-A": good, "site-B": wrong}, {"site-B": wrong, "site-A": good}):
+            with pytest.raises(ValueError, match="site-B / train / x"):
+                _aggregate_sites(HIST_CONFIG, sites)
+
+    def test_uses_the_range_sent_to_the_sites_when_only_the_bin_count_is_configured(self):
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2}}}
+        sites = {"site-A": {"train": {"x": _histogram([5, 5], [0.0, 1.0, 2.0])}}}
+
+        merged = _aggregate_sites(hist_config, sites, {"train": {"x": 0.0}}, {"train": {"x": 2.0}})
+
+        assert _boundaries(merged["train"]["x"].bins) == [0.0, 1.0, 2.0]
+
+    def test_widens_a_range_whose_sent_bounds_are_equal(self):
+        # numpy widens [1, 1] to [0.5, 1.5] for every site, so the expected edges are
+        # the widened ones instead of no check at all
+        hist_config = {StC.STATS_HISTOGRAM: {"x": {StC.STATS_BINS: 2}}}
+        sites = {"site-A": {"train": {"x": _histogram([5, 5], [0.5, 1.0, 1.5])}}}
+
+        merged = _aggregate_sites(hist_config, sites, {"train": {"x": 1.0}}, {"train": {"x": 1.0}})
+
+        assert _boundaries(merged["train"]["x"].bins) == [0.5, 1.0, 1.5]
+
+    @pytest.mark.parametrize(
+        "counts, edges",
+        [([100], [0.0, 2.0]), ([40, 30, 30], [0.0, 0.5, 1.0, 2.0])],
+        ids=["one_bin", "three_bins"],
+    )
+    def test_rejects_a_wrong_bin_count(self, counts, edges):
+        sites = {"site-B": {"train": {"x": _histogram(counts, edges)}}}
+
+        with pytest.raises(ValueError, match=r"site-B / train / x: expected 2 bins with boundaries \[0.0, 1.0, 2.0\]"):
+            _aggregate_sites(HIST_CONFIG, sites)
+
+    def test_rejects_a_lower_edge_off_the_shared_grid(self):
+        sites = {"site-B": {"train": {"x": _histogram([40, 60], [0.0, 0.5, 2.0])}}}
+
+        with pytest.raises(ValueError, match=r"received 2 bins with boundaries \[0.0, 0.5, 2.0\]"):
+            _aggregate_sites(HIST_CONFIG, sites)
+
+    def test_keeps_the_range_union_of_a_feature_without_a_grid(self):
+        # the server did not configure this feature, so there is no grid to derive and
+        # the bins the sites reported are kept as the union of their ranges
+        sites = {
+            "site-A": {"train": {"y": _histogram([5, 3], [0.0, 1.0, 2.0])}},
+            "site-B": {"train": {"y": _histogram([2, 1, 4], [0.0, 1.0, 2.0, 3.0])}},
+        }
+
+        merged = _aggregate_sites(HIST_CONFIG, sites)["train"]["y"].bins
+
+        assert [(bucket.low_value, bucket.high_value, bucket.sample_count) for bucket in merged] == [
+            (0.0, 1.0, 7),
+            (1.0, 2.0, 4),
+            (2.0, 3.0, 4),
+        ]
+
+    def test_keeps_the_global_histogram_unpublished_for_a_rejected_site(self):
+        good = {"train": {"x": _histogram([50, 50], [0.0, 1.0, 2.0])}}
+        wrong = {"train": {"x": _histogram([100], [0.0, 2.0])}}
+        global_metrics = {}
+
+        with pytest.raises(ValueError, match="site-B"):
+            get_global_stats(
+                global_metrics,
+                {StC.STATS_HISTOGRAM: {"site-A": good, "site-B": wrong}},
+                StC.STATS_2nd_STATISTICS,
+                HIST_CONFIG,
+            )
+
+        # the valid site is not merged either, so nothing of the global histogram is published
+        assert not global_metrics.get(StC.STATS_HISTOGRAM)
+
+
+class TestAccumulateHists:
+    def test_keeps_ranges_only_later_clients_contributed(self):
+        # each site bins its own data, so a later site can report a range the
+        # earlier ones never produced
+        first = Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 5), Bin(1.0, 2.0, 3)])
+        second = Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 2), Bin(1.0, 2.0, 1), Bin(2.0, 3.0, 4)])
+
+        merged = accumulate_hists({"train": {"x": first}}, {})
+        merged = accumulate_hists({"train": {"x": second}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (0.0, 1.0, 7),
+            (1.0, 2.0, 4),
+            (2.0, 3.0, 4),
+        ]
+
+    def test_total_count_survives_misaligned_bins(self):
+        hists = [
+            Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 4), Bin(1.0, 2.0, 2)]),
+            Histogram(HistogramType.STANDARD, [Bin(1.0, 2.0, 3), Bin(2.0, 3.0, 5)]),
+            Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 1), Bin(2.0, 3.0, 6)]),
+        ]
+
+        merged = {}
+        for hist in hists:
+            merged = accumulate_hists({"train": {"x": hist}}, merged)
+
+        expected = sum(b.sample_count for hist in hists for b in hist.bins)
+        assert sum(b.sample_count for b in merged["train"]["x"].bins) == expected
+
+    def test_keeps_counts_from_clients_after_one_that_reported_no_bins(self):
+        # a site where the feature is all NaN sends no bins at all, so the
+        # samples from the sites that follow are the only ones there are
+        empty = Histogram(HistogramType.STANDARD, [])
+        later = Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 2), Bin(1.0, 2.0, 1)])
+
+        merged = accumulate_hists({"train": {"x": empty}}, {})
+        merged = accumulate_hists({"train": {"x": later}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (0.0, 1.0, 2),
+            (1.0, 2.0, 1),
+        ]
+
+    def test_preserves_distinct_ranges_that_round_together_in_the_first_client(self):
+        # narrow bins round to the same range at the default precision, and the
+        # rebuild reads the accumulated bins back through a dict, so merging them
+        # would report one range and hide the other bin the site reported
+        narrow = Histogram(HistogramType.STANDARD, [Bin(0.00001, 0.00002, 5), Bin(0.00002, 0.00003, 5)])
+        empty = Histogram(HistogramType.STANDARD, [])
+
+        merged = accumulate_hists({"train": {"x": narrow}}, {})
+        merged = accumulate_hists({"train": {"x": empty}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (0.00001, 0.00002, 5),
+            (0.00002, 0.00003, 5),
+        ]
+
+    @pytest.mark.parametrize("infinity", [1, -1])
+    @pytest.mark.parametrize("narrow_first", [True, False])
+    def test_narrow_bins_stay_apart_whichever_client_comes_first(self, infinity, narrow_first):
+        # two sites bin the same narrow range, and one of them also saw an
+        # infinity, so its outer edge is unbounded; the order in which the sites
+        # arrive must not move a sample into the neighbouring bin
+        narrow = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00002, 1), Bin(0.00002, 0.00004, 1)])
+        if infinity > 0:
+            extended = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00002, 1), Bin(0.00002, float("inf"), 2)])
+            expected = [(0.0, 0.00002, 2), (0.00002, float("inf"), 3)]
+        else:
+            extended = Histogram(HistogramType.STANDARD, [Bin(float("-inf"), 0.00002, 2), Bin(0.00002, 0.00004, 1)])
+            expected = [(float("-inf"), 0.00002, 3), (0.00002, 0.00004, 2)]
+
+        merged = {}
+        for hist in ([narrow, extended] if narrow_first else [extended, narrow]):
+            merged = accumulate_hists({"train": {"x": hist}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == expected
+
+    @pytest.mark.parametrize("infinity", [1, -1])
+    @pytest.mark.parametrize("float32_first", [True, False])
+    def test_float32_edges_share_the_grid_of_an_infinite_outer_edge(self, infinity, float32_first):
+        # the image statistics bin float32 data, so their edges carry the float32 rounding
+        # of the value, while a site that also saw an infinity extends an outer edge. Both
+        # answer the grid the controller asked for, so the counts belong to the same bins
+        # and the order in which the sites arrive must not produce extra ranges
+        edges = [
+            float(edge) for edge in np.histogram_bin_edges(np.empty(0, dtype=np.float64), bins=3, range=(0.0, 1.0))
+        ]
+        exact = [(edges[0], edges[1]), (edges[1], edges[2]), (edges[2], edges[3])]
+        rounded = [float(np.float32(edge)) for edge in edges]
+        extended = [(rounded[0], rounded[1]), (rounded[1], rounded[2]), (rounded[2], rounded[3])]
+        if infinity > 0:
+            extended[-1] = (rounded[2], float("inf"))
+        else:
+            extended[0] = (float("-inf"), rounded[1])
+
+        expected = [(min(one[0], two[0]), max(one[1], two[1]), 3) for one, two in zip(exact, extended)]
+        exact_hist = Histogram(HistogramType.STANDARD, [Bin(low, high, 1) for low, high in exact])
+        extended_hist = Histogram(HistogramType.STANDARD, [Bin(low, high, 2) for low, high in extended])
+
+        merged = {}
+        for hist in ([exact_hist, extended_hist] if float32_first else [extended_hist, exact_hist]):
+            merged = accumulate_hists({"train": {"x": hist}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == expected
+
+    def test_neighbouring_bins_of_a_large_range_stay_apart(self):
+        # a tolerance relative to the edge alone calls these two one-bin histograms the
+        # same grid and sums their counts into [1000000, 1000002], a range neither site
+        # reported; the two bins are one unit wide, so they have to stay apart
+        left = Histogram(HistogramType.STANDARD, [Bin(1000000.0, 1000001.0, 1)])
+        right = Histogram(HistogramType.STANDARD, [Bin(1000001.0, 1000002.0, 2)])
+
+        merged = accumulate_hists({"train": {"x": left}}, {})
+        merged = accumulate_hists({"train": {"x": right}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (1000000.0, 1000001.0, 1),
+            (1000001.0, 1000002.0, 2),
+        ]

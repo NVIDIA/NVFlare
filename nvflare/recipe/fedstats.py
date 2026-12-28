@@ -45,9 +45,10 @@ class FedStatsRecipe(Recipe):
         statistic_configs (Dict[str, Any]): Configuration dictionary specifying
             which statistics to compute and their parameters. The structure
             depends on the specific statistics generator being used.
-        stats_generator (Statistics): An instance of a Statistics class that
-            implements the actual statistics computation logic. This object
-            must implement the Statistics interface.
+        stats_generator (Statistics): Create an instance of your Statistics
+            subclass, for example ``MyStatsGenerator()``. Passing the class,
+            its import path or a configuration dictionary raises TypeError
+            during recipe construction.
         min_count (int): The minimum number of samples required to compute a statistic.
         min_noise_level (float): The minimum noise level for the statistics.
         max_noise_level (float): The maximum noise level for the statistics.

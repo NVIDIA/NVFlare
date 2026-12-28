@@ -14,7 +14,7 @@
 
 import argparse
 
-from stats import DFStatistics
+from client import DFStatistics
 
 from nvflare.recipe import SimEnv
 from nvflare.recipe.fedstats import FedStatsRecipe

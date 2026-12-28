@@ -23,6 +23,7 @@ def main():
         train_args=["--batch-size", str(args.batch_size)],
         key_metric="",
     )
+    recipe.add_server_file("model.py")
     recipe.execute(SimEnv(num_clients=2))
 
 

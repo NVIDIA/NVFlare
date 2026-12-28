@@ -76,8 +76,8 @@ or `compute_metrics`, when the conversion can reuse it without evaluating it.
 - `TrainingArguments`/`SFTConfig`, especially epochs, steps, output directory,
   saving, evaluation, precision, DeepSpeed, FSDP, and reporting;
 - `compute_metrics` output keys and whether higher or lower is better;
-- PEFT model/config, adapter type, target modules, rank, alpha, dropout, bias,
-  task type, and modules-to-save;
+- PEFT model/config, active and trainable adapter names, any adapter switches,
+  adapter type, target modules, rank, alpha, dropout, bias, task type, and modules-to-save;
 - distributed initialization and launcher command;
 - source data paths, site partitioning, and validation split;
 - callbacks, trackers, checkpoint resume, and prebuilt optimizer/scheduler;

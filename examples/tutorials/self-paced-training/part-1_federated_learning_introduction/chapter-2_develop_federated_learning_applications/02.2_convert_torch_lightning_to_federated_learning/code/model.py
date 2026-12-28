@@ -49,7 +49,11 @@ class LitNet(LightningModule):
     def __init__(self):
         super().__init__()
         self.save_hyperparameters()
-        self.model = Net()
+        # The simulator rebuilds LitNet on the server. Give each run the same initial weights
+        # without changing the caller's random stream.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(7)
+            self.model = Net()
         self.train_acc = Accuracy(task="multiclass", num_classes=NUM_CLASSES)
         self.valid_acc = Accuracy(task="multiclass", num_classes=NUM_CLASSES)
         # (optional) pass additional information via self.__fl_meta__

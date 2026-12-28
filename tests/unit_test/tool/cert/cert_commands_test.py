@@ -37,10 +37,12 @@ from cryptography.x509.oid import NameOID
 # Ensure parsers are initialized by importing cert_cli (registers module-level parser refs)
 import nvflare.tool.cert.cert_cli  # noqa: F401
 from nvflare.lighter.constants import PropKey
-from nvflare.lighter.utils import load_crt, load_private_key_file, serialize_cert, verify_cert_chain
+from nvflare.lighter.utils import load_crt, load_private_key_file, serialize_cert, sign_content, verify_cert_chain
 from nvflare.tool import cli_output
 from nvflare.tool.cert.cert_commands import (
     _generate_csr,
+    _generate_job_ca_csr_files,
+    _job_ca_request_manifest,
     _load_and_validate_csr,
     _load_project_profile,
     _load_single_site_yaml,
@@ -4034,3 +4036,247 @@ class TestDistributedCertRequestApprove:
         output_error.assert_called_once()
         assert "failed to read request zip" in output_error.call_args.kwargs["detail"]
         assert request_meta is None
+
+
+def _rewrite_zip(zip_path, *, drop=(), add=None):
+    with zipfile.ZipFile(zip_path) as zf:
+        members = {name: zf.read(name) for name in zf.namelist() if name not in drop}
+    members.update(add or {})
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for name, content in members.items():
+            zf.writestr(name, content)
+
+
+class TestDistributedJobCa:
+    PROJECT = "hospital_federation"
+    SERVER = "server1.hospital-central.org"
+
+    @pytest.fixture(autouse=True)
+    def _isolated_cli(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.chdir(tmp_path)
+        self.ca_dir = tmp_path / "ca"
+        self.profile_path = tmp_path / "project_profile.yaml"
+        _write_project_profile(self.profile_path, project=self.PROJECT, server_host=self.SERVER)
+        assert handle_cert_init(_init_args(profile=str(self.profile_path), output_dir=str(self.ca_dir))) == 0
+        yield
+        capsys.readouterr()
+
+    def _request(self, tmp_path, name, participant_type):
+        participant_path = tmp_path / f"{participant_type}.yaml"
+        _write_request_participant(participant_path, project=self.PROJECT, name=name, participant_type=participant_type)
+        assert _run_cert_cli(_participant_request_args(participant_path)) == 0
+        return tmp_path / name
+
+    def _approve(self, request_dir, name):
+        signed_zip = request_dir / f"{name}.signed.zip"
+        rc = _run_cert_cli(
+            [
+                "approve",
+                str(request_dir / f"{name}.request.zip"),
+                "--ca-dir",
+                str(self.ca_dir),
+                "--profile",
+                str(self.profile_path),
+                "--out",
+                str(signed_zip),
+            ]
+        )
+        return rc, signed_zip
+
+    def test_server_request_adds_job_ca_csr_and_keeps_key_local(self, tmp_path):
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+
+        job_ca_key = request_dir / "job_ca.key"
+        assert stat.S_IMODE(job_ca_key.stat().st_mode) == 0o600
+        csr = _load_csr_file(str(request_dir / "job_ca.csr"))
+        assert csr.is_signature_valid
+        assert _public_key_der(csr.public_key()) == _public_key_der(load_private_key_file(str(job_ca_key)).public_key())
+        with zipfile.ZipFile(request_dir / f"{self.SERVER}.request.zip") as zf:
+            assert set(zf.namelist()) == {"request.json", "site.yaml", f"{self.SERVER}.csr", "job_ca.csr"}
+            assert json.loads(zf.read("request.json"))["job_ca_csr_sha256"] == _sha256_bytes(zf.read("job_ca.csr"))
+
+    def test_client_request_has_no_job_ca(self, tmp_path):
+        request_dir = self._request(tmp_path, "site-3", "client")
+
+        assert not (request_dir / "job_ca.key").exists()
+        with zipfile.ZipFile(request_dir / "site-3.request.zip") as zf:
+            assert set(zf.namelist()) == {"request.json", "site.yaml", "site-3.csr"}
+
+    def test_approve_issues_job_ca_usable_by_the_server(self, tmp_path):
+        from nvflare.private.fed.utils.job_cert_utils import load_job_cert_issuer
+
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+
+        rc, signed_zip = self._approve(request_dir, self.SERVER)
+
+        assert rc == 0
+        startup_dir = tmp_path / "startup"
+        startup_dir.mkdir()
+        with zipfile.ZipFile(signed_zip) as zf:
+            assert "job_ca.crt" in zf.namelist()
+            signed_hashes = json.loads(zf.read("signed.json"))["hashes"]
+            assert signed_hashes["job_ca_certificate_sha256"] == _sha256_bytes(zf.read("job_ca.crt"))
+            assert signed_hashes["job_ca_csr_sha256"] == _sha256_file(request_dir / "job_ca.csr")
+            (startup_dir / "job_ca.crt").write_bytes(zf.read("job_ca.crt"))
+            (startup_dir / "rootCA.pem").write_bytes(zf.read("rootCA.pem"))
+            server_cert = x509.load_pem_x509_certificate(zf.read(f"{self.SERVER}.crt"), default_backend())
+        (startup_dir / "job_ca.key").write_bytes((request_dir / "job_ca.key").read_bytes())
+
+        job_ca = load_crt(str(startup_dir / "job_ca.crt"))
+        assert job_ca.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == f"job_ca.{self.PROJECT}"
+        assert abs(job_ca.not_valid_after_utc - server_cert.not_valid_after_utc) < datetime.timedelta(minutes=1)
+        # the server's own loader enforces the profile: CA:TRUE/pathlen:0, keyCertSign, marker, chain to root
+        load_job_cert_issuer(str(startup_dir))
+
+    def test_approve_rejects_job_ca_csr_in_client_request(self, tmp_path, capsys):
+        server_dir = self._request(tmp_path, self.SERVER, "server")
+        client_dir = self._request(tmp_path, "site-3", "client")
+        _rewrite_zip(client_dir / "site-3.request.zip", add={"job_ca.csr": (server_dir / "job_ca.csr").read_bytes()})
+
+        with pytest.raises(SystemExit):
+            self._approve(client_dir, "site-3")
+
+        assert "request zip must contain only" in capsys.readouterr().err
+        assert not (client_dir / "site-3.signed.zip").exists()
+
+    def test_approve_older_server_request_without_job_ca(self, tmp_path):
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        request_zip = request_dir / f"{self.SERVER}.request.zip"
+        with zipfile.ZipFile(request_zip) as zf:
+            request_meta = json.loads(zf.read("request.json"))
+        del request_meta["job_ca_csr_sha256"]
+        _rewrite_zip(request_zip, drop=("job_ca.csr",), add={"request.json": json.dumps(request_meta)})
+
+        rc, signed_zip = self._approve(request_dir, self.SERVER)
+
+        assert rc == 0
+        with zipfile.ZipFile(signed_zip) as zf:
+            assert "job_ca.crt" not in zf.namelist()
+            signed_hashes = json.loads(zf.read("signed.json"))["hashes"]
+        assert not {"job_ca_csr_sha256", "job_ca_certificate_sha256"} & set(signed_hashes)
+
+    def _assert_approve_rejects_job_ca_binding(self, request_dir, capsys):
+        with pytest.raises(SystemExit):
+            self._approve(request_dir, self.SERVER)
+
+        assert "job_ca_csr_sha256 does not match job_ca.csr" in capsys.readouterr().err
+        assert not (request_dir / f"{self.SERVER}.signed.zip").exists()
+
+    def test_approve_rejects_server_request_with_job_ca_csr_removed(self, tmp_path, capsys):
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        _rewrite_zip(request_dir / f"{self.SERVER}.request.zip", drop=("job_ca.csr",))
+
+        self._assert_approve_rejects_job_ca_binding(request_dir, capsys)
+
+    def test_approve_rejects_server_request_with_job_ca_csr_replaced(self, tmp_path, capsys):
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        _, other_csr = _generate_csr(f"job_ca.{self.PROJECT}")
+        _rewrite_zip(request_dir / f"{self.SERVER}.request.zip", add={"job_ca.csr": other_csr})
+
+        self._assert_approve_rejects_job_ca_binding(request_dir, capsys)
+
+    @pytest.mark.parametrize("name", ["job_ca", "JOB_CA"])
+    def test_request_rejects_reserved_job_ca_name(self, tmp_path, capsys, name):
+        participant_path = tmp_path / "client.yaml"
+        _write_request_participant(participant_path, project=self.PROJECT, name=name, participant_type="client")
+
+        with pytest.raises(SystemExit):
+            _run_cert_cli(_participant_request_args(participant_path))
+
+        assert "reserved for the server job CA" in capsys.readouterr().err
+        assert not (tmp_path / name).exists()
+
+    def _approve_client_named_job_ca(self, tmp_path):
+        request_zip = _write_request_zip(tmp_path, name="job_ca", project=self.PROJECT)
+        signed_zip = tmp_path / "job_ca.signed.zip"
+        args = ["approve", str(request_zip), "--ca-dir", str(self.ca_dir), "--profile", str(self.profile_path)]
+        return _run_cert_cli(args + ["--out", str(signed_zip)]), signed_zip
+
+    def test_approve_rejects_client_named_job_ca(self, tmp_path, capsys):
+        with pytest.raises(SystemExit):
+            self._approve_client_named_job_ca(tmp_path)
+
+        assert "reserved for the server job CA" in capsys.readouterr().err
+        assert not (tmp_path / "job_ca.signed.zip").exists()
+
+    def test_approve_never_signs_a_client_csr_as_job_ca(self, tmp_path, monkeypatch):
+        # even with the reserved-name check out of the way, a client's own job_ca.csr yields a leaf cert
+        monkeypatch.setattr("nvflare.tool.cert.cert_commands._validate_safe_cert_name", lambda *a, **kw: True)
+
+        rc, signed_zip = self._approve_client_named_job_ca(tmp_path)
+
+        assert rc == 0
+        with zipfile.ZipFile(signed_zip) as zf:
+            cert = x509.load_pem_x509_certificate(zf.read("job_ca.crt"), default_backend())
+        assert cert.extensions.get_extension_for_class(BasicConstraints).value.ca is False
+
+    @pytest.mark.parametrize("resign_with_replacement_key", [False, True])
+    def test_approve_rejects_job_ca_csr_replaced_together_with_its_hash(
+        self, tmp_path, capsys, resign_with_replacement_key
+    ):
+        # request.json is not signed: only the server key's signature ties the job CA CSR to the server CSR
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        request_zip = request_dir / f"{self.SERVER}.request.zip"
+        with zipfile.ZipFile(request_zip) as zf:
+            request_meta = json.loads(zf.read("request.json"))
+            server_csr = zf.read(f"{self.SERVER}.csr")
+        other_key, other_csr = _generate_csr(f"job_ca.{self.PROJECT}")
+        request_meta["job_ca_csr_sha256"] = _sha256_bytes(other_csr)
+        if resign_with_replacement_key:
+            request_meta["job_ca_csr_signature"] = sign_content(
+                _job_ca_request_manifest(_sha256_bytes(server_csr), _sha256_bytes(other_csr)),
+                serialization.load_pem_private_key(other_key, password=None),
+            )
+        _rewrite_zip(request_zip, add={"job_ca.csr": other_csr, "request.json": json.dumps(request_meta)})
+        with zipfile.ZipFile(request_zip) as zf:
+            assert zf.read(f"{self.SERVER}.csr") == server_csr
+
+        with pytest.raises(SystemExit):
+            self._approve(request_dir, self.SERVER)
+
+        assert "job_ca.csr is not signed by the key of the server CSR" in capsys.readouterr().err
+        assert not (request_dir / f"{self.SERVER}.signed.zip").exists()
+
+    def test_job_ca_key_created_by_another_request_survives(self, tmp_path, capsys):
+        other_key = b"another request's job CA key"
+
+        def generate_while_another_request_writes(*args, **kwargs):
+            (tmp_path / "job_ca.key").write_bytes(other_key)
+            return _generate_csr(*args, **kwargs)
+
+        with patch("nvflare.tool.cert.cert_commands._generate_csr", side_effect=generate_while_another_request_writes):
+            with pytest.raises(SystemExit):
+                _generate_job_ca_csr_files(self.PROJECT, str(tmp_path))
+
+        assert "KEY_ALREADY_EXISTS" in capsys.readouterr().err
+        assert (tmp_path / "job_ca.key").read_bytes() == other_key
+        assert not (tmp_path / "job_ca.csr").exists()
+
+    def test_existing_job_ca_csr_survives_without_force(self, tmp_path, capsys):
+        existing_csr = b"an earlier job CA CSR"
+        (tmp_path / "job_ca.csr").write_bytes(existing_csr)
+
+        with pytest.raises(SystemExit):
+            _generate_job_ca_csr_files(self.PROJECT, str(tmp_path))
+
+        assert "KEY_ALREADY_EXISTS" in capsys.readouterr().err
+        assert (tmp_path / "job_ca.csr").read_bytes() == existing_csr
+        assert not (tmp_path / "job_ca.key").exists()
+
+    def test_job_ca_csr_created_by_another_request_survives(self, tmp_path, capsys):
+        other_csr = b"another request's job CA CSR"
+
+        def generate_while_another_request_writes(*args, **kwargs):
+            (tmp_path / "job_ca.csr").write_bytes(other_csr)
+            return _generate_csr(*args, **kwargs)
+
+        with patch("nvflare.tool.cert.cert_commands._generate_csr", side_effect=generate_while_another_request_writes):
+            with pytest.raises(SystemExit):
+                _generate_job_ca_csr_files(self.PROJECT, str(tmp_path))
+
+        assert "OUTPUT_DIR_NOT_WRITABLE" in capsys.readouterr().err
+        assert (tmp_path / "job_ca.csr").read_bytes() == other_csr
+        # the key this call created is removed again; nothing of the other request is touched
+        assert not (tmp_path / "job_ca.key").exists()

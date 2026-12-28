@@ -15,7 +15,7 @@
 
 from typing import Any, Optional
 
-from nvflare.apis.dxo import DXO, DataKind, from_shareable
+from nvflare.apis.dxo import DXO, DataKind, from_shareable, get_fl_model_parameter_kind
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.abstract.fl_model import FLModel, FLModelConst, MetaKey, ParamsType
@@ -23,16 +23,7 @@ from nvflare.app_common.abstract.model import ModelLearnable, ModelLearnableKey,
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.fuel.utils.validation_utils import check_object_type
 
-MODEL_ATTRS = [
-    FLModelConst.PARAMS_TYPE,
-    FLModelConst.PARAMS,
-    FLModelConst.METRICS,
-    FLModelConst.OPTIMIZER_PARAMS,
-    FLModelConst.START_ROUND,
-    FLModelConst.CURRENT_ROUND,
-    FLModelConst.TOTAL_ROUNDS,
-    FLModelConst.META,
-]
+MODEL_ATTRS = list(FLModelConst.DATA_FIELDS)
 
 
 params_type_to_data_kind = {
@@ -100,6 +91,7 @@ class FLModelUtils:
         params_type = None
         params = None
         meta = {}
+        native_model = None
 
         submit_model_name = shareable.get_header(AppConstants.SUBMIT_MODEL_NAME)
         if submit_model_name:
@@ -108,7 +100,13 @@ class FLModelUtils:
         else:
             dxo = from_shareable(shareable)
             meta = dict(dxo.meta)
-            if dxo.data_kind == DataKind.METRICS:
+            if dxo.data_kind == DataKind.FL_MODEL:
+                native_model = FLModelUtils.from_dxo(dxo)
+                params = native_model.params
+                params_type = native_model.params_type
+                metrics = native_model.metrics
+                meta.update(native_model.meta)
+            elif dxo.data_kind == DataKind.METRICS:
                 metrics = dxo.data
             else:
                 params_type = data_kind_to_params_type.get(dxo.data_kind)
@@ -124,9 +122,13 @@ class FLModelUtils:
                 if MetaKey.INITIAL_METRICS in meta:
                     metrics = meta[MetaKey.INITIAL_METRICS]
 
-        start_round = shareable.get_header(AppConstants.START_ROUND, None)
-        current_round = shareable.get_header(AppConstants.CURRENT_ROUND, None)
-        total_rounds = shareable.get_header(AppConstants.NUM_ROUNDS, None)
+        start_round = shareable.get_header(AppConstants.START_ROUND, native_model.start_round if native_model else None)
+        current_round = shareable.get_header(
+            AppConstants.CURRENT_ROUND, native_model.current_round if native_model else None
+        )
+        total_rounds = shareable.get_header(
+            AppConstants.NUM_ROUNDS, native_model.total_rounds if native_model else None
+        )
         validate_type = shareable.get_header(AppConstants.VALIDATE_TYPE, None)
         if validate_type is not None:
             meta[MetaKey.VALIDATE_TYPE] = validate_type
@@ -142,6 +144,7 @@ class FLModelUtils:
         result = FLModel(
             params_type=params_type,
             params=params,
+            optimizer_params=native_model.optimizer_params if native_model else None,
             metrics=metrics,
             start_round=start_round,
             current_round=current_round,
@@ -170,6 +173,7 @@ class FLModelUtils:
         if not isinstance(dxo.data, dict):
             raise ValueError(f"Invalid dxo with data of type: {type(dxo.data)}")
 
+        get_fl_model_parameter_kind(dxo.data)
         params = dxo.data.get(FLModelConst.PARAMS, None)
         params_type = dxo.data.get(FLModelConst.PARAMS_TYPE, None)
         metrics = dxo.data.get(FLModelConst.METRICS, None)

@@ -161,6 +161,7 @@ class ScaffoldRecipe(Recipe):
         self.train_args = v.train_args
         self.launch_external_process = v.launch_external_process
         self.command = v.command
+        self.framework = FrameworkType.PYTORCH
         self.server_expected_format: ExchangeFormat = v.server_expected_format
         self.params_transfer_type: TransferType = v.params_transfer_type
         self.server_memory_gc_rounds = v.server_memory_gc_rounds
@@ -195,8 +196,8 @@ class ScaffoldRecipe(Recipe):
                 initial_ckpt=ckpt_path,
                 allow_numpy_conversion=self.server_expected_format != ExchangeFormat.PYTORCH,
             )
-            result = job.to_server(pt_model, id="persistor")
-            persistor_id = result["persistor_id"]
+            job.comp_ids.update(job.to_server(pt_model, id="persistor"))
+            persistor_id = job.comp_ids["persistor_id"]
 
         # Define the controller and send to server
         controller = Scaffold(
@@ -215,7 +216,7 @@ class ScaffoldRecipe(Recipe):
             script_args=self.train_args,
             launch_external_process=self.launch_external_process,
             command=self.command,
-            framework=FrameworkType.PYTORCH,
+            framework=self.framework,
             server_expected_format=self.server_expected_format,
             params_transfer_type=self.params_transfer_type,
             memory_gc_rounds=self.client_memory_gc_rounds,
