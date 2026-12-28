@@ -20,6 +20,8 @@ import re
 import shlex
 import sys
 import unicodedata
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as get_package_version
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
@@ -438,7 +440,7 @@ def _may_replace_nvflare(line, installed):
             return False
         if requirement.marker and not requirement.marker.evaluate():
             return False
-    except (InvalidRequirement, UndefinedComparison, UndefinedEnvironmentName):
+    except (InvalidRequirement, InvalidVersion, UndefinedComparison, UndefinedEnvironmentName):
         return False
 
     # pip accepts an already installed prerelease if it satisfies the version bounds.
@@ -510,7 +512,12 @@ def get_example(version_info, catalog, *, name, destination=None):
         provenance = _provenance(version_info, revision, name, entry, destination_path)
         _write_provenance(destination, provenance)
     directories = [Path(component["directory"]) for component in components] if components else [content_directory]
-    warnings = _dependency_warnings(version_info.get("version"), destination, directories)
+    # In editable installs, pip can see a different version from the checkout used for the download.
+    try:
+        installed_version = get_package_version("nvflare")
+    except PackageNotFoundError:
+        installed_version = version_info.get("version")
+    warnings = _dependency_warnings(installed_version, destination, directories)
 
     readme = next(
         (

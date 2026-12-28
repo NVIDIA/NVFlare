@@ -59,7 +59,11 @@ the prompt directly in the README.
 **Use a Git checkout or source ZIP.** Follow the
 :ref:`skill installation instructions <agent_skills_install>` once at the
 repository root for a Git checkout, or in each example directory for a ZIP.
-To install the PyTorch example's dependencies, start at the NVFlare root.
+
+Install your chosen example's dependencies before generating data or running
+the agent. From the NVFlare root, replace ``pytorch-conversion`` below with
+the name from the table without the ``skill-`` prefix, such as ``fedstats-image``.
+If you're already in the example directory, skip the ``cd`` command.
 
 .. code-block:: bash
 

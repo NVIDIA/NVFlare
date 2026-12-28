@@ -54,9 +54,9 @@ the correct directory and steps. See :doc:`/installation` for extras, local
 wheels and editable installations.
 
 Agent Skills examples download the example inputs and prompt without copying
-the repository's shared top-level ``skills/`` directory. Install the skills
-directly from the same Git revision recorded in ``.nvflare-example.json``
-before opening the example in Codex or Claude Code:
+the repository's shared top-level ``skills/`` directory. Install Node.js 22.20.0
+or later with ``npx``. Before opening the example in Codex or Claude Code,
+install the skills from the Git revision recorded in ``.nvflare-example.json``.
 
 .. code-block:: bash
 
@@ -127,12 +127,15 @@ directory selected by the catalog. The command does not create a root
 ``requirements.txt`` when the source has none, and it does not rewrite root or
 nested requirements files. Follow the README to find the requirements file
 appropriate for that revision. A small ``.nvflare-example.json`` file records
-the example name, installed NVFlare version, Git revision, and canonical source
+the example name, NVFlare source version, Git revision, and canonical source
 path.
 
 The command warns when a direct NVFlare requirement in a downloaded
-``requirements.txt`` could replace the installed version. It checks version
-constraints and active environment markers and flags direct NVFlare URLs
+``requirements.txt`` could replace the installed version. It checks the version
+pip sees, which can differ from the checkout version for editable installs.
+If package metadata is unavailable, it uses the checkout version.
+It checks version constraints and active environment markers, skips lines
+with markers it cannot evaluate, and flags direct NVFlare URLs
 and the legacy ``nvflare-nightly`` distribution. The warning identifies the
 file in both human and JSON output. Check that file before installing.
 The check covers single-line PEP 508 requirements. It does not run pip,

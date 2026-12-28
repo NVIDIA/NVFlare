@@ -14,10 +14,13 @@
 
 import json
 import shlex
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
 import requests
+from packaging.markers import Marker
+from packaging.version import InvalidVersion
 
 from nvflare.tool.cli_output import set_output_format
 from nvflare.tool.examples import examples_cli
@@ -27,6 +30,11 @@ REVISION = "a" * 40
 VERSION = {"version": "2.10.0", "full-revisionid": REVISION, "dirty": False, "error": None}
 CATALOG = load_catalog()
 SOURCE_PATH = "examples/hello-world/hello-pt"
+
+
+@pytest.fixture(autouse=True)
+def installed_version(monkeypatch):
+    monkeypatch.setattr(examples_cli, "get_package_version", lambda name: VERSION["version"])
 
 
 @pytest.fixture(autouse=True)
@@ -148,11 +156,10 @@ def test_get_records_source_provenance(monkeypatch, tmp_path):
 )
 def test_download_warns_only_for_active_nvflare_conflicts(monkeypatch, tmp_path, version, requirements, conflict):
     _mock_download(monkeypatch, requirements=requirements)
+    monkeypatch.setattr(examples_cli, "get_package_version", lambda name: version)
     destination = tmp_path / "example"
 
-    result = examples_cli.get_example(
-        {**VERSION, "version": version}, CATALOG, name="hello-pt", destination=destination
-    )
+    result = examples_cli.get_example(VERSION, CATALOG, name="hello-pt", destination=destination)
 
     assert (destination / "requirements.txt").read_bytes() == requirements.encode("utf-8")
     if conflict:
@@ -162,6 +169,35 @@ def test_download_warns_only_for_active_nvflare_conflicts(monkeypatch, tmp_path,
         assert version in warning["message"]
     else:
         assert result["warnings"] == []
+
+
+def test_editable_install_checks_distribution_version_and_keeps_checkout_provenance(monkeypatch, tmp_path):
+    checkout = {**VERSION, "version": "2.10.0rc1+45.gaaede591c"}
+    installed = "2.10.0.dev0+386.gd611c18c8"
+    monkeypatch.setattr(examples_cli, "get_package_version", {"nvflare": installed}.__getitem__)
+    _mock_download(monkeypatch, requirements="nvflare>=2.10.0rc1")
+    destination = tmp_path / "hello-pt"
+
+    result = examples_cli.get_example(checkout, CATALOG, name="hello-pt", destination=destination)
+
+    (warning,) = result["warnings"]
+    assert installed in warning["message"]
+    provenance = json.loads((destination / examples_cli.PROVENANCE_FILE).read_text())
+    assert provenance["nvflare_version"] == result["nvflare_version"] == checkout["version"]
+    assert provenance["revision"] == result["revision"] == REVISION
+
+
+def test_dependency_warning_falls_back_to_checkout_without_metadata(monkeypatch, tmp_path):
+    def missing_version(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(examples_cli, "get_package_version", missing_version)
+    _mock_download(monkeypatch, requirements="nvflare<2.10")
+
+    result = examples_cli.get_example(VERSION, CATALOG, name="hello-pt", destination=tmp_path / "hello-pt")
+
+    (warning,) = result["warnings"]
+    assert VERSION["version"] in warning["message"]
 
 
 def test_dependency_guidance_is_best_effort_and_scoped_to_components(tmp_path):
@@ -898,6 +934,29 @@ def test_get_json_is_machine_readable(monkeypatch, capsys, tmp_path):
     assert result["data"]["readme"] == str(destination / "README.md")
     assert result["data"]["warnings"] == []
     assert "tree_url" not in result["data"]
+
+
+@pytest.mark.parametrize("next_line, expected_codes", [("", []), ("nvflare<2.8", ["EXAMPLE_DEPENDENCY_GUIDANCE"])])
+def test_get_skips_unevaluable_marker_and_checks_next_line(monkeypatch, capsys, tmp_path, next_line, expected_codes):
+    from nvflare import cli
+
+    def invalid_release(self):
+        # packaging 24.2 and 25.0 raise this for some Linux kernel releases.
+        raise InvalidVersion("6.8.0-124-generic")
+
+    monkeypatch.setattr(Marker, "evaluate", invalid_release)
+    _mock_download(monkeypatch, requirements=f'nvflare<2.10; platform_release >= "5.15"\n{next_line}')
+    monkeypatch.setattr("nvflare._version.get_versions", lambda: VERSION)
+    destination = tmp_path / "hello-pt"
+    monkeypatch.setattr(
+        "sys.argv", ["nvflare", "--format", "json", "examples", "get", "hello-pt", "--dest", str(destination)]
+    )
+
+    cli.run("nvflare")
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "ok"
+    assert [warning["code"] for warning in result["data"]["warnings"]] == expected_codes
 
 
 def test_unknown_example_uses_structured_cli_error(monkeypatch, capsys):
