@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="310" viewBox="0 0 1000 310"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">Two ways to divide four payment records</title>
+  <desc id="desc">On the left Bank 1 holds complete records P01 and P02 and Bank 2 holds P03 and P04. On the right a device provider knows whether each payment used a new device. The bank holds the other features and the labels.</desc>
+  <rect width="1000" height="310" rx="12" fill="white"/>
+  <text x="250" y="33" font-size="22" fill="#1c364c" font-weight="bold">Horizontal · different payments</text>
+  <text x="42" y="70" font-size="18" fill="#1c364c" font-weight="bold">ID</text>
+  <rect x="11" y="82" width="62" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="42" y="108" font-size="19" fill="#124b80" font-weight="bold">P01</text>
+  <rect x="11" y="124" width="62" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="42" y="150" font-size="19" fill="#124b80" font-weight="bold">P02</text>
+  <rect x="11" y="166" width="62" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="42" y="192" font-size="19" fill="#155f4a" font-weight="bold">P03</text>
+  <rect x="11" y="208" width="62" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="42" y="234" font-size="19" fill="#155f4a" font-weight="bold">P04</text>
+  <text x="133" y="70" font-size="18" fill="#1c364c" font-weight="bold">Amount ($)</text>
+  <rect x="75" y="82" width="116" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="133" y="108" font-size="19" fill="#124b80" font-weight="bold">85.32</text>
+  <rect x="75" y="124" width="116" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="133" y="150" font-size="19" fill="#124b80" font-weight="bold">124.17</text>
+  <rect x="75" y="166" width="116" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="133" y="192" font-size="19" fill="#155f4a" font-weight="bold">65.96</text>
+  <rect x="75" y="208" width="116" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="133" y="234" font-size="19" fill="#155f4a" font-weight="bold">36.12</text>
+  <text x="242" y="70" font-size="18" fill="#1c364c" font-weight="bold">Dist. (km)</text>
+  <rect x="193" y="82" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="242" y="108" font-size="19" fill="#124b80" font-weight="bold">23.96</text>
+  <rect x="193" y="124" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="242" y="150" font-size="19" fill="#124b80" font-weight="bold">40.83</text>
+  <rect x="193" y="166" width="98" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="242" y="192" font-size="19" fill="#155f4a" font-weight="bold">4.41</text>
+  <rect x="193" y="208" width="98" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="242" y="234" font-size="19" fill="#155f4a" font-weight="bold">32.65</text>
+  <text x="341" y="70" font-size="18" fill="#1c364c" font-weight="bold">Device</text>
+  <rect x="293" y="82" width="96" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="341" y="108" font-size="19" fill="#124b80" font-weight="bold">New</text>
+  <rect x="293" y="124" width="96" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="341" y="150" font-size="19" fill="#124b80" font-weight="bold">Known</text>
+  <rect x="293" y="166" width="96" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="341" y="192" font-size="19" fill="#155f4a" font-weight="bold">New</text>
+  <rect x="293" y="208" width="96" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="341" y="234" font-size="19" fill="#155f4a" font-weight="bold">New</text>
+  <text x="440" y="70" font-size="18" fill="#1c364c" font-weight="bold">Review?</text>
+  <rect x="391" y="82" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="440" y="108" font-size="19" fill="#124b80" font-weight="bold">Yes</text>
+  <rect x="391" y="124" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="440" y="150" font-size="19" fill="#124b80" font-weight="bold">No</text>
+  <rect x="391" y="166" width="98" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="440" y="192" font-size="19" fill="#155f4a" font-weight="bold">No</text>
+  <rect x="391" y="208" width="98" height="39" rx="4" fill="#e4f6ee"/>
+  <text x="440" y="234" font-size="19" fill="#155f4a" font-weight="bold">Yes</text>
+  <text x="750" y="33" font-size="22" fill="#1c364c" font-weight="bold">Vertical · different fields</text>
+  <text x="542" y="70" font-size="18" fill="#1c364c" font-weight="bold">ID</text>
+  <rect x="511" y="82" width="62" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="542" y="108" font-size="19" fill="#124b80" font-weight="bold">P01</text>
+  <rect x="511" y="124" width="62" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="542" y="150" font-size="19" fill="#124b80" font-weight="bold">P02</text>
+  <rect x="511" y="166" width="62" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="542" y="192" font-size="19" fill="#124b80" font-weight="bold">P03</text>
+  <rect x="511" y="208" width="62" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="542" y="234" font-size="19" fill="#124b80" font-weight="bold">P04</text>
+  <text x="633" y="70" font-size="18" fill="#1c364c" font-weight="bold">Amount ($)</text>
+  <rect x="575" y="82" width="116" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="633" y="108" font-size="19" fill="#124b80" font-weight="bold">85.32</text>
+  <rect x="575" y="124" width="116" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="633" y="150" font-size="19" fill="#124b80" font-weight="bold">124.17</text>
+  <rect x="575" y="166" width="116" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="633" y="192" font-size="19" fill="#124b80" font-weight="bold">65.96</text>
+  <rect x="575" y="208" width="116" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="633" y="234" font-size="19" fill="#124b80" font-weight="bold">36.12</text>
+  <text x="742" y="70" font-size="18" fill="#1c364c" font-weight="bold">Dist. (km)</text>
+  <rect x="693" y="82" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="742" y="108" font-size="19" fill="#124b80" font-weight="bold">23.96</text>
+  <rect x="693" y="124" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="742" y="150" font-size="19" fill="#124b80" font-weight="bold">40.83</text>
+  <rect x="693" y="166" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="742" y="192" font-size="19" fill="#124b80" font-weight="bold">4.41</text>
+  <rect x="693" y="208" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="742" y="234" font-size="19" fill="#124b80" font-weight="bold">32.65</text>
+  <text x="841" y="70" font-size="18" fill="#1c364c" font-weight="bold">Device</text>
+  <rect x="793" y="82" width="96" height="39" rx="4" fill="#fff1d6"/>
+  <text x="841" y="108" font-size="19" fill="#854909" font-weight="bold">New</text>
+  <rect x="793" y="124" width="96" height="39" rx="4" fill="#fff1d6"/>
+  <text x="841" y="150" font-size="19" fill="#854909" font-weight="bold">Known</text>
+  <rect x="793" y="166" width="96" height="39" rx="4" fill="#fff1d6"/>
+  <text x="841" y="192" font-size="19" fill="#854909" font-weight="bold">New</text>
+  <rect x="793" y="208" width="96" height="39" rx="4" fill="#fff1d6"/>
+  <text x="841" y="234" font-size="19" fill="#854909" font-weight="bold">New</text>
+  <text x="940" y="70" font-size="18" fill="#1c364c" font-weight="bold">Review?</text>
+  <rect x="891" y="82" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="940" y="108" font-size="19" fill="#124b80" font-weight="bold">Yes</text>
+  <rect x="891" y="124" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="940" y="150" font-size="19" fill="#124b80" font-weight="bold">No</text>
+  <rect x="891" y="166" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="940" y="192" font-size="19" fill="#124b80" font-weight="bold">No</text>
+  <rect x="891" y="208" width="98" height="39" rx="4" fill="#e5f2ff"/>
+  <text x="940" y="234" font-size="19" fill="#124b80" font-weight="bold">Yes</text>
+  <rect x="110" y="260" width="28" height="24" rx="4" fill="#e5f2ff" stroke="#124b80"/>
+  <text x="149" y="279" font-size="19" fill="#124b80" text-anchor="start" font-weight="bold">Bank 1</text>
+  <rect x="278" y="260" width="28" height="24" rx="4" fill="#e4f6ee" stroke="#155f4a"/>
+  <text x="317" y="279" font-size="19" fill="#155f4a" text-anchor="start" font-weight="bold">Bank 2</text>
+  <rect x="574" y="260" width="28" height="24" rx="4" fill="#e5f2ff" stroke="#124b80"/>
+  <text x="613" y="279" font-size="19" fill="#124b80" text-anchor="start" font-weight="bold">Bank</text>
+  <rect x="734" y="260" width="28" height="24" rx="4" fill="#fff1d6" stroke="#854909"/>
+  <text x="773" y="279" font-size="19" fill="#854909" text-anchor="start" font-weight="bold">Device provider</text>
+</svg>

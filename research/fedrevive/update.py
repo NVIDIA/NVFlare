@@ -138,7 +138,7 @@ class FedReviveUpdate:
             )
         if distilled is not None:
             return blend_updates(update.delta, distilled, beta)
-        if eligible:
+        if eligible and update.current_version <= self.config.warmup_versions:
             # During synthesis-only warmup the student delta is zero, so the
             # hybrid update still applies the stale client weight from Eq. (3).
             return {name: (1.0 - beta) * value for name, value in update.delta.items()}

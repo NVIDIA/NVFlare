@@ -23,10 +23,12 @@ from nvflare.apis.fl_constant import EventScope, FedEventHeader, FLContextKey, R
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.apis.shareable import Shareable, make_reply
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.widgets.widget import Widget
 
 FED_EVENT_TOPIC = "fed.event"
 MAX_EVENT_ID_CACHE_SIZE = 10000
+_REJECTION_WARNING_INTERVAL = 60.0
 
 
 class FedEventRunner(Widget):
@@ -212,6 +214,61 @@ class ServerFedEventRunner(FedEventRunner):
     def __init__(self, topic=FED_EVENT_TOPIC, regular_interval=0.01, grace_period=2.0, queue_empty_period=2.0):
         """Init ServerFedEventRunner."""
         FedEventRunner.__init__(self, topic, regular_interval, grace_period, queue_empty_period)
+        self._rejection_lock = threading.Lock()
+        self._rejection_warnings = {}  # (reason, verified client) -> (next warning time, suppressed count)
+
+    def _warn_rejection(self, fl_ctx: FLContext, reason: str, client_name=None):
+        # Never key counters or format logs with sender-supplied peer context.
+        key = (reason, client_name)
+        with self._rejection_lock:
+            now = time.monotonic()
+            next_warning, suppressed = self._rejection_warnings.get(key, (now, 0))
+            if now < next_warning:
+                self._rejection_warnings[key] = (next_warning, suppressed + 1)
+                return
+            self._rejection_warnings[key] = (now + _REJECTION_WARNING_INTERVAL, 0)
+
+        client = f", verified_client={client_name!r}" if client_name else ""
+        self.logger.warning(
+            f"Rejected federated event (job={fl_ctx.get_job_id()!r}{client}, suppressed={suppressed}) due to {reason}."
+        )
+
+    def handle_event(self, event_type: str, fl_ctx: FLContext):
+        super().handle_event(event_type, fl_ctx)
+        if event_type in (EventType.END_RUN, EventType.SYSTEM_END):
+            # Report short bursts even if no further rejection arrives.
+            with self._rejection_lock:
+                pending, self._rejection_warnings = self._rejection_warnings, {}
+            for (reason, client_name), (_, count) in pending.items():
+                if count:
+                    self.logger.warning(
+                        f"Federated event rejection summary (job={fl_ctx.get_job_id()!r}, "
+                        f"verified_client={client_name!r}, suppressed={count}) for {reason}."
+                    )
+
+    def _receive(self, topic: str, request: Shareable, fl_ctx: FLContext) -> Shareable:
+        """Bind incoming events to the client authenticated by the server's aux transport."""
+        client_name = fl_ctx.get_prop(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME)
+        if not isinstance(client_name, str) or not client_name.strip():
+            client_name = None
+        peer_name = request.get_peer_prop(ReservedKey.IDENTITY_NAME, None)
+        if not isinstance(peer_name, str) or not peer_name:
+            self._warn_rejection(fl_ctx, "a missing or invalid peer name", client_name)
+            return make_reply(ReturnCode.MISSING_PEER_CONTEXT)
+        if client_name is None:
+            self._warn_rejection(
+                fl_ctx,
+                "an unverified sender. Check the job participant credentials, Cell address and parent connection",
+            )
+            return make_reply(ReturnCode.BAD_PEER_CONTEXT)
+        if peer_name != client_name:
+            self._warn_rejection(fl_ctx, "a peer name mismatch", client_name)
+            return make_reply(ReturnCode.BAD_PEER_CONTEXT)
+
+        # The posting thread uses a fresh context. Keep the event origin consistent
+        # with the verified peer before the base runner deduplicates and queues it.
+        request.set_header(FedEventHeader.ORIGIN, client_name)
+        return super()._receive(topic, request, fl_ctx)
 
     def fire_and_forget_request(self, request: Shareable, fl_ctx: FLContext, targets=None, secure=False):
         if not isinstance(self.engine, ServerEngineSpec):

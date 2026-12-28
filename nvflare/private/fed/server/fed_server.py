@@ -535,6 +535,12 @@ class FederatedServer(BaseServer):
         if not server_to_client and not message.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False):
             return
 
+        # A client event routed through this server still needs its normal
+        # authentication headers at the server job. Never forward a direct URL.
+        if isinstance(destination, str) and FQCN.is_parent(FQCN.ROOT_SERVER, destination):
+            message.remove_header(MessageHeaderKey.CONN_URL)
+            return
+
         # Cross-client requests and replies authenticate at the server boundary,
         # but a peer client must never receive another client's bearer material
         # or an invitation to create a direct ad-hoc connector. Keep the transit

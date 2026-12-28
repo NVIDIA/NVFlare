@@ -9,9 +9,9 @@ Explore data across sites, convert a training program with the Client API and bu
 - [Developing federated applications](02.0_introduction/introduction.ipynb)
 - [Federated statistics](02.1_federated_statistics/federated_statistics_introduction.ipynb)
 - [Tabular statistics](02.1_federated_statistics/federated_statistics_with_tabular_data/federated_statistics_with_tabular_data.ipynb)
-- [Tabular data visualization](02.1_federated_statistics/federated_statistics_with_tabular_data/code/demo/visualization.ipynb)
+  - [Tabular data visualization (optional)](02.1_federated_statistics/federated_statistics_with_tabular_data/code/demo/visualization.ipynb) — Run the tabular statistics lesson first to generate `adults_stats.json`.
 - [Image statistics](02.1_federated_statistics/federated_statistics_with_image_data/federated_statistics_with_image_data.ipynb)
-- [Image data visualization](02.1_federated_statistics/federated_statistics_with_image_data/code/demo/visualization.ipynb)
+  - [Image data visualization (optional)](02.1_federated_statistics/federated_statistics_with_image_data/code/demo/visualization.ipynb) — Run the image statistics lesson first to generate `image_stats.json`.
 - [PyTorch Lightning](02.2_convert_torch_lightning_to_federated_learning/convert_torch_lightning_to_fl.ipynb)
 - [Client API in depth](02.3_client_api_in_depth/client_api_in_depth.ipynb)
 - [Federated machine learning](02.4_convert_machine_learning_to_federated_learning/convert_ml_to_fl.ipynb)
