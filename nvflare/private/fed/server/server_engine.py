@@ -65,7 +65,7 @@ from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.zip_utils import zip_directory_to_bytes
 from nvflare.private.admin_defs import Message, MsgHeader
-from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner
+from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner, set_server_aux_context
 from nvflare.private.defs import (
     AUTH_CLIENT_NAME_FOR_SJ,
     CellChannel,
@@ -655,19 +655,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         topic = request.get_header(MessageHeaderKey.TOPIC)
         with self.new_context() as fl_ctx:
-            # Auth filters validate this transport header before dispatch.
-            fl_ctx.set_prop(
-                FLContextKey.CLIENT_NAME,
-                request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
-                private=True,
-                sticky=False,
-            )
-            fl_ctx.set_prop(
-                InternalFLContextKey.AUX_MESSAGE_ORIGIN,
-                request.get_header(MessageHeaderKey.ORIGIN),
-                private=True,
-                sticky=False,
-            )
+            set_server_aux_context(request, fl_ctx, self.client_manager.clients)
             job_log_streaming_allowed = request.get_prop(MessagePropKey.JOB_LOG_STREAMING_ALLOWED)
             if job_log_streaming_allowed is not None:
                 fl_ctx.set_prop(

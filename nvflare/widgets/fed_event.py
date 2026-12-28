@@ -23,6 +23,7 @@ from nvflare.apis.fl_constant import EventScope, FedEventHeader, FLContextKey, R
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.apis.shareable import Shareable, make_reply
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.widgets.widget import Widget
 
 FED_EVENT_TOPIC = "fed.event"
@@ -212,6 +213,22 @@ class ServerFedEventRunner(FedEventRunner):
     def __init__(self, topic=FED_EVENT_TOPIC, regular_interval=0.01, grace_period=2.0, queue_empty_period=2.0):
         """Init ServerFedEventRunner."""
         FedEventRunner.__init__(self, topic, regular_interval, grace_period, queue_empty_period)
+
+    def _receive(self, topic: str, request: Shareable, fl_ctx: FLContext) -> Shareable:
+        """Bind incoming events to the client authenticated by the server's aux transport."""
+        client_name = fl_ctx.get_prop(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME)
+        peer_name = request.get_peer_prop(ReservedKey.IDENTITY_NAME, None)
+        if not isinstance(peer_name, str) or not peer_name:
+            return make_reply(ReturnCode.MISSING_PEER_CONTEXT)
+        if not isinstance(client_name, str) or not client_name.strip() or peer_name != client_name:
+            # The peer context used by log_warning also comes from the unverified request.
+            self.logger.warning("Rejected federated event with unverified client identity.")
+            return make_reply(ReturnCode.BAD_PEER_CONTEXT)
+
+        # The posting thread uses a fresh context. Keep the event origin consistent
+        # with the verified peer before the base runner deduplicates and queues it.
+        request.set_header(FedEventHeader.ORIGIN, client_name)
+        return super()._receive(topic, request, fl_ctx)
 
     def fire_and_forget_request(self, request: Shareable, fl_ctx: FLContext, targets=None, secure=False):
         if not isinstance(self.engine, ServerEngineSpec):

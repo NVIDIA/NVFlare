@@ -14,10 +14,15 @@
 
 from unittest.mock import MagicMock, patch
 
-from nvflare.apis.fl_constant import EventScope, FedEventHeader, FLContextKey, ReservedKey, ReturnCode
+import pytest
+
+from nvflare.apis.fl_constant import EventScope, FedEventHeader, FLContextKey, ProcessType, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
-from nvflare.widgets.fed_event import FedEventRunner
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner
+from nvflare.private.defs import InternalFLContextKey
+from nvflare.widgets.fed_event import ClientFedEventRunner, FedEventRunner, ServerFedEventRunner
 
 
 def _make_incoming_event(timestamp, event_id=None, peer_name="site-1"):
@@ -42,6 +47,77 @@ def _make_receiver():
     receiver = FedEventRunner()
     receiver.poster = MagicMock()  # prevent _receive from starting the posting thread
     return receiver
+
+
+@pytest.mark.parametrize(
+    "sender, peer, expected",
+    [
+        (None, "site-1", ReturnCode.BAD_PEER_CONTEXT),
+        ("", "site-1", ReturnCode.BAD_PEER_CONTEXT),
+        ("site-2", "site-1", ReturnCode.BAD_PEER_CONTEXT),
+        ("SITE-1", "site-1", ReturnCode.BAD_PEER_CONTEXT),
+        ("site-1", None, ReturnCode.MISSING_PEER_CONTEXT),
+        ("site-1", ["site-1"], ReturnCode.MISSING_PEER_CONTEXT),
+    ],
+)
+def test_server_rejects_unbound_sender_before_queueing_or_deduplication(sender, peer, expected):
+    receiver = ServerFedEventRunner()
+    ctx = FLContext()
+    ctx.put(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME, sender, private=True, sticky=False)
+    event = _make_incoming_event(1.0, "event-1", peer)
+    event.set_header(FedEventHeader.ORIGIN, "site-1")
+
+    with patch("nvflare.widgets.fed_event.threading.Thread") as poster:
+        reply = receiver._receive("fed.event", event, ctx)
+
+    assert reply.get_return_code() == expected
+    poster.assert_not_called()
+    assert receiver.in_events == []
+    assert receiver.received_event_ids == {}
+
+
+@pytest.mark.parametrize("event_id", [None, "event-1"])
+def test_server_queues_matching_peer_with_transport_origin(event_id):
+    receiver = ServerFedEventRunner()
+    receiver.poster = MagicMock()
+    ctx = FLContext()
+    ctx.put(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME, "site-1", private=True, sticky=False)
+    event = _make_incoming_event(1.0, event_id, "site-1")
+    event.set_header(FedEventHeader.ORIGIN, "site-2")
+
+    reply = receiver._receive("fed.event", event, ctx)
+
+    assert reply.get_return_code() == ReturnCode.OK
+    assert len(receiver.in_events) == 1
+    queued = receiver.in_events[0]
+    assert queued.get_peer_prop(ReservedKey.IDENTITY_NAME, None) == "site-1"
+    assert queued.get_header(FedEventHeader.ORIGIN) == "site-1"
+
+
+@pytest.mark.parametrize("event", [True, False])
+def test_only_client_events_require_server_transit_on_custom_topic(event):
+    engine = MagicMock()
+    ctx = FLContext()
+    ctx.put(ReservedKey.PROCESS_TYPE, ProcessType.CLIENT_JOB, private=True, sticky=False)
+    ctx.put(ReservedKey.RUN_NUM, "job-a", private=False, sticky=False)
+    payload = _make_incoming_event(1.0) if event else Shareable()
+
+    AuxRunner(engine).send_aux_request([AuxMsgTarget.server_target()], "custom", payload, 0, ctx)
+
+    sent = engine.get_cell.return_value.fire_and_forget.call_args.kwargs
+    assert sent["targets"] == ["server.job-a"]
+    assert bool(sent["message"].get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED)) is event
+
+
+def test_client_accepts_server_event_without_client_transport_header():
+    receiver = ClientFedEventRunner()
+    receiver.poster = MagicMock()
+    event = _make_incoming_event(1.0, peer_name="project")
+
+    reply = receiver._receive("fed.event", event, FLContext())
+
+    assert reply.get_return_code() == ReturnCode.OK
+    assert receiver.in_events == [event]
 
 
 class TestFedEventRunner:
