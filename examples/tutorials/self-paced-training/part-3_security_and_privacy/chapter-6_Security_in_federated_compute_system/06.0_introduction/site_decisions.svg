@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="280" viewBox="0 0 1000 280"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">One submission, two site decisions</title>
+  <desc id="desc">The server stores a job and requests resources at both sites. Site A denies access. Only site B offers resources, so the scheduler can meet a one-client minimum but not a two-client minimum.</desc>
+  <defs>
+    <marker id="request" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#124b80"/>
+    </marker>
+    <marker id="yes" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+    <marker id="no" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#993c27"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="280" rx="12" fill="#fff"/>
+  <rect x="14" y="80" width="235" height="118" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="131" y="119" fill="#124b80" font-size="21" font-weight="bold">Server accepts</text>
+  <text x="131" y="145" fill="#1c364c" font-size="18">Checks submitter</text>
+  <text x="131" y="171" fill="#1c364c" font-size="18">Stores the job</text>
+  <rect x="372" y="14" width="260" height="104" rx="10" fill="#fff0ec" stroke="#c5725a" stroke-width="1.7"/>
+  <text x="502" y="46" fill="#993c27" font-size="21" font-weight="bold">Site A declines</text>
+  <text x="502" y="72" fill="#1c364c" font-size="18">Local permission</text>
+  <text x="502" y="98" fill="#1c364c" font-size="18">denied</text>
+  <rect x="372" y="160" width="260" height="104" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="502" y="192" fill="#155f4a" font-size="21" font-weight="bold">Site B agrees</text>
+  <text x="502" y="218" fill="#1c364c" font-size="18">Permission granted</text>
+  <text x="502" y="244" fill="#1c364c" font-size="18">Resources available</text>
+  <rect x="755" y="80" width="230" height="118" rx="10" fill="#f3f6f9" stroke="#9daeba" stroke-width="1.7"/>
+  <text x="870" y="119" fill="#354e67" font-size="21" font-weight="bold">Scheduler</text>
+  <text x="870" y="145" fill="#1c364c" font-size="18">One eligible site</text>
+  <text x="870" y="171" fill="#1c364c" font-size="18">Check the minimum</text>
+  <path d="M249 139 H310 V66 H368" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#request)"/>
+  <path d="M310 139 V212 H368" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#request)"/>
+  <path d="M632 66 H694 V113 H751" stroke="#993c27" stroke-width="2.5" fill="none" marker-end="url(#no)"/>
+  <path d="M632 212 H694 V165 H751" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#yes)"/>
+  <text x="132" y="230" fill="#124b80" font-size="18" font-weight="bold">Request resources</text>
+  <text x="871" y="230" fill="#354e67" font-size="18" font-weight="bold">Can the job start?</text>
+</svg>

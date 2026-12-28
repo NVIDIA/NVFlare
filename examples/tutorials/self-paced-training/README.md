@@ -80,23 +80,15 @@ This section explores the architecture and deployment of federated computing sys
 
 ### [Security and Privacy](./part-3_security_and_privacy/part-3_introduction.ipynb)
 
-Federated Learning (FL) enables decentralized model training while preserving data privacy, making it ideal for sensitive domains like healthcare and finance. However, FL introduces security and privacy risks, such as data leakage, adversarial attacks, and model integrity threats.
+Use the [NVFlare 2.10 setup and lab guide](part-3_security_and_privacy/README.md) for these lessons. The recordings cover the earlier course.
 
-#### What You'll Learn
+#### Privacy in Federated Learning [[Open notebooks](part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb)]
+- Follow an update through client filters and compare SVT accounting with DP-SGD.
+- Run encrypted FedAvg and compare plaintext and encrypted survival estimates.
 
-- Privacy risks and attack vectors in federated learning
-- Protections: differential privacy, secure aggregation, homomorphic encryption
-- Security challenges: adversarial attacks, unauthorized access, communication threats
-- Security solutions: authentication, RBAC, encrypted communication, trust mechanisms
-- How NVIDIA FLARE implements robust security and privacy for federated learning
- 
-#### Privacy in Federated Learning [[Open notebooks](./part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb)]
-- Understand privacy risks and attacks in federated learning
-- Explore privacy-preserving techniques with NVIDIA FLARE
-
-#### Security in Federated Computing System [[Open notebooks](./part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb)]
-- Learn about security threats and solutions in federated learning
-- See how NVIDIA FLARE enforces secure communication, authentication, and access control
+#### Security in Federated Systems [[Open notebooks](part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb)]
+- Inspect site and job identities, evaluate authorization and trace privacy scopes.
+- Explore communication security, FOBS and Federated Confidential Computing.
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
