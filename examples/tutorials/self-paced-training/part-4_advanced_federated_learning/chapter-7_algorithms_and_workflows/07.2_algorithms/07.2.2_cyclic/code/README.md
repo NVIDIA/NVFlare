@@ -37,12 +37,13 @@ The client sends the trained weights back with `flare.send(output_model)`. Both 
 
 ```python
 recipe = create_recipe(args.workflow, args.num_rounds, train_args)
-run = recipe.execute(SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu))
+env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu)
+run = recipe.execute(env)
 ```
 
 ## Prepare Data
 
-Run `python download_data.py` once before starting either client.
+Run `python download_data.py` once before starting either client. Both workflows check the local training and test sets before starting the simulator. Export works without the dataset.
 
 ## Run Job
 
@@ -55,7 +56,9 @@ Both sites train for two local epochs per round with batches of four images. The
 
 ## Output
 
-Open the printed results directory for each run. Find `FL_global_model.pt` under `server/simulate_job/app_server/` for server control and under the result clients’ `simulate_job/app_site-*/` directories for client control.
+After a successful run, open the printed results directory. Find `FL_global_model.pt` under `server/simulate_job/app_server/` for server control and under the result clients’ `simulate_job/app_site-*/` directories for client control.
+
+The server can save a checkpoint even when training stops early. For server-controlled training, the command checks that `server/simulate_job/metrics/round_metrics.jsonl` contains every requested round. If the command fails, check the site logs before using the model.
 
 ## Export and Deploy
 

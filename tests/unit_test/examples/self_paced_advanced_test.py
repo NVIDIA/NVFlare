@@ -90,6 +90,72 @@ def test_copied_lesson_exports_its_own_client_and_model(lesson, workflow, job_na
         assert (packaged / filename).read_bytes() == (code / filename).read_bytes()
 
 
+@pytest.fixture
+def cyclic_main(monkeypatch):
+    pytest.importorskip("torch")
+    job = next(PART.glob("chapter-7_*/07.2_*/07.2.2_cyclic/code/job.py"))
+    monkeypatch.setitem(sys.modules, "model", Mock())
+    monkeypatch.setitem(sys.modules, "download_data", Mock())
+    main = runpy.run_path(str(job))["main"]
+    for name in ("create_recipe", "SimEnv"):
+        monkeypatch.setitem(main.__globals__, name, Mock())
+    monkeypatch.setattr(sys, "argv", ["job.py", "--num_rounds", "2"])
+    return main
+
+
+@pytest.mark.parametrize("workflow", ["cyclic", "client-cyclic"])
+def test_cyclic_checks_local_data_before_simulation(cyclic_main, workflow, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["job.py", "--workflow", workflow])
+    prepare = sys.modules["download_data"].prepare_data
+    prepare.side_effect = RuntimeError("Dataset not found or corrupted")
+    with pytest.raises(SystemExit) as error:
+        cyclic_main()
+    assert error.value.code == 2
+    assert "python download_data.py" in capsys.readouterr().err
+    assert prepare.call_args.kwargs["download"] is False
+    cyclic_main.__globals__["create_recipe"].assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--num_rounds", "--batch_size", "--local_epochs"])
+def test_cyclic_rejects_empty_training(cyclic_main, option, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["job.py", option, "0"])
+    with pytest.raises(SystemExit) as error:
+        cyclic_main()
+    assert error.value.code == 2
+    cyclic_main.__globals__["create_recipe"].assert_not_called()
+
+
+def test_cyclic_export_does_not_require_local_data(cyclic_main, monkeypatch):
+    monkeypatch.setitem(cyclic_main.__globals__, "is_export_requested", lambda: True)
+    execute = cyclic_main.__globals__["create_recipe"].return_value.execute
+    execute.side_effect = SystemExit(0)
+    with pytest.raises(SystemExit) as error:
+        cyclic_main()
+    assert error.value.code == 0
+    sys.modules["download_data"].prepare_data.assert_not_called()
+    execute.assert_called_once()
+
+
+@pytest.mark.parametrize("rounds", [[], [0], [0, 0], [0, 1]])
+def test_cyclic_requires_all_rounds_before_reporting_success(cyclic_main, tmp_path, rounds):
+    server = tmp_path / "server/simulate_job"
+    (server / "app_server").mkdir(parents=True)
+    (server / "app_server/FL_global_model.pt").touch()
+    if rounds:
+        (server / "metrics").mkdir()
+        (server / "metrics/round_metrics.jsonl").write_text("".join(json.dumps({"round": r}) + "\n" for r in rounds))
+    env = cyclic_main.__globals__["SimEnv"].return_value
+    env.get_job_result.return_value = str(tmp_path)
+    run = cyclic_main.__globals__["create_recipe"].return_value.execute.return_value
+    if rounds == [0, 1]:
+        cyclic_main()
+        run.get_result.assert_called_once()
+    else:
+        with pytest.raises(SystemExit, match="Cyclic training"):
+            cyclic_main()
+        run.get_result.assert_not_called()
+
+
 def test_fedprox_penalty_tracks_the_received_weights(monkeypatch):
     tf = pytest.importorskip("tensorflow")
     lesson = next(PART.glob("chapter-7_*/07.2_*/07.2.1_*"))
