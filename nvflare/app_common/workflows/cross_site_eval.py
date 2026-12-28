@@ -132,6 +132,8 @@ class CrossSiteEval(ModelController):
                         audit.returned(server_model)
             except Exception as e:
                 self.exception(f"Unable to load server model {server_model_name}: {e}")
+                # the previous iteration's model is still bound here and must not be dispatched
+                continue
             self._send_validation_task(server_model_name, server_model)
 
         # Wait for all standing tasks to complete, since we used non-blocking `send_model()`

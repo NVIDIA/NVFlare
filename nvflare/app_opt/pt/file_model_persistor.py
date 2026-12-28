@@ -446,16 +446,18 @@ class PTFileModelPersistor(ModelPersistor):
         source = self._resolve_source_checkpoint(fl_ctx)
         if source and os.path.exists(source):
             _, tail = os.path.split(source)
-            # Trained outputs own their configured filenames, so the initial checkpoint is always
-            # keyed under an "initial_ckpt_" prefix and extended until it matches no trained name
-            # (issue #6096). Prefixes are filename-safe: CrossSiteModelEval turns keys into file
-            # names and Windows rejects colons.
+            # Trained outputs own their configured filenames even before they exist, so the
+            # initial checkpoint keeps its basename unless that is one of them; the prefix is
+            # filename-safe because CrossSiteModelEval turns keys into file names and Windows
+            # rejects colons (issue #6096).
             trained_names = {
                 os.path.basename(name) for name in (self.global_model_file_name, self.best_global_model_file_name)
             }
-            key = f"initial_ckpt_{tail}"
-            while key in trained_names:
-                key = f"initial_ckpt_{key}"
+            key = tail
+            if key in trained_names:
+                key = f"initial_ckpt_{tail}"
+                while key in trained_names:
+                    key = f"initial_ckpt_{key}"
             model_inventory[key] = ModelDescriptor(
                 name=self.source_ckpt_file_full_name,
                 location=source,

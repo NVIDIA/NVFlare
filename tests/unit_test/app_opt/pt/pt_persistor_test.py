@@ -476,9 +476,8 @@ def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_director
     locator.handle_event(EventType.START_RUN, ctx)
 
     assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
-    # Initial checkpoints are always keyed under "initial_ckpt_" so they never shadow a trained
-    # output name (issue #6096).
-    initial_key = f"initial_ckpt_{bundled.name}"
+    # No trained output is configured under this name, so the initial checkpoint keeps it.
+    initial_key = bundled.name
     assert locator.get_model_names(ctx) == [initial_key]
     assert locator.locate_model(initial_key, ctx).data["weight"].item() == 1.0
     # An inventory callback can have a fresh context after START_RUN.
@@ -571,6 +570,125 @@ def test_initial_checkpoint_prefixed_key_does_not_shadow_trained_output(tmp_path
     assert inventory[initial_key].location == str(source)
     assert inventory["initial_ckpt_best.pt"].location == str(trained_global)
     assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
+
+
+def test_initial_checkpoint_keeps_its_basename_when_no_trained_output_uses_it(tmp_path, model_audit_records):
+    """An unambiguous initial checkpoint is reported under the name it was configured with.
+
+    Existing CrossSiteEval configurations request the basename; prefixing it unconditionally
+    made such a request resolve to nothing.
+    """
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "custom" / "pretrained.pt"
+    source.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name="pretrained.pt", load_device="cpu")
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    inventory = persistor.get_model_inventory(ctx)
+    assert list(inventory) == ["pretrained.pt"]
+    assert inventory["pretrained.pt"].location == str(source)
+    assert (inventory["pretrained.pt"].props or {}).get("source") == "initial_ckpt"
+
+    torch.save({"weight": torch.tensor([7.0])}, tmp_path / persistor.global_model_file_name)
+    inventory = persistor.get_model_inventory(ctx)
+    assert set(inventory) == {"pretrained.pt", persistor.global_model_file_name}
+    assert inventory["pretrained.pt"].location == str(source)
+
+
+def test_initial_checkpoint_yields_to_a_trained_output_not_saved_yet(tmp_path, model_audit_records):
+    """Both configured trained-output names are reserved before the files exist."""
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "custom" / "pretrained.pt"
+    source.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name="pretrained.pt", best_global_model_file_name="pretrained.pt", load_device="cpu"
+    )
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    inventory = persistor.get_model_inventory(ctx)
+    assert list(inventory) == ["initial_ckpt_pretrained.pt"]
+    assert (inventory["initial_ckpt_pretrained.pt"].props or {}).get("source") == "initial_ckpt"
+
+    torch.save({"weight": torch.tensor([5.0])}, tmp_path / persistor.best_global_model_file_name)
+    inventory = persistor.get_model_inventory(ctx)
+    assert set(inventory) == {"initial_ckpt_pretrained.pt", "pretrained.pt"}
+    assert inventory["pretrained.pt"].location == str(tmp_path / persistor.best_global_model_file_name)
+
+
+def _dispatched_checkpoints(tmp_path, requested, monkeypatch, model_audit_records):
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.app_common.workflows.cross_site_eval import CrossSiteEval
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "custom" / "pretrained.pt"
+    source.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name="pretrained.pt", load_device="cpu")
+    persistor.handle_event(EventType.START_RUN, ctx)
+    torch.save({"weight": torch.tensor([7.0])}, tmp_path / persistor.global_model_file_name)
+
+    controller = CrossSiteEval(server_models=requested, participating_clients=["site-1"])
+    controller.persistor = persistor
+    controller.fl_ctx = ctx
+    tasks = []
+    monkeypatch.setattr(controller, "send_model", lambda **kwargs: tasks.append(kwargs))
+    monkeypatch.setattr(controller, "get_num_standing_tasks", lambda: 0)
+    monkeypatch.setattr(controller, "save_results", lambda: None)
+    logged = []
+    monkeypatch.setattr(controller, "exception", lambda message: logged.append(message))
+
+    controller.run()
+    dispatched = [
+        (task["data"].meta[AppConstants.MODEL_OWNER], task["data"].params["weight"].item())
+        for task in tasks
+        if task["task_name"] == AppConstants.TASK_VALIDATION
+    ]
+    return dispatched, logged
+
+
+@pytest.mark.parametrize(
+    "requested, expected",
+    [
+        (["pretrained.pt", "FL_global_model.pt"], [("pretrained.pt", 1.0), ("FL_global_model.pt", 7.0)]),
+        (["FL_global_model.pt", "pretrained.pt"], [("FL_global_model.pt", 7.0), ("pretrained.pt", 1.0)]),
+    ],
+)
+def test_cross_site_eval_sends_each_requested_checkpoint_with_its_own_weights(
+    tmp_path, monkeypatch, model_audit_records, requested, expected
+):
+    dispatched, logged = _dispatched_checkpoints(tmp_path, requested, monkeypatch, model_audit_records)
+
+    assert dispatched == expected
+    assert logged == []
+
+
+def test_cross_site_eval_does_not_reuse_the_previous_model_for_a_missing_checkpoint(
+    tmp_path, monkeypatch, model_audit_records
+):
+    dispatched, logged = _dispatched_checkpoints(
+        tmp_path, ["FL_global_model.pt", "missing.pt"], monkeypatch, model_audit_records
+    )
+
+    # the missing name is reported and skipped; the model loaded before it is not sent again
+    assert dispatched == [("FL_global_model.pt", 7.0)]
+    assert len(logged) == 1
+    assert "missing.pt" in logged[0]
 
 
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])
@@ -694,8 +812,7 @@ def test_pt_named_retrieval_inside_custom_save_does_not_audit_inventory_load(tmp
             raise NotImplementedError
 
         def save_model(self, model, fl_ctx):
-            # The initial checkpoint is always keyed under "initial_ckpt_" (#6096).
-            self.retrieved = retrieval.get_model(f"initial_ckpt_{source.name}", fl_ctx)
+            self.retrieved = retrieval.get_model(source.name, fl_ctx)
 
     assert retrieval.persistence_manager is None
     custom = _SavingPersistor()
