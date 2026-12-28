@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Dict, Optional, Tuple
+from typing import Dict
 
 from nvflare.fuel.utils.import_utils import optional_import
 
@@ -102,33 +102,38 @@ class Visualization:
 
         for feature in target_features:
             converted = convert_data(data[feature])
-            xs = converted["histogram"]
-            bounds_by_key = _bounds_per_dataset(data[feature]["histogram"], xs)
-            per_site = {}
-            display_lows = {}
-            for ds, ds_hist in xs.items():
-                bounds = bounds_by_key[ds]
-                counts = {}
-                total = 0
-                for bucket in ds_hist:
-                    key = _bucket_key(bucket, bounds)
-                    counts[key] = counts.get(key, 0) + bucket[2]
-                    total += bucket[2]
-                    if bucket[0] == _NEG_INF:
-                        # the bucket is summed into the grid's first row, but a site that saw
-                        # -inf is the reason that row is labelled with it
-                        display_lows[key] = _NEG_INF
-                per_site[ds] = (counts, total)
+            xs = {name: hist for name, hist in converted["histogram"].items() if hist}
+            if not xs:
+                feature_hists[feature] = {}
+                feature_edges[feature] = []
+                continue
 
-            keys = sorted({key for counts, _ in per_site.values() for key in counts})
+            # counts stay aligned by bin position on the grid every site was asked for
+            num_bins = len(next(iter(xs.values())))
+            if any(len(hist) != num_bins for hist in xs.values()):
+                raise ValueError(f"{feature}: incompatible histogram grids")
+
+            labels = []
+            for index, buckets in enumerate(zip(*xs.values())):
+                # a site may widen only the outermost edges to an infinity; every other
+                # edge at the same position has to agree for the counts to share a row
+                lows = {b.low_value for b in buckets if not (index == 0 and b.low_value == _NEG_INF)}
+                highs = {b.high_value for b in buckets if not (index == num_bins - 1 and b.high_value == _POS_INF)}
+                if len(lows) > 1 or len(highs) > 1:
+                    raise ValueError(f"{feature}: incompatible histogram grids")
+                # the first row carries -inf as its label whenever any site reports it
+                labels.append(min(b.low_value for b in buckets))
+
             hists = {}
-            for ds, (counts, total) in per_site.items():
+            for name, hist in xs.items():
+                counts = [b.sample_count for b in hist]
                 if display_format == "percent":
-                    hists[ds] = [counts.get(key, 0) / total if total else 0 for key in keys]
-                else:
-                    hists[ds] = [counts.get(key, 0) for key in keys]
+                    total = sum(counts)
+                    counts = [count / total if total else 0 for count in counts]
+                hists[name] = counts
+
             feature_hists[feature] = hists
-            feature_edges[feature] = _row_labels(keys, display_lows)
+            feature_edges[feature] = labels
 
         return feature_hists, feature_edges
 
@@ -145,79 +150,3 @@ class Visualization:
         if not white_list_features:
             target_features = all_features
         return target_features
-
-
-def _bounds_per_dataset(site_datasets, xs) -> Dict:
-    """The outer bounds of each dataset's grid.
-
-    The server picks the histogram range for every dataset separately, so a train bucket
-    that saw -inf belongs on the train grid: sharing one set of bounds across datasets
-    would widen it onto the test grid's lower edge and hide it from the train buckets of
-    the sites that stayed inside the range.
-    """
-    dataset_names = {name for datasets in site_datasets.values() for name in datasets}
-    # longest name first: "pre-train" also ends in "-train", and matching the shorter one
-    # would file its columns under another dataset's bounds
-    dataset_names = sorted(dataset_names, key=len, reverse=True)
-    groups = {}
-    for key, hist in xs.items():
-        dataset = next((name for name in dataset_names if key.endswith("-" + name)), None)
-        groups.setdefault(dataset, {})[key] = hist
-    bounds = {}
-    for members in groups.values():
-        shared = _shared_bounds(members)
-        for key in members:
-            bounds[key] = shared
-    return bounds
-
-
-def _shared_bounds(xs) -> Optional[Tuple[Optional[float], Optional[float]]]:
-    """The outer bounds of the grid every site was asked for.
-
-    Every site bins the same range, so the finite edges they agree on give the bounds of
-    that grid, and a site that saw an infinity only widens its own outer edge past them.
-    The two sides are resolved on their own: a histogram whose every upper edge is +inf
-    still has a usable lower bound, and giving up on both sides split such a bin in two.
-    """
-    lows = [bucket[0] for ds_hist in xs.values() for bucket in ds_hist if bucket[0] != _NEG_INF]
-    highs = [bucket[1] for ds_hist in xs.values() for bucket in ds_hist if bucket[1] != _POS_INF]
-    low = min(lows) if lows else None
-    high = max(highs) if highs else None
-    if low is None and high is None:
-        return None
-    if low is not None and high is not None and low >= high:
-        # a single finite edge separates the two buckets and cannot stand for both, so
-        # widening onto it would merge them; the reported infinities stay part of the key
-        return None
-    return low, high
-
-
-def _bucket_key(bucket, bounds):
-    """Key a bucket by its edges instead of its position in the edge list.
-
-    Keying by position is what let `(0, 0.5)` from one site and `(-inf, 0.5)` from another
-    share the first key: the lower edge never entered the comparison. The two outer edges
-    are normalised onto the grid's bounds first, so a site that saw an infinity sums into
-    the row the grid gives it instead of into a row of its own. A side without a finite
-    bound has nothing to widen onto and keeps the infinity it reported.
-    """
-    low, high = bucket[0], bucket[1]
-    if bounds is not None:
-        if low == _NEG_INF and bounds[0] is not None:
-            low = bounds[0]
-        if high == _POS_INF and bounds[1] is not None:
-            high = bounds[1]
-    return low, high
-
-
-def _row_labels(keys, display_lows):
-    """The row label of each bucket key.
-
-    Two datasets with different ranges can give two keys the same lower edge, e.g. a train
-    bucket `(0.0, 0.5)` and a test bucket `(0.0, 1.0)`: labelling rows by the lower edge
-    alone dropped the upper one and made the frame carry the same label twice. Those rows
-    keep both endpoints; the rest stay a bare lower edge.
-    """
-    labels = [display_lows.get(key, key[0]) for key in keys]
-    repeated = {label for label in labels if labels.count(label) > 1}
-    return [f"({label}, {high})" if label in repeated else label for label, (_, high) in zip(labels, keys)]

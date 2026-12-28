@@ -43,8 +43,7 @@ def test_negative_infinity_sums_into_the_first_grid_row():
 def test_positive_infinity_sums_into_the_last_grid_row():
     frame = _frame({"A": _hist((0.0, 0.5, 1), (0.5, 1.0, 1)), "B": _hist((0.0, 0.5, 2), (0.5, POS_INF, 1))})
 
-    # the last row keeps the grid's own lower edge: keying the outer bin by the reported
-    # infinity would split it into (0.5, 1.0) and (0.5, inf)
+    # the last row keeps the grid's own lower edge instead of adding a row for the infinity
     assert list(frame.index) == [0.0, 0.5]
     assert frame["A-train"].tolist() == [1, 1]
     assert frame["B-train"].tolist() == [2, 1]
@@ -69,79 +68,66 @@ def test_site_order_does_not_change_the_frame(display_format):
     assert forward.sort_index(axis=1).equals(backward.sort_index(axis=1))
 
 
-def test_buckets_kept_apart_when_one_finite_edge_separates_them():
-    frame = _frame({"A": _hist((NEG_INF, 0.5, 2), (0.5, POS_INF, 3))})
+def test_one_bin_with_infinities_stays_on_one_row():
+    frame = _frame({"A": _hist((0.25, POS_INF, 2)), "B": _hist((NEG_INF, POS_INF, 3))})
 
-    # 0.5 is the only finite edge either bucket has, so it cannot stand for both the upper
-    # edge of the first bucket and the lower edge of the second: widening onto it would key
-    # both buckets alike and report one row of 5
-    assert list(frame.index) == [NEG_INF, 0.5]
-    assert frame["A-train"].tolist() == [2, 3]
+    # every edge is an infinity, so the only row is labelled with the -inf one site reported
+    assert list(frame.index) == [NEG_INF]
+    assert frame["A-train"].tolist() == [2]
+    assert frame["B-train"].tolist() == [3]
 
 
-def test_bounds_are_shared_within_a_dataset_only():
+def test_empty_histograms_are_left_out():
+    data = {
+        "f": {
+            "histogram": {
+                "A": {"train": _hist((0.0, 0.5, 1), (0.5, 1.0, 1))},
+                "B": {"train": []},
+            }
+        }
+    }
+    frame = Visualization().get_histogram_dataframes(data)["f"]
+
+    assert list(frame.columns) == ["A-train"]
+    assert list(frame.index) == [0.0, 0.5]
+
+
+def test_a_feature_without_any_bucket_gets_an_empty_frame():
+    frame = _frame({"A": []})
+
+    assert frame.empty
+    assert list(frame.columns) == []
+    assert list(frame.index) == []
+
+
+@pytest.mark.parametrize(
+    "site_hists",
+    [
+        # different number of bins
+        {"A": _hist((0.0, 0.5, 1), (0.5, 1.0, 1)), "B": _hist((0.0, 0.5, 2), (0.5, 0.75, 1), (0.75, 1.0, 1))},
+        # same number of bins, different inner edges
+        {"A": _hist((0.0, 0.5, 1), (0.5, 1.0, 1)), "B": _hist((0.0, 0.25, 2), (0.25, 1.0, 1))},
+        # same number of bins, different finite outer edges
+        {"A": _hist((0.0, 0.5, 1), (0.5, 1.0, 1)), "B": _hist((-1.0, 0.5, 2), (0.5, 1.0, 1))},
+    ],
+)
+def test_incompatible_grids_are_rejected(site_hists):
+    # positional counts only line up when every site binned the same grid
+    with pytest.raises(ValueError, match="incompatible histogram grids"):
+        _frame(site_hists)
+
+
+def test_datasets_on_different_grids_are_rejected():
     data = {
         "f": {
             "histogram": {
                 "A": {
                     "train": _hist((NEG_INF, 0.5, 1), (0.5, 1.0, 1)),
                     "test": _hist((-1.0, 0.0, 1), (0.0, 1.0, 1)),
-                },
-                "B": {"train": _hist((0.0, 0.5, 2), (0.5, 1.0, 1))},
-            }
-        }
-    }
-    frame = Visualization().get_histogram_dataframes(data)["f"]
-
-    # the test grid reaches -1.0, so one set of bounds for every dataset would push A's
-    # train bucket to (-1.0, 0.5) and leave it on a row of its own instead of on B's (0.0, 0.5)
-    assert any(a == 1 and b == 2 for a, b in zip(frame["A-train"], frame["B-train"]))
-
-
-def test_one_bin_with_infinities_stays_on_one_row():
-    frame = _frame({"A": _hist((0.25, POS_INF, 2)), "B": _hist((NEG_INF, POS_INF, 3))})
-
-    # every upper edge is +inf, so the grid only has a lower bound; the site that saw -inf
-    # still belongs on that one row instead of on a row of its own
-    assert list(frame.index) == [NEG_INF]
-    assert frame["A-train"].tolist() == [2]
-    assert frame["B-train"].tolist() == [3]
-
-
-def test_dataset_name_ending_in_another_dataset_name_keeps_its_bounds():
-    data = {
-        "f": {
-            "histogram": {
-                "A": {
-                    "pre-train": _hist((NEG_INF, 0.5, 1), (0.5, 1.0, 1)),
-                    "train": _hist((-1.0, 0.0, 1), (0.0, 1.0, 1)),
-                },
-                "B": {"pre-train": _hist((0.0, 0.5, 2), (0.5, 1.0, 1))},
-            }
-        }
-    }
-    frame = Visualization().get_histogram_dataframes(data)["f"]
-
-    # "A-pre-train" also ends in "-train": matching the shorter name filed it under the
-    # train grid, whose lower edge of -1.0 widened its -inf bucket onto a row of its own
-    assert any(a == 1 and b == 2 for a, b in zip(frame["A-pre-train"], frame["B-pre-train"]))
-
-
-def test_rows_sharing_a_lower_edge_keep_their_upper_edge():
-    data = {
-        "f": {
-            "histogram": {
-                "A": {
-                    "train": _hist((0.0, 0.5, 1), (0.5, 1.0, 1)),
-                    "test": _hist((0.0, 1.0, 1), (1.0, 2.0, 1)),
                 }
             }
         }
     }
-    frame = Visualization().get_histogram_dataframes(data)["f"]
 
-    # the train (0.0, 0.5) and test (0.0, 1.0) buckets both start at 0.0: a bare lower edge
-    # labelled two different buckets alike, so a count landed on the other bucket's row
-    assert len(frame.index) == len(set(frame.index)) == 4
-    assert "(0.0, 0.5)" in list(frame.index)
-    assert "(0.0, 1.0)" in list(frame.index)
+    with pytest.raises(ValueError, match="incompatible histogram grids"):
+        Visualization().get_histogram_dataframes(data)
