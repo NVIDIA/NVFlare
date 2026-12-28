@@ -44,8 +44,8 @@ the client replies and log them together.
    collab.log_metrics({"federated/mean_loss": mean_loss, "federated/max_loss": max(losses)}, step=step)
 
 Both metric methods require a nonnegative integer ``step`` passed by keyword.
-At each site, ``log_metric()`` and ``log_metrics()`` write to the same series
-for a given key. Use distinct keys such as ``train/loss`` and ``validation/loss``.
+Use ``log_metrics()`` to send all metrics for a step in one event. Each key
+continues the same series as ``log_metric()`` at that site.
 W&B keeps the last value per key at each step and skips late records for
 earlier steps.
 

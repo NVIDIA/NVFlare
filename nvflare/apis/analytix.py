@@ -23,6 +23,7 @@ class LogWriterName(Enum):
     TORCH_TB = "TORCH_TENSORBOARD"
     MLFLOW = "MLFLOW"
     WANDB = "WEIGHTS_AND_BIASES"
+    COLLAB = "COLLAB"
 
 
 class TrackConst:

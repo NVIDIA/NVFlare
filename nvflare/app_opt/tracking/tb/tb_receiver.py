@@ -16,7 +16,7 @@ import hashlib
 import os
 from typing import List, Optional
 
-from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType
+from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.dxo import from_shareable
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType
 from nvflare.apis.fl_context import FLContext
@@ -137,6 +137,12 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
             self.writers_table[record_origin] = writer
 
         self.log_debug(fl_ctx, f"Saving {analytic_data.data_type} record from {record_origin}", fire_event=False)
+        # Each Collab key continues its own series. Other writers can use the tag to group metrics.
+        if analytic_data.sender == LogWriterName.COLLAB and analytic_data.data_type == AnalyticsDataType.METRICS:
+            for name, value in analytic_data.value.items():
+                writer.add_scalar(name, value, analytic_data.step)
+            return
+
         data_records = self._convert_to_records(analytic_data, fl_ctx)
 
         for data_record in data_records:

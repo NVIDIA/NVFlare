@@ -53,26 +53,15 @@ class CollabAdaptor:
         return None
 
     def _log_analytics(self, engine, key, value, data_type, *, step):
-        """Validate the entire call before emitting any records from this site."""
+        """Validate the entire call before sending one analytics event."""
         check_non_empty_str("key", key)
-        writer = LogWriterName.MLFLOW
-        data = AnalyticsData(key, value, data_type, sender=writer, global_step=step)
+        data = AnalyticsData(key, value, data_type, sender=LogWriterName.COLLAB, global_step=step)
         if data_type in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
             check_non_negative_int("step", data.step)
         if data_type in (AnalyticsDataType.METRICS, AnalyticsDataType.PARAMETERS):
             for name in data.value:
                 check_non_empty_str("record name", name)
 
-        # A single METRICS event would group the keys under one TensorBoard tag.
-        if data_type == AnalyticsDataType.METRICS:
-            records = (
-                AnalyticsData(name, number, AnalyticsDataType.METRIC, sender=writer, global_step=data.step)
-                for name, number in data.value.items()
-            )
-        else:
-            records = (data,)
-
         # Client and coordinator calls can overlap. Never share their event data.
-        for record in records:
-            with engine.new_context() as event_ctx:
-                send_analytic_dxo(self, record.to_dxo(), event_ctx)
+        with engine.new_context() as event_ctx:
+            send_analytic_dxo(self, data.to_dxo(), event_ctx)

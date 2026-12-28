@@ -24,7 +24,7 @@ import pytest
 
 wandb = pytest.importorskip("wandb")
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.workspace import Workspace
@@ -322,10 +322,18 @@ def test_coordinator_only_starts_one_worker_on_first_local_record(context, monke
     receiver.handle_event(EventType.START_RUN, context)
     assert not processes
 
-    context.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: _scalar()}.get
-    receiver.handle_event(ANALYTIC_EVENT_TYPE, context)
+    values = {"loss": 0.5, "accuracy": 0.9}
+    for record in (
+        AnalyticsData("loss", 1.0, AnalyticsDataType.METRIC, LogWriterName.COLLAB, global_step=0),
+        AnalyticsData("metrics", values, AnalyticsDataType.METRICS, LogWriterName.COLLAB, global_step=1),
+    ):
+        data = record.to_dxo().to_shareable()
+        context.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: data}.get
+        receiver.handle_event(ANALYTIC_EVENT_TYPE, context)
     assert len(processes) == 1
-    assert queues[0].put.call_args.args[0] == subject.WandBTask("server", "log", {"loss": 0}, 0)
+    _, single, bulk = queues[0].put.call_args_list
+    assert single.args[0] == subject.WandBTask("server", "log", {"loss": 1.0}, 0)
+    assert bulk.args[0] == subject.WandBTask("server", "log", values, 1)
     receiver.handle_event(EventType.END_RUN, context)
 
 

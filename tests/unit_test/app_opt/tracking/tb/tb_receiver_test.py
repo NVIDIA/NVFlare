@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType, LogWriterName
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
@@ -244,6 +244,25 @@ class TestTBAnalyticsReceiver:
         assert events[0].step == 3
         assert events[0].value == pytest.approx(0.92)
 
+    def test_collab_bulk_metrics_continue_individual_series(self, tmp_path):
+        receiver = TBAnalyticsReceiver()
+        ctx = _make_fl_ctx(tmp_path / "run")
+        receiver.initialize(ctx)
+        try:
+            writer = LogWriterName.COLLAB
+            single = create_analytic_dxo("train/loss", 1.0, AnalyticsDataType.METRIC, writer, global_step=0)
+            bulk = create_analytic_dxo(
+                "metrics", {"train/loss": 0.5, "accuracy": 0.75}, AnalyticsDataType.METRICS, writer, global_step=1
+            )
+            receiver.save(ctx, single.to_shareable(), "site-1")
+            receiver.save(ctx, bulk.to_shareable(), "site-1")
+        finally:
+            receiver.finalize(ctx)
+
+        events = _read_accumulator(tmp_path / "run" / "tb_events" / "site-1")
+        assert [(e.step, e.value) for e in events.Scalars("train/loss")] == [(0, 1.0), (1, 0.5)]
+        assert [(e.step, e.value) for e in events.Scalars("accuracy")] == [(1, 0.75)]
+
     def test_save_scalars_uses_per_series_subdirectories(self, tmp_path):
         receiver = TBAnalyticsReceiver()
         fl_ctx = _make_fl_ctx(tmp_path / "run")
@@ -265,7 +284,8 @@ class TestTBAnalyticsReceiver:
         assert [(event.step, event.value) for event in train_accumulator.Scalars("metrics")] == [(7, 1.0)]
         assert [(event.step, event.value) for event in val_accumulator.Scalars("metrics")] == [(7, 2.0)]
 
-    def test_save_metrics_alias_uses_per_series_subdirectories(self, tmp_path):
+    @pytest.mark.parametrize("writer", [LogWriterName.TORCH_TB, LogWriterName.MLFLOW, LogWriterName.WANDB])
+    def test_save_metrics_alias_uses_per_series_subdirectories(self, tmp_path, writer):
         receiver = TBAnalyticsReceiver()
         fl_ctx = _make_fl_ctx(tmp_path / "run")
         receiver.initialize(fl_ctx)
@@ -274,6 +294,7 @@ class TestTBAnalyticsReceiver:
             tag="eval_metrics",
             value={"precision": 0.8, "recall": 0.7},
             data_type=AnalyticsDataType.METRICS,
+            writer=writer,
             global_step=5,
         ).to_shareable()
 

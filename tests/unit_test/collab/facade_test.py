@@ -63,42 +63,37 @@ def test_logging_needs_live_site():
         collab.log_metric("loss", 1, step=0)
 
 
-def test_log_metrics_preserves_individual_tensorboard_series(metric_site):
-    app, engine, site_ctx = metric_site
-    with app.new_context("server", "site"):
-        collab.log_metric("train/loss", 1.0, step=0)
-        collab.log_metrics({"train/loss": 0.5, "train/accuracy": 0.75}, step=1)
-
-    points = []
-    for event in engine.fire_event.call_args_list:
-        name, ctx = event.args
-        assert name == ANALYTIC_EVENT_TYPE
-        assert ctx is not site_ctx and ctx.get_identity_name() == "site"
-        dxo = from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA))
-        record = AnalyticsData.from_dxo(dxo, receiver=LogWriterName.TORCH_TB)
-        assert record.data_type == AnalyticsDataType.SCALAR
-        points.append((record.tag, record.value, record.step))
-    assert points == [("train/loss", 1.0, 0), ("train/loss", 0.5, 1), ("train/accuracy", 0.75, 1)]
-
-
 @pytest.mark.parametrize(
-    "emit, kind, key, value",
+    "emit, kind, key, value, step",
     [
-        (lambda: collab.log_param("lr", 0.01), AnalyticsDataType.PARAMETER, "lr", 0.01),
-        (lambda: collab.log_params({"epochs": 2}), AnalyticsDataType.PARAMETERS, "params", {"epochs": 2}),
+        (lambda: collab.log_metric("loss", 1.0, step=0), AnalyticsDataType.METRIC, "loss", 1.0, 0),
+        (
+            lambda: collab.log_metrics({"loss": 0.5, "accuracy": 0.9}, step=1),
+            AnalyticsDataType.METRICS,
+            "metrics",
+            {"loss": 0.5, "accuracy": 0.9},
+            1,
+        ),
+        (lambda: collab.log_param("lr", 0.01), AnalyticsDataType.PARAMETER, "lr", 0.01, None),
+        (lambda: collab.log_params({"epochs": 2}), AnalyticsDataType.PARAMETERS, "params", {"epochs": 2}, None),
     ],
 )
-def test_parameters_use_standard_analytics_forwarding(metric_site, emit, kind, key, value):
-    app, engine, _ = metric_site
+def test_logging_forwards_one_analytics_event_per_call(metric_site, emit, kind, key, value, step):
+    app, engine, site_ctx = metric_site
     with app.new_context("server", "site"):
         emit()
 
+    engine.fire_event.assert_called_once()
     event, ctx = engine.fire_event.call_args.args
+    assert event == ANALYTIC_EVENT_TYPE
+    assert ctx is not site_ctx and ctx.get_identity_name() == "site"
+    engine.fire_event.reset_mock()
     ConvertToFedEvent([ANALYTIC_EVENT_TYPE]).handle_event(event, ctx)
-    engine.fire_event.assert_called_with(f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
+    engine.fire_event.assert_called_once_with(f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
     dxo = from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA))
-    record = AnalyticsData.from_dxo(dxo, receiver=LogWriterName.MLFLOW)
-    assert (record.data_type, record.tag, record.value, record.step) == (kind, key, value, None)
+    record = AnalyticsData.from_dxo(dxo)
+    assert record.sender == LogWriterName.COLLAB
+    assert (record.data_type, record.tag, record.value, record.step) == (kind, key, value, step)
 
 
 @pytest.mark.parametrize(

@@ -331,11 +331,17 @@ def test_coordinator_only_starts_one_run_on_first_local_record(server_context):
     receiver.handle_event(EventType.START_RUN, server_context)
     assert not receiver.run_ids
 
-    _emit(receiver, server_context, AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=0))
+    single = AnalyticsData("loss", 1.0, AnalyticsDataType.METRIC, LogWriterName.COLLAB, global_step=0)
+    values = {"loss": 0.5, "accuracy": 0.9}
+    bulk = AnalyticsData("metrics", values, AnalyticsDataType.METRICS, LogWriterName.COLLAB, global_step=1)
+    _emit(receiver, server_context, single)
+    _emit(receiver, server_context, bulk)
     receiver.handle_event(EventType.END_RUN, server_context)
-    (run,) = receiver.get_mlflow_client("server").search_runs([receiver.experiment_id])
+    client = receiver.get_mlflow_client("server")
+    (run,) = client.search_runs([receiver.experiment_id])
     assert run.info.run_id == receiver.get_run_id("server")
-    assert run.data.metrics == {"loss": 0.5}
+    assert run.data.metrics == values
+    assert [(m.step, m.value) for m in client.get_metric_history(run.info.run_id, "loss")] == [(0, 1.0), (1, 0.5)]
 
 
 @pytest.mark.parametrize("project, coordinator", [("coordinator", "coordinator"), ("site-1", "server")])
