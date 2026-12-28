@@ -319,6 +319,9 @@ class WeightedAggregationHelper(object):
         The yielded function is called once after all members of the contribution are ready.
         An allowed zero weight checks shapes and already loaded values without
         materializing tensors or accumulating the contribution.
+
+        Integral PyTorch tensors accumulate in at least FP32 so weighted sums
+        and averaging do not use integral in-place arithmetic.
         """
         with self.lock:
             weight = validate_aggregation_weight(weight, "Effective aggregation weight", allow_zero=allow_zero)
@@ -397,6 +400,9 @@ class WeightedAggregationHelper(object):
         current = self.total.get(key)
         if self._is_pytorch_tensor(value):
             if current is None:
+                if not value.is_floating_point() and not value.is_complex():
+                    torch = _torch_module_for(value)
+                    value = value.to(dtype=torch.promote_types(torch.float32, torch.get_default_dtype()))
                 return value.mul(weight) if self.weigh_by_local_iter else value.clone()
             if self._is_pytorch_tensor(current):
                 if self.weigh_by_local_iter:
