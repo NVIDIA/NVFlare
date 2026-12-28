@@ -25,13 +25,21 @@ target directory.
 Do not create an extra wrapper folder such as `nvflare_jobs/<job_name>/` by
 default. Preserve original training files such as `train.py` as references
 instead of renaming or overwriting them unless the user explicitly asks for an
-in-place rewrite.
+in-place rewrite. The training `client.py` collision is the specific exception:
+apply `conversion-common.md`'s verified unchanged backup procedure before
+generating the federated entry point. Use `original_client.py`, or the first
+unused `original_client_1.py`, `original_client_2.py`, and so on. Retain backups
+on reruns; never replace one. Backups are reference-only: keep them out of
+generated imports, execution paths, and all federated job packages. Adapt needed
+training code into generated files under the shared preservation rule.
 
-An existing source file is not a collision when it is imported by or part of the
-detected training program, regardless of its filename. Preserve and reuse
-relevant source files by import, mechanical copy/rename into the generated
-layout, thin wrapper, or targeted edit; add only missing FLARE entry points such
-as `client.py`, `job.py`, and optional `aggregators.py` beside them.
+An existing relevant source module can be reused unchanged; its filename alone
+does not require replacement. Preserve and reuse source by import, mechanical
+copy into new generated files, or a new thin wrapper; do not edit source just to satisfy layout. Source
+preservation takes precedence. For other occupied generated filenames that
+cannot be reused unchanged, use a separate generated directory even when the
+occupied file is relevant to training; preserve its import and data-path semantics.
+Otherwise add only missing FLARE entry points beside the source.
 
 ## Read-Only Source Roots
 

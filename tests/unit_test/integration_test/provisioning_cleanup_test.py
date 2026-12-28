@@ -24,16 +24,6 @@ from tests.timing_utils import ManualClock
 
 @pytest.mark.parametrize("failure", ["client_launch", "admin_connect", "test_body"])
 def test_failed_setup_or_body_stops_every_started_site(tmp_path, monkeypatch, failure):
-    ca = tmp_path / "ca"
-    ca.mkdir()
-    (ca / "rootCA.pem").write_bytes(b"controlled CA")
-    monkeypatch.setattr(distributed, "Project", Mock())
-    monkeypatch.setattr(distributed, "load_private_key_file", Mock())
-    monkeypatch.setattr(
-        distributed,
-        "Provisioner",
-        Mock(return_value=Mock(provision=Mock(return_value={"current_prod_dir": str(tmp_path)}))),
-    )
     clock = ManualClock()
     clock.sleep = clock.advance
     monkeypatch.setattr(distributed, "time", clock)
@@ -57,7 +47,7 @@ def test_failed_setup_or_body_stops_every_started_site(tmp_path, monkeypatch, fa
         return_value=api, side_effect=ConnectionError("connection failure") if failure != "test_body" else None
     )
     monkeypatch.setattr(utils, "create_admin_api", connect)
-    kits = {name: str(tmp_path / name) for name in ("site-1", "site-2", "admin@myfl.com")}
+    kits = {name: str(tmp_path / name) for name in (distributed._SERVER_NAME, "site-1", "site-2", "admin@myfl.com")}
     fixture = distributed.TestDistributedProvisioningE2E.admin_api.__wrapped__(
         distributed.TestDistributedProvisioningE2E(), kits, tmp_path
     )

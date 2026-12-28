@@ -13,12 +13,39 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve a local or Hugging Face model/dataset snapshot without false failures."""
+"""Resolve one model or dataset snapshot for NVFLARE Trainer or SFTTrainer validation.
+
+The conversion templates in assets/ patch the Trainer in client_with_eval.py
+and package it with server_model.py in job.py. Run this helper separately to
+get a local model path for both sides or a dataset path for the client loader.
+
+Usage
+    python resolve_model_snapshot.py --source {local,hub} [--repo-type {model,dataset}] IDENTIFIER
+
+Arguments
+    Select a local path or a Hub repository ID explicitly. Relative local paths
+    require --source-root. Hub resolution is cache-only by default.
+
+Network access
+    The caller must obtain and record explicit user approval for this artifact
+    before passing --allow-download. This flag permits anonymous Hub metadata
+    requests and a snapshot download pinned to a full commit SHA. HF_HUB_OFFLINE
+    and TRANSFORMERS_OFFLINE each block those requests when enabled.
+
+Output
+    JSON reports availability, local path and, for Hub IDs, repository type
+    and revision. download_authorized reflects the caller's --allow-download flag.
+
+Exit codes
+    A completed lookup exits 0, including a missing local path or cache entry.
+    Argument errors and lookup failures exit nonzero.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
@@ -38,9 +65,9 @@ def _resolve_hub_revision(identifier: str, repo_type: str) -> str:
 
     api = HfApi()
     if repo_type == "model":
-        revision = api.model_info(repo_id=identifier).sha
+        revision = api.model_info(repo_id=identifier, token=False).sha
     elif repo_type == "dataset":
-        revision = api.dataset_info(repo_id=identifier).sha
+        revision = api.dataset_info(repo_id=identifier, token=False).sha
     else:
         raise ValueError("repo_type must be 'model' or 'dataset'")
     if not _COMMIT_SHA_RE.fullmatch(revision or ""):
@@ -100,10 +127,17 @@ def resolve_model_snapshot(
     if source_root is not None:
         raise ValueError("source_root can only be used with source='local'")
     if allow_download:
+        if revision is not None and not _COMMIT_SHA_RE.fullmatch(revision):
+            raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
+        if any(
+            os.environ.get(name, "").strip().upper() in {"1", "ON", "YES", "TRUE"}
+            for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+        ):
+            raise ValueError(
+                "--allow-download is blocked by Hugging Face offline mode (HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE)"
+            )
         if revision is None:
             revision = _resolve_hub_revision(identifier, repo_type)
-        elif not _COMMIT_SHA_RE.fullmatch(revision):
-            raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
 
     snapshot_download, local_entry_not_found = _load_huggingface_hub()
     try:
@@ -111,6 +145,7 @@ def resolve_model_snapshot(
             "repo_id": identifier,
             "cache_dir": cache_dir,
             "local_files_only": not allow_download,
+            "token": False,
         }
         if repo_type != "model":
             download_args["repo_type"] = repo_type
@@ -144,14 +179,20 @@ def resolve_model_snapshot(
 
 
 def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False
+    )
     parser.add_argument("identifier", help="Local artifact path or Hugging Face Hub repository ID")
     parser.add_argument("--source", choices=("local", "hub"), required=True, help="Identifier source type")
     parser.add_argument(
         "--source-root",
         help="Absolute original source-project root used to resolve a relative local identifier",
     )
-    parser.add_argument("--allow-download", action="store_true", help="Permit one normal cache-aware Hub download")
+    parser.add_argument(
+        "--allow-download",
+        action="store_true",
+        help="Enable anonymous Hub metadata requests and a commit-pinned download for this approved model or dataset",
+    )
     parser.add_argument("--revision", help="Optional full Hub commit SHA; authorized downloads resolve it when omitted")
     parser.add_argument("--cache-dir", help="Optional Hugging Face cache directory")
     parser.add_argument(

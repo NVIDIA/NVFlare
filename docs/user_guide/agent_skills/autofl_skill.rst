@@ -89,18 +89,22 @@ optimization gain.
 Simulation Execution Permission
 ===============================
 
-Before a simulation campaign starts, the coding agent asks once for approval
+Before starting or resuming simulation, confirm that the campaign runs in a
+disposable container or dedicated VM without host secrets. Baseline and
+candidate Python run with the runner's privileges and can read mounted files
+and forwarded variables. The agent waits for explicit confirmation and asks
+again if the environment changes or becomes uncertain. The runner checks
+the agent's attestation. It does not provision or inspect the container or VM.
+
+The simulator also needs to bind sockets. The agent asks once for approval
 to run the installed Auto-FL runner outside its restricted command sandbox.
 Approve only the resolved Python interpreter and runner, the ``initialize``
 and ``evaluate`` actions, and the selected absolute ``job.py``. Do not approve
 generic Python or shell execution, full access, another job, or POC/production
 commands. The skill does not create or modify agent permission configuration.
 
-This approval is needed because the local simulator binds sockets. It also
-means that user and agent-authored training code runs with the runner's host
-privileges. Use a disposable container or dedicated VM for autonomous
-campaigns. Declining the approval prevents local simulation but does not relax
-the sandbox or bypass normal POC/production authentication and site policy.
+Command approval alone cannot authorize simulation without isolation
+confirmation. POC and production retain their own authentication and site policy.
 
 Candidate Lifecycle
 ===================

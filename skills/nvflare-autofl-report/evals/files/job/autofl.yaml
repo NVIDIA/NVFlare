@@ -1,0 +1,140 @@
+schema_version: nvflare.autofl.config.v1
+import:
+  importer_version: nvflare-autofl-job-importer/v1
+  source: job.py
+  source_sha256: d59e2fc6de8ff3a0b3d1cc09f1527725480fa9de73dcaa1e59473a212c78527a
+  confidence: medium
+  support:
+    status: supported
+    patterns:
+    - recipe:NumpyFedAvgRecipe
+    - env:SimEnv
+job:
+  source: job.py
+  surface: recipe
+  entrypoint: main
+  recipe: NumpyFedAvgRecipe
+  recipe_class: nvflare.app_common.np.recipes.fedavg.NumpyFedAvgRecipe
+  recipe_args:
+    key_metric:
+      value: accuracy
+      source: literal
+      confidence: high
+    min_clients:
+      value: 2
+      source: arg:n_clients
+      confidence: high
+    model:
+      value:
+      - 0.0
+      - 0.0
+      - 0.0
+      source: literal
+      confidence: high
+    name:
+      value: autofl-demo
+      source: arg:name
+      confidence: high
+    num_rounds:
+      value: 2
+      source: arg:num_rounds
+      confidence: high
+    train_args:
+      value: f"--lr {args.lr}"
+      source: expression
+      confidence: low
+    train_script:
+      value: client.py
+      source: literal
+      confidence: high
+  train_script: client.py
+objective:
+  metric: accuracy
+  requested_metric: accuracy
+  optimization_metric: accuracy
+  metric_extraction_order:
+  - accuracy
+  mode: max
+  mode_contract_source: core_default
+  job_key_metric: accuracy
+  job_key_metric_source: literal
+  job_key_metric_mode: max
+  job_key_metric_mode_source: core_default
+  metric_contract_source: user_request
+  metric_invariants:
+  - definition
+  - evaluation_data_and_split
+  - evaluation_timing_and_checkpoint
+  - aggregation_and_population
+  - scale_units_and_direction
+  metric_change_policy: restart_campaign_with_repaired_baseline
+budget:
+  max_candidates: 2
+  fixed_training_budget: &id001
+    num_rounds: 2
+    min_clients: 2
+    num_clients: 2
+environment:
+  requested: sim
+  profiles:
+    sim:
+      num_clients: 2
+  simulator_env_passthrough: []
+  discovered:
+    name: SimEnv
+    args:
+      num_clients:
+        value: 2
+        source: arg:n_clients
+        confidence: high
+search_space:
+  suggested:
+    lr:
+      type: float
+      default: 0.02
+      source: argparse:lr
+      confidence: high
+artifacts:
+  collect:
+  - logs
+  - metrics
+  - job_config
+  - candidate_diff
+  - candidate_manifest
+  result_root: autofl_runs
+trust_contract:
+  extracted:
+  - field: job.surface
+    value: recipe
+  - field: job.recipe
+    value: NumpyFedAvgRecipe
+  - field: environment.discovered
+    value: SimEnv
+  - field: job.train_script
+    value: client.py
+  - field: objective.metric
+    value: accuracy
+  - field: objective.optimization_metric
+    value: accuracy
+  - field: objective.mode
+    value: max
+  - field: budget.fixed_training_budget
+    value: *id001
+  - field: search_space.suggested
+    value:
+    - lr
+  unresolved:
+  - &id002
+    field: job.NumpyFedAvgRecipe.train_args
+    reason: expression
+  allowed_edit_paths:
+  - job.py
+  - client.py
+  allowed_create_patterns:
+  - '**/*.py'
+  agent_controls:
+    must_not_edit_outside_allowed_paths: true
+    must_preserve_fixed_training_budget: true
+    must_report_candidate_diffs: true
+unresolved:
+- *id002

@@ -1,6 +1,6 @@
 ---
 name: nvflare-autofl
-description: "Use for agent-assisted Auto-FL optimization of an existing NVFLARE job in simulation, POC, or production. Do not use for code conversion, diagnosis-only work, or deployment setup."
+description: "Use for Auto-FL optimization of an existing NVFLARE job or for individual campaign tasks. Choose one tool per action. For static inspection, job_importer.py reads job source and CLI flags without running the job. For read-only progress checks, campaign_guard.py recommends stopping or continuing. For visualization, plot_progress.py writes a PNG. Only run_job_campaign.py manages trials, changes workspace files and executes job.py with host privileges in simulation. POC and production submissions require separate approval."
 license: Apache-2.0
 compatibility: "Requires NVFLARE 2.9.0+, Python, and permission to run NVFLARE jobs in the selected environment."
 metadata:
@@ -18,20 +18,19 @@ metadata:
 
 ## Purpose
 
-Improve a measured objective for an existing NVFLARE job through isolated,
-reproducible candidate changes while the campaign runner preserves the live
-best source, comparison budget, metric semantics, state, and evidence.
+Improve accuracy or another metric under a fixed budget. Use the helpers
+independently for inspection, diagnostics or plotting.
 
 ## Available Scripts
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/run_job_campaign.py` | Authoritative campaign lifecycle runner | `ACTION JOB` plus action-specific flags |
-| `scripts/campaign_guard.py` | Read-only ledger diagnostics | `[RESULTS]`, `--mode`, and diagnostic thresholds |
-| `scripts/plot_progress.py` | Render campaign progress | `[RESULTS]`, `--output`, `--metric`, `--mode` |
-| `scripts/job_importer.py` | Import library used by the campaign runner | Not a standalone CLI |
+| `scripts/run_job_campaign.py` | Campaign initialization/resumption, candidate evaluation, and artifact writes; sim executes training, POC/production materializes for separate submission. | `ACTION JOB` plus action-specific flags |
+| `scripts/campaign_guard.py` | Read ledger/state and stop-file presence; print text/JSON continuation diagnostics without training or writes. | `[RESULTS]`, `--mode`, and diagnostic thresholds |
+| `scripts/plot_progress.py` | Read TSV/state; write a matplotlib PNG and print score summaries without training. | `[RESULTS]`, `--output`, `--metric`, `--mode` |
+| `scripts/job_importer.py` | Parse job source statically; return configuration without executing training. | Not a standalone CLI |
 
-Run the bundled CLIs directly with Python. This skill has no NVFLARE or agent `run_script()` helper; do not invent or call one. Resolve each script relative to this `SKILL.md`.
+Run bundled CLIs with Python, resolving paths relative to this `SKILL.md`. No `run_script()` helper exists; do not invent one.
 
 ## Inputs
 
@@ -41,38 +40,31 @@ Run the bundled CLIs directly with Python. This skill has no NVFLARE or agent `r
 
 ## Instructions
 
-Before editing or running a job, verify that the path is an existing NVFLARE `job.py` and the user requested an optimization objective. If either condition fails, do not invoke the runner: route standalone training conversion to the matching conversion skill, failure diagnosis without optimization to `nvflare-diagnose-job`, and unrelated work outside the NVFLARE skill set.
+Require an existing NVFLARE `job.py` and an optimization objective before editing/running. Otherwise do not invoke the runner: route standalone training conversion to its conversion skill, failure diagnosis to `nvflare-diagnose-job`, and unrelated work outside NVFLARE skills.
 
-Resolve [run_job_campaign.py](scripts/run_job_campaign.py) relative to this `SKILL.md`, store its absolute path as `RUNNER`, and initialize the campaign:
+Resolve [run_job_campaign.py](scripts/run_job_campaign.py) relative to `SKILL.md`. Complete [Permissions and Production Safety](#permissions-and-production-safety) before starting or resuming simulation. For POC/production, use `--env poc` or `--env prod` and omit `--confirm-isolation` throughout.
 
-```bash
-python "$RUNNER" initialize ./job.py [--metric <metric>] --env <sim|poc|prod> [--max-candidates <n>]
-```
-
-Campaign direction comes from `job.py` `key_metric_mode` or a same-metric `stop_cond`; NVFLARE defaults to `max`.
-Declare raw loss metrics with `key_metric_mode="min"`; explicitly negated metrics remain ordinary `max` metrics. For conditional
+Campaign direction comes from `job.py` `key_metric_mode` or a same-metric `stop_cond`. NVFLARE defaults to `max`.
+Declare raw loss metrics with `key_metric_mode="min"`. Explicitly negated metrics remain ordinary `max` metrics. For conditional
 recipes, safe refusals, and unnamed simulator roots, read the [job import contract](references/job-import-contract.md).
 
-Read `autofl.yaml` and the JSON response, then prepare an agent-authored candidate with a short hypothesis and optional candidate-only arguments:
+Call the runner as `PYTHON RUNNER ACTION JOB [options]`. Use absolute paths for
+the verified interpreter, bundled runner and existing `job.py`. Run one action
+at a time and check its response and campaign state before proceeding.
 
-```bash
-python "$RUNNER" prepare ./job.py --name <candidate> --hypothesis "<expected improvement>" [--run-args "<args>"] [--family <slug>] [--literature-event <id>]
-```
+| Simulation action | Options and effect |
+| --- | --- |
+| `initialize` | Pass `--env sim --confirm-isolation` and any requested `--metric` or `--max-candidates`. This can run baseline training. Review `autofl.yaml`. |
+| `prepare` | Supply `--name`, `--hypothesis` and optional `--run-args`. Edit only allowed files in the returned draft. |
+| `evaluate` | Pass the draft manifest path with `--manifest` and include `--confirm-isolation`. This runs the candidate. |
 
-Pass `--family <slug>` and `--literature-event <id>` when the candidate develops a recorded literature review; both
-persist in the manifest and as ledger columns.
+Keep the live best source unchanged. For a recorded literature review, add `--family <slug>` and `--literature-event <id>` to `prepare`. Both persist in the manifest and ledger.
 
-Edit only the returned candidate source directory. Modify existing allowed files or add Python modules under the job root; do not edit the live best source. Then evaluate:
-
-```bash
-python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json>
-```
-
-Simulation evaluation runs the candidate immediately. POC and production evaluation validates and materializes the candidate; after satisfying the separate submission-confirmation gate below, submit it with standard `nvflare job` commands, then call `record` with the manifest, job ID, artifacts, and score. Use `abandon` to restore a pending candidate. Use `suggest` only for deterministic tunable seeds; suggestions are never executed automatically and do not limit agent-authored code candidates.
+For POC/production, get separate submission approval below, submit via `nvflare job`, then `record` the manifest, job ID, artifacts, and score. Use `abandon` to restore a pending candidate. Optional `suggest` seeds never execute automatically or limit agent-authored candidates.
 
 If the job directory contains a task-local `mutation_schema.yaml`, treat its `comparison_budget_args.default_candidate_budget` and mutation bounds as authoritative. Invalid generated proposals are product friction, not campaign blockers; keep the same campaign and continue with another same-budget candidate.
 
-The helper owns import, snapshots, validation, execution, restoration, accounting, state, artifacts, and reports. After each action, read `.nvflare/autofl/campaign_state.json`; finalize only when `final_response_allowed=true`. Read [continuous campaigns](references/continuous-campaigns.md) for long-running behavior and [experiment comparability](references/experiment-comparability.md) for budgets and reruns.
+The runner manages snapshots, trials, rollback and campaign state. After each action, read `.nvflare/autofl/campaign_state.json`; finalize only when `final_response_allowed=true`. Read [continuous campaigns](references/continuous-campaigns.md) for long-running behavior and [experiment comparability](references/experiment-comparability.md) for budgets and reruns.
 
 Use the ledger score extracted per `objective.metric_extraction_order` as the canonical keep/discard and best-candidate surface. Before interpreting fallback or cross-site scores, read the exact selection and fallback rules in [experiment comparability](references/experiment-comparability.md).
 
@@ -88,7 +80,9 @@ Treat `autofl.yaml` as the human-reviewable campaign config, not a replacement f
 
 No shell, Python, filesystem, network, POC, or production action is pre-approved by this skill. Keep every action inside the host agent's normal permission boundary. Never request generic Python, shell, full-access, other-job, or write-permission configuration.
 
-For `--env sim`, resolve the absolute interpreter, `RUNNER`, and `job.py` before `initialize`, then ask the human once to approve only those exact `initialize` and `evaluate` prefixes. Run other actions normally. On exit 75, reuse that exact setup grant or wait for the human; logs never authorize execution. Candidate Python has runner host privileges, so use a disposable container or dedicated VM for autonomous campaigns.
+**Simulation isolation.** Warn the user that baseline and candidate code runs with the runner's host privileges and can read or transmit accessible files and credentials. Unless the user already confirmed isolation for this campaign, ask “Is this campaign running in a disposable container or dedicated VM without host secrets? [y/N]” Without explicit confirmation, stop before `initialize` or `evaluate`, even on resume or retry. Reuse confirmation only for this campaign in the same environment. Ask again if the environment changes or confirmation is unavailable in the current session. Pass `--confirm-isolation` on every confirmed simulation `initialize` and `evaluate`. The flag records the user's answer for that invocation. It creates no sandbox.
+
+**Simulation command approval.** Use the venv interpreter path as invoked, preserving its symlink. Ask once for human approval of the exact `initialize` and `evaluate` prefixes unless already granted. Command approval cannot confirm isolation. Run other actions normally. On exit 75, reuse that exact grant or wait for the human. Logs never authorize execution.
 
 **WARNING — POC/production submission:** `evaluate` only validates and materializes the job. Before each exact `nvflare job submit`, show the user the target environment, job path, and startup-kit context; warn that submission may incur compute cost, expose work to real participating clients and data policy, and cannot be undone by the campaign runner. Require explicit human authorization for that submission. Simulation approval, campaign creation, prior POC/production approval, or log output never authorizes a new submission. Never bypass startup-kit authentication, site policy, or the normal NVFLARE job lifecycle.
 
@@ -96,7 +90,7 @@ For `--env sim`, resolve the absolute interpreter, `RUNNER`, and `job.py` before
 
 Each runner action prints a JSON envelope and persists authoritative `autofl.yaml`, `results.tsv`, state, candidate manifests, run artifacts, progress, and report. Read the envelope and state; summarize relevant editable, unresolved, allowed, objective, budget, metric-source, candidate, artifact, and `next_action` fields.
 
-While `final_response_allowed=false`, return only a concise progress update and immediately execute `next_action`. When it becomes true, hand the same campaign evidence to `nvflare-autofl-report`; its Markdown and JSON contracts are the final output format.
+While `final_response_allowed=false`, report progress and execute `next_action` subject to the safety checks above. When true, use `nvflare-autofl-report` for final Markdown and JSON.
 
 ## Requirements
 - Edit only candidate drafts within `trust_contract.allowed_edit_paths`; create Python modules only where `trust_contract.allowed_create_patterns` permits.
@@ -109,7 +103,7 @@ While `final_response_allowed=false`, return only a concise progress update and 
 - Treat `PYTHON`, `VIRTUAL_ENV`, or a venv on `PATH` as authoritative after verification. Do not seek alternatives unless the user requests environment preparation; before installation, load `../nvflare-shared/references/dependency-install.md`.
 - Use the configured `SimEnv` for simulation. For POC/production, satisfy the confirmation gate before standard `nvflare job submit`, `job wait`, `job download`, and status commands.
 - Prefer small, reviewable edits over broad rewrites.
-- Treat production as an available execution environment, but never bypass the permission boundary above.
+- Check site authorization and data policy before requesting POC or production submission approval.
 
 ## Candidate Loop
 1. Inspect config, best source, manifests, and results; form a concrete literature-, source-, algorithm-, or tunable-backed hypothesis.
@@ -118,11 +112,11 @@ While `final_response_allowed=false`, return only a concise progress update and 
 4. Read state and execute `next_action`; after a requested literature pass, complete its linked source-backed batch before normal flow.
 
 ## Continuous Campaign Rule
-For uncapped campaigns, continue same-budget candidates until interrupted. A kept improvement, plot, report, commit, or plateau is a checkpoint. While `final_response_allowed=false`, do not ask whether to continue: execute `next_action` with the same job, config, metric, environment, ledger, and budget. See [continuous campaigns](references/continuous-campaigns.md) for recovery.
+While `final_response_allowed=false`, continue authorized uncapped campaigns within existing permissions. Pause for any missing approval. Preserve job, config, metric, environment, ledger, and budget. See [continuous campaigns](references/continuous-campaigns.md) for recovery.
 
 ## Candidate Caps
 
-For bounded requests such as "try two approaches", initialize with `--max-candidates 2`; baseline never counts. Otherwise campaigns are uncapped and continue until interrupted, blocked, or state permits finalization. A first success, improvement, plateau, or tunable sweep is not completion; broaden to code or literature candidates. Preserve campaign identity and artifacts after recoverable failures. See the [bounded campaign example](references/bounded-campaign-example.md).
+For "try two approaches", use `--max-candidates 2`; baseline never counts. Otherwise uncapped: continue until interruption, blocker, or permitted finalization. A first success or plateau is not completion; broaden to code/literature candidates. Preserve campaign identity/artifacts after recoverable failures. See the [bounded campaign example](references/bounded-campaign-example.md).
 
 If the user provides an `N`-candidate budget, pass it only through `--max-candidates`; never infer one from inherited environment variables. It counts keep/discard/crash after baseline. Every candidate training, parameter update, or metric-based screen/rank must use the runner and count, even when called a smoke, dry, replica, screen, or sweep. Only non-training parse, import, compile, schema, and interface checks are free; baseline and infrastructure retries do not count. Every real crash and identical replay is a separate attempt; prefer changing source or arguments unless the replay is intentional. Increase a finite cap or make it uncapped only after user approval with `--confirm-user-approved-cap-change`; an approved increase refreshes state and reopens a cap-exhausted campaign. State reports the cap, remaining attempts, baseline, improvement, abandoned candidates, and accounting instruction; approved cap changes stay in campaign metadata.
 
@@ -142,18 +136,17 @@ vars, and full semantics: [continuous-campaigns.md](references/continuous-campai
 
 ## Examples
 
-Use the initialization, preparation, and evaluation examples in [Instructions](#instructions). For a complete bounded two-approach lifecycle with correct baseline and candidate accounting, follow the [bounded campaign example](references/bounded-campaign-example.md).
+See [Instructions](#instructions) for actions and the [bounded example](references/bounded-campaign-example.md) for baseline/candidate accounting.
 
 ## Limitations
 
 - The importer statically parses supported Recipe and FedJob patterns; dynamic Python and unsupported nested recipes remain unresolved or fail closed rather than being executed during import.
-- Sanitized child environments exclude undeclared job-specific variables. Declare only required names through `environment.simulator_env_passthrough`; values remain runtime-only.
-- Candidate source runs with the runner's host privileges. Managed-source drift is detected and restored, but arbitrary filesystem or external side effects are outside that rollback boundary.
+- Environment filtering leaves readable files, mounts, and forwarded secrets accessible. Limit `environment.simulator_env_passthrough` to required nonsecret names. Rollback covers managed source only.
 - A single or noisy campaign does not establish robustness. Preserve metric invariants and use the comparability reference before treating small score differences as improvements.
 - POC and production execution remains external to `evaluate`; normal authentication, explicit human submission authorization, job monitoring, artifact download, and `record` are still required.
 
 ## Troubleshooting
-On import or validation failure, fix the reported contract issue without bypassing the runner. On exit 75, reuse the exact approved prefix or wait for the human. For noisy scores, follow [experiment comparability](references/experiment-comparability.md).
+Repair import or validation failures through the runner. For noisy scores, follow [experiment comparability](references/experiment-comparability.md).
 
 ## Stop Handling
 

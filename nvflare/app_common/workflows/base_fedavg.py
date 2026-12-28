@@ -13,14 +13,16 @@
 # limitations under the License.
 
 import math
+from contextlib import ExitStack
 from threading import Lock
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
@@ -166,43 +168,95 @@ def _make_unchanged_model_result(current_round) -> FLModel:
     )
 
 
+def accumulate_fedavg_result(
+    result: FLModel,
+    params_helper: WeightedAggregationHelper,
+    metrics_helper: Optional[WeightedAggregationHelper],
+    *,
+    weight: float,
+    current_round: Optional[int],
+    warning: Callable[[str], None],
+    warned_metric_keys: Set[str],
+    non_finite_metric_keys: Optional[Set[str]] = None,
+    warned_non_finite: Optional[Set[Tuple[str, str]]] = None,
+) -> bool:
+    """Validate and accumulate a single result in arrival order under the round callback lock.
+
+    Pass no metrics helper once an accepted client has omitted metrics. Both accumulators
+    are staged before committing so a rejected result does not change either one.
+    When non_finite_metric_keys and warned_non_finite are given, the keys of an accepted result's
+    skipped non-finite metrics are added to non_finite_metric_keys with one warning per (client, key).
+    """
+    client_name = _get_client_name(result)
+    skipped_metrics = []
+    client_non_finite = set() if non_finite_metric_keys is not None else None
+
+    def record_skipped_metric(key, type_name):
+        skipped_metrics.append((key, type_name))
+
+    rejection = None
+    with ExitStack() as stack:
+        try:
+            # Check parameter shapes before preparing metrics, then validate metrics
+            # before loading any lazy parameter values.
+            params_helper.validate_shapes(result.params, client_name, current_round)
+            commit_metrics = None
+            if metrics_helper is not None and result.metrics:
+                metrics = filter_aggregatable_metrics(
+                    result.metrics, warn_skipped=record_skipped_metric, non_finite_keys=client_non_finite
+                )
+                if metrics:
+                    commit_metrics = stack.enter_context(
+                        metrics_helper.prepare_add(
+                            metrics, weight, client_name, current_round, warn_skipped=record_skipped_metric
+                        )
+                    )
+            commit_params = stack.enter_context(
+                params_helper.prepare_add(result.params, weight, client_name, current_round)
+            )
+        except AggregationValidationError as e:
+            rejection = str(e)
+        else:
+            if commit_metrics is not None:
+                commit_metrics()
+            commit_params()
+    if rejection is not None:
+        warning(f"Discarding result from client {client_name}: {rejection}")
+        return False
+
+    for key, type_name in skipped_metrics:
+        if key not in warned_metric_keys:
+            warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
+            warned_metric_keys.add(key)
+    if client_non_finite:
+        record_non_finite_metrics(warning, client_name, client_non_finite, non_finite_metric_keys, warned_non_finite)
+    return True
+
+
 def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, Any]]:
     """Aggregate FLModel metrics across results with FedAvg-compatible semantics.
 
     Metrics are weighted averages of client metric values. For non-linear metrics
     such as AUROC, this is not the same as computing the metric from pooled
-    predictions across all clients. Non-finite values are skipped with a warning when the key has
-    a finite value from some client. A key reported only with non-finite values is aggregated from
-    them as before (NaN averages to NaN), so subclasses that read metrics[key] still find it.
+    predictions across all clients. Non-finite values are skipped with one warning per client and key.
     """
-    aggr_metrics_helper = WeightedAggregationHelper()
-    warned, finite_keys, non_finite_results = set(), set(), []
+    aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
+    warned = set()
     for _result in results:
         if _is_zero_step_result(_result):
             continue
         if _result.metrics is None:
             return None
-        client, weight, non_finite_keys = _get_client_name(_result), _get_num_steps_weight(_result), set()
+        client, non_finite_keys = _get_client_name(_result), set()
         aggregatable = filter_aggregatable_metrics(_result.metrics, non_finite_keys=non_finite_keys)
-        finite_keys.update(aggregatable)
-        if non_finite_keys:
-            non_finite_results.append((_result, client, weight, non_finite_keys))
+        # Warn only: this path sets no NON_FINITE_METRIC_KEYS meta.
+        record_non_finite_metrics(_logger.warning, client, non_finite_keys, set(), warned)
         if aggregatable:
             aggr_metrics_helper.add(
                 data=aggregatable,
-                weight=weight,
+                weight=_get_num_steps_weight(_result),
                 contributor_name=client,
                 contribution_round=_result.current_round,
-            )
-    for _result, client, weight, non_finite_keys in non_finite_results:
-        # Warn only: this path sets no NON_FINITE_METRIC_KEYS meta.
-        record_non_finite_metrics(_logger, client, non_finite_keys & finite_keys, weight, set(), warned)
-        # As before non-finite values were skipped: values unchanged, disk-backed refs left out as unsupported.
-        data = {k: _result.metrics[k] for k in non_finite_keys - finite_keys}
-        data = {k: v for k, v in data.items() if not callable(getattr(v, "materialize", None))}
-        if data:
-            aggr_metrics_helper.add(
-                data=data, weight=weight, contributor_name=client, contribution_round=_result.current_round
             )
 
     aggr_metrics = aggr_metrics_helper.get_result()
@@ -315,7 +369,7 @@ class BaseFedAvg(ModelController):
             return _make_unchanged_model_result(results[0].current_round)
         results = kept_results
 
-        aggr_helper = WeightedAggregationHelper()
+        aggr_helper = WeightedAggregationHelper(widen_fp16_params=True)
         for _result in results:
             aggr_helper.add(
                 data=_result.params,
@@ -378,6 +432,10 @@ class BaseFedAvg(ModelController):
         self.info(f"aggregating {len(results)} update(s) at round {self.current_round}")
         try:
             aggr_result = aggregate_fn(results)
+        except AggregationValidationError:
+            # The outer workflow reports the original failure and exits before updating the model.
+            self._results = []
+            raise
         except Exception as e:
             error_msg = f"Exception in aggregate call: {secure_format_exception(e)}"
             self.exception(error_msg)

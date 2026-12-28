@@ -668,6 +668,14 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 private=True,
                 sticky=False,
             )
+            job_log_streaming_allowed = request.get_prop(MessagePropKey.JOB_LOG_STREAMING_ALLOWED)
+            if job_log_streaming_allowed is not None:
+                fl_ctx.set_prop(
+                    InternalFLContextKey.JOB_LOG_STREAMING_ALLOWED,
+                    job_log_streaming_allowed,
+                    private=True,
+                    sticky=False,
+                )
             grant = request.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT)
             if grant:
                 manager = self.server.admin_server.sess_mgr

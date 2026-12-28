@@ -104,6 +104,9 @@ class Adapter:
         request.set_prop(MessagePropKey.CONNECTION, getattr(future, "receiving_connection", None))
         grant = getattr(future, "receiving_admin_grant", None)
         request.set_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT, grant)
+        request.set_prop(
+            MessagePropKey.JOB_LOG_STREAMING_ALLOWED, getattr(future, "receiving_job_log_streaming_allowed", None)
+        )
         target_peer = getattr(future, "reply_target_peer", None)
 
         # PASS_THROUGH can be requested per-message, per-channel, or for one

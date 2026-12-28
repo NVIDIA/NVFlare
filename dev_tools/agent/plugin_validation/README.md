@@ -10,6 +10,12 @@ plugin and give the plugin-enabled and baseline attempts the same fixtures.
 The launch suite covers five workflows. The regression suite includes the
 evaluation cases declared by the member skills at that commit.
 
+The FedStats launch case generates 1,000 synthetic grayscale PNGs in the
+trial workspace. Both arms get the same generator. Auto-FL demo cases use
+the member's self-contained job and client. The stopped-campaign report
+uses the plugin's complete campaign history and matching grading criteria
+so the runner can also verify the campaign status.
+
 Each case with files gets its own project directory. The agent sees the project
 files and a working directory that gives no indication of the expected skill.
 When extracting the artifact, keep hidden directories. In particular, campaign

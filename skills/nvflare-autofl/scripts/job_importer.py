@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Deterministically import supported NVFlare job scripts into ``autofl.yaml``.
+"""Parse an existing NVFLARE job without executing it. Return its Auto-FL configuration.
+
+This Auto-FL library analyzes job source and referenced training scripts.
+It may import the installed NVFLARE metric-direction heuristic. The campaign
+runner writes ``autofl.yaml`` and manages training and candidate evaluation.
 
 Usage:
     Import this library through ``run_job_campaign.py``; it is not a standalone

@@ -102,7 +102,9 @@ def test_failed_round_preserves_checkpoint(tmp_path, monkeypatch, fault, outstan
         if good_first:
             accepted.append(deliver(controller, task, {"a": torch.tensor([2.0]), "b": torch.tensor([4.0])}, "good"))
         if fault == "metrics":
-            monkeypatch.setattr(controller._aggr_metrics_helper, "add", Mock(side_effect=ValueError("metric failure")))
+            monkeypatch.setattr(
+                controller._aggr_metrics_helper, "prepare_add", Mock(side_effect=ValueError("metric failure"))
+            )
         accepted.append(deliver(controller, task, {k: lazy.make_lazy_ref(k) for k in lazy.keys()}, "bad"))
 
     monkeypatch.setattr(controller, "broadcast", broadcast)
@@ -256,9 +258,10 @@ def test_custom_callback_failure_through_communicator_prevents_publication(monke
     save.assert_not_called()
 
 
-def run_metric_rounds(monkeypatch, round_metrics, rounds=5, patience=2, **fedavg_kwargs):
+def run_metric_rounds(monkeypatch, round_metrics, rounds=5, patience=2, bad_accepted=True, **fedavg_kwargs):
     """Run FedAvg's built-in aggregation and controller loop; round_metrics(i) gives (good, bad) client metrics.
 
+    bad_accepted is whether the "bad" client's results are accepted (False for a zero configured weight).
     Returns the rounds played, the saved accuracies and every warning message.
     """
     controller = prepare_controller(
@@ -278,7 +281,7 @@ def run_metric_rounds(monkeypatch, round_metrics, rounds=5, patience=2, **fedavg
         good, bad = round_metrics(len(played))
         played.append(controller.current_round)
         assert deliver(controller, task, {"a": 1.0}, "good", good) is True
-        assert deliver(controller, task, {"a": 1.0}, "bad", bad) is True
+        assert deliver(controller, task, {"a": 1.0}, "bad", bad) is bad_accepted
 
     monkeypatch.setattr(controller, "broadcast", broadcast)
     controller.run()
@@ -344,7 +347,7 @@ def test_no_checkpoint_reported_when_target_never_finite(monkeypatch, metrics):
 @pytest.mark.parametrize(
     "good_round_1, bad_round_1, played_rounds, saved_accuracies",
     [
-        # Reviewer scenario: only the zero-weight client reports the target, as NaN; the round must not count.
+        # Reviewer scenario: only the skipped zero-weight client reports the target, as NaN; the round does not count.
         pytest.param({"loss": 1.0}, {"accuracy": math.nan, "loss": 1.0}, [0, 1, 2], [0.5, 0.98], id="muted-nan"),
         pytest.param({"loss": 1.0}, {"loss": 1.0}, [0, 1, 2], [0.5, 0.98], id="muted-omits"),
         # Control: a positive-weight NaN target still counts toward patience=1 and stops before round 2.
@@ -357,7 +360,7 @@ def test_no_checkpoint_reported_when_target_never_finite(monkeypatch, metrics):
 def test_zero_weight_client_non_finite_target_does_not_count_toward_patience(
     monkeypatch, good_round_1, bad_round_1, played_rounds, saved_accuracies
 ):
-    """aggregation_weights={"bad": 0.0}, patience=1: only positive-weight clients drive patience and selection."""
+    """aggregation_weights={"bad": 0.0}, patience=1: the zero-weight client is skipped, so its NaN never counts."""
 
     def round_metrics(i):
         if i == 1:
@@ -366,16 +369,14 @@ def test_zero_weight_client_non_finite_target_does_not_count_toward_patience(
         return {"accuracy": (0.5, None, 0.98)[i], "loss": 1.0}, {"accuracy": 0.25, "loss": 1.0}
 
     played, saved, warnings = run_metric_rounds(
-        monkeypatch, round_metrics, rounds=3, patience=1, aggregation_weights={"bad": 0.0}
+        monkeypatch, round_metrics, rounds=3, patience=1, bad_accepted=False, aggregation_weights={"bad": 0.0}
     )
     assert played == played_rounds
     assert saved == saved_accuracies
-    # The per-client warning still fires for every client that sent a non-finite value, whatever its weight.
-    expected = [
-        f"Skipping non-finite value of metric 'accuracy' from client '{name}'."
-        for name, metrics in (("good", good_round_1), ("bad", bad_round_1))
-        if "accuracy" in metrics
-    ]
+    # The skipped zero-weight client's NaN is never read; only the accepted client's NaN is warned about.
+    expected = []
+    if "accuracy" in good_round_1:
+        expected.append("Skipping non-finite value of metric 'accuracy' from client 'good'.")
     assert [w for w in warnings if w.startswith("Skipping non-finite")] == expected
 
 

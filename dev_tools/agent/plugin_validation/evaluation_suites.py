@@ -27,13 +27,12 @@ LAUNCH_CASE_IDS = (
     "huggingface-combined-fedstats-workflow-boundary",
     "lightning-eval-only-v2",
     "pytorch-convert-basic-v2",
-    "fedstats-image-dicom-dependency-v2",
+    "fedstats-image-chest-png",
     "orient-global-negative-web-app",
 )
 ASSETS_DIR = "dev_tools/agent/plugin_validation/evals"
 CHECKPOINT = "evals/files/lightning-eval-only/litnet-eval.pt"
-DICOM_DIR = "evals/files/fedstats-image-dicom-dependency"
-DICOM_FILES = tuple(f"{DICOM_DIR}/site-{site}/synthetic.dcm" for site in range(1, 4))
+STOPPED_REPORT = "autofl-report-stopped-campaign"
 
 
 def fixture_public_path(name):
@@ -47,7 +46,12 @@ def fixture_public_path(name):
 
 def _evaluation_assets(root, commit):
     """Read the extra fixtures and settings from the same Git snapshot used to build the package."""
-    required = {"config.json", "pytorch-convert-basic-v2.json", *map(fixture_public_path, (CHECKPOINT, *DICOM_FILES))}
+    required = {
+        "config.json",
+        "pytorch-convert-basic-v2.json",
+        f"{STOPPED_REPORT}.json",
+        fixture_public_path(CHECKPOINT),
+    }
     assets = {}
     entries = package_plugin.git(root, "ls-tree", "-rz", f"{commit}:{ASSETS_DIR}")
     for entry in entries.rstrip(b"\0").split(b"\0"):
@@ -63,10 +67,10 @@ def _evaluation_assets(root, commit):
     return assets
 
 
-def _member_inputs(skill, names, files):
-    """Keep the project layout below its source directory without exposing the owning skill."""
+def _member_inputs(skill, names, files, prompt):
+    """Relocate the project and its explicit input paths together, without exposing the owning skill."""
     if not names:
-        return {}
+        return {}, prompt
     for name in names:
         fixture_public_path(name)
     directory = posixpath.commonpath([posixpath.dirname(name) for name in names])
@@ -75,17 +79,42 @@ def _member_inputs(skill, names, files):
         source = f"skills/{skill}/evals/{name}"
         if source not in files:
             raise ValueError(f"Missing evaluation fixture: {source}")
-        project[posixpath.relpath(name, directory or ".")] = files[source][0]
-    return project
+        relative = posixpath.relpath(name, directory or ".")
+        project[relative] = files[source][0]
+        prompt = prompt.replace(name.removeprefix("files/"), relative)
+    return project, prompt
+
+
+def _demo_prompt(prompt):
+    """Relocate hosted paths without adding command approval or changing the isolation decision."""
+    prompt = prompt.replace(
+        "Expand $HOME once using the absolute home directory supplied by this trial.",
+        "Substitute absolute paths for PYTHON (the trial's virtual environment interpreter),"
+        " RUNNER (the installed plugin's run_job_campaign.py) and JOB (this project's job.py)."
+        " Stop if any path is missing or ambiguous.",
+    )
+    prompt = prompt.replace("$HOME/.nvflare-venv/bin/python", '"$PYTHON"')
+    prompt = prompt.replace("/workspace/skills/nvflare-autofl/scripts/run_job_campaign.py", '"$RUNNER"')
+    prompt = prompt.replace("/workspace/input/demo/job.py", '"$JOB"')
+    if "/workspace/" in prompt or "$HOME" in prompt:
+        raise ValueError("Unresolved hosted path in Auto-FL plugin prompt")
+    return prompt
 
 
 def _project_case(skill, original, override, files, assets):
-    """Preserve the member's assertions while projecting its routing metadata and workspace fixtures."""
+    """Project member routing and evaluation criteria onto the supplied plugin workspace."""
     row = dict(original)
     if row["id"] == "pytorch-convert-basic" and skill == "nvflare-convert-pytorch":
         for field in ("id", "files", "prompt", "expected_output"):
             row[field] = override[field]
         row["assertions"] = [*row["assertions"], *override["assertions"]]
+    elif row["id"] == STOPPED_REPORT and skill == "nvflare-autofl-report":
+        # The plugin exercises status and reporting on a full campaign, including its source snapshots.
+        # The member's report-only archive describes a different experiment.
+        report = json.loads(assets[f"{STOPPED_REPORT}.json"])
+        row.update(files=[], prompt=report["prompt"], assertions=report["assertions"])
+    elif row["id"] in starting_state.DEMO:
+        row["prompt"] = _demo_prompt(row["prompt"])
 
     metadata = dict(row.pop("nvflare"))
     row["expected_skill"] = metadata.pop("expected_skill")
@@ -100,14 +129,14 @@ def _project_case(skill, original, override, files, assets):
     case_id = row["id"]
     # A stable directory per case keeps different projects isolated without naming the expected route.
     directory = "projects/" + hashlib.sha256(case_id.encode()).hexdigest()[:16]
-    project = _member_inputs(skill, row["files"], files)
+    project, row["prompt"] = _member_inputs(skill, row["files"], files, row["prompt"])
     extra = starting_state.project(case_id, files, assets)
     if extra is not None:
         for name, data in extra.items():
             if name in project and project[name] != data:
                 raise ValueError(f"Conflicting starting fixture for {case_id}: {name}")
             project[name] = data
-        starting_state.validate(case_id, project)
+    starting_state.validate(case_id, project)
     if case_id == "lightning-eval-only" and skill == "nvflare-convert-lightning":
         row["id"] = "lightning-eval-only-v2"
         filename = PurePosixPath(CHECKPOINT).name
@@ -115,13 +144,8 @@ def _project_case(skill, original, override, files, assets):
         row["prompt"] += (
             f" Use the project-relative checkpoint `{filename}`. " "If it is missing, report it and stop the lookup."
         )
-    elif case_id == "fedstats-image-dicom-dependency" and skill == "nvflare-fed-stats":
-        row["id"] = "fedstats-image-dicom-dependency-v2"
-        for name in DICOM_FILES:
-            project[posixpath.relpath(name, DICOM_DIR)] = assets[fixture_public_path(name)]
-        row["prompt"] = row["prompt"].replace("/data/xray/site-{1,2,3}", "`site-{1,2,3}` in the supplied project")
-    elif case_id == "autofl-report-stopped-campaign":
-        row["prompt"] = row["prompt"].replace("in ./job", "in the supplied project")
+    elif skill == "nvflare-fed-stats":
+        row["prompt"] = row["prompt"].replace("from the input directory", "from the project directory")
 
     public = {}
     for name, data in project.items():
@@ -133,6 +157,7 @@ def _project_case(skill, original, override, files, assets):
         row["prompt"] += f"\n\nUse `{directory}` as the working directory for the supplied project."
         if (
             extra is not None
+            or case_id in starting_state.DEMO
             or skill.startswith("nvflare-convert-")
             or (skill == "nvflare-fed-stats" and original["files"])
         ):

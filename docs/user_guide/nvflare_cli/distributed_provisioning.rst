@@ -54,13 +54,32 @@ startup kit.
 
 .. note::
 
-   Kits assembled with ``nvflare package`` do not contain the job CA that
-   :ref:`per-job certificates <per_job_certificates>` require, because the
-   packaging step has no access to the root CA key. A server running from such a
-   kit cannot run jobs in secure mode. Extending this workflow is addressed
-   separately; until then, either provision the server centrally with
-   ``nvflare provision`` or add a job CA issued by your own PKI as described in
-   :ref:`per_job_certificates_external_ca`.
+   A server request also covers the job CA that
+   :ref:`per-job certificates <per_job_certificates>` require. ``nvflare cert
+   request`` generates the job CA key and a second CSR on the server,
+   ``nvflare cert approve`` signs it with the root CA, and ``nvflare package``
+   installs ``job_ca.crt`` and ``job_ca.key`` in the server startup kit. The
+   exchange stays one request zip and one signed zip. The server admin and the
+   Project Admin both need a release with job CA support. The participant name
+   ``job_ca`` is reserved.
+
+   A server kit packaged by an earlier release has no job CA. To add it, repeat
+   the three steps for the server with ``--force`` at each one, because the
+   earlier request, signed zip and kit are still in place:
+
+   .. code-block:: shell
+
+      # server admin
+      nvflare cert request --participant server.yaml --force
+      # Project Admin
+      nvflare cert approve <server>/<server>.request.zip --ca-dir ./ca --profile project_profile.yaml --force
+      # server admin
+      nvflare package <server>/<server>.signed.zip --fingerprint <rootca_fingerprint_sha256> --force
+
+   ``cert request --force`` moves the previous server key and CSR to
+   ``<server>/.bak/`` and issues a new server key, so the server certificate is
+   re-issued under the same root CA. Client and admin kits stay as they are.
+   Redeploy the new server kit.
 
 *******************************************
 Before You Start: Record Connection Details
@@ -582,6 +601,20 @@ injected from ``project_profile.yaml`` during approval, not from participant
 definition files. Server-side ``connection_security`` overrides are excluded
 from this sanitized copy because they are local package-time behavior.
 
+For a server, the request folder also holds ``job_ca.key`` (stays local) and
+``job_ca.csr``, the request zip also carries ``job_ca.csr``, and the signed zip
+also carries ``job_ca.crt``. The Project Admin sets the job CA subject and
+profile; only the public key is taken from the CSR.
+
+``request.json`` records the hash of ``job_ca.csr`` and a signature, made with
+the server's private key, over the hashes of both CSRs. ``nvflare cert approve``
+verifies that signature with the public key in the server CSR before it issues
+the job CA, so a job CA is only issued for a key the approved server vouched
+for: a request whose job CA CSR was removed or replaced, with or without its
+hash, is refused. Approval copies the hash into ``signed.json``, and
+``nvflare package`` compares it with the local ``request.json``, so a server
+that requested a job CA only accepts an approval for that same request.
+
 The request zip and signed zip must not contain ``*.key`` files. The signed zip
 is not a startup kit; it is the approval response used by ``nvflare package``.
 
@@ -594,6 +627,9 @@ inside the signed zip:
 
 - Participant identity: name, org, type, and role.
 - Signed participant certificate (``*.crt``) and root CA (``rootCA.pem``).
+- For a server, the job CA certificate (``job_ca.crt``): its hash is recorded in
+  ``signed.json``, so packaging rejects a signed zip from which it was removed.
+  It is itself signed by the root CA and must match the local ``job_ca.key``.
 - Signed CA information used by ``nvflare package``.
 - Federation connection parameters: ``scheme``, ``connection_security``, and
   the server endpoint from ``project_profile.yaml``.

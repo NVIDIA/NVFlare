@@ -14,6 +14,8 @@ Thus, the memory demand can be reduced to the size of the largest entry for cont
 streaming. For example, if sending a dict with 10 1GB entries, without streaming, it will take 10GB extra space to send the dict. 
 With container streaming, it only requires extra 1GB; and if saved to a file before sending, it only requires 1MB extra space to send the file.
 
+In a virtual environment, run `python -m pip install -r requirements.txt` from this folder for the simple examples.
+
 All examples are run with NVFlare Simulator via [JobAPI](https://nvflare.readthedocs.io/en/main/programming_guide/fed_job_api.html).
 ## Concepts
 
@@ -78,11 +80,12 @@ Note that to use ContainerRetriever, the container must be given a name and adde
 ContainerRetriever.add_container("model", model_dict)
 ```
 
-## Dependencies
-Install the following Python packages.  You also need to have access to Hugging Face EleutherAI/gpt-neo-1.3B.
+## Additional dependencies for the model streaming example
+
+Only the large model example needs these packages and access to EleutherAI/gpt-neo-1.3B on Hugging Face.
 
 ```commandline
-pip install transformers huggingface_hub accelerate
+python -m pip install torch transformers huggingface_hub accelerate
 ```
 
 ## Simple Examples

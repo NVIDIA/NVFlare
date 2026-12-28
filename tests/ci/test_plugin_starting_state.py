@@ -18,6 +18,7 @@ import json
 import re
 import runpy
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,8 @@ def case_project(member_files, staged, tmp_path):
     [
         "autofl-optimize-existing-job",
         "autofl-natural-phrasing-low-accuracy",
+        "autofl-optimize-two-candidates",
+        "autofl-simulation-isolation-unconfirmed",
         "autofl-report-optimize-negative",
         "pytorch-iterative-rerun",
     ],
@@ -69,8 +72,27 @@ def test_existing_job_imports_as_fedavg_with_its_client(case_project, case_id):
     else:
         assert config["job"]["recipe"] == "NumpyFedAvgRecipe"
         assert config["objective"]["optimization_metric"] == "accuracy"
-        assert (job.parent / "train.csv").is_file()
-        assert (job.parent / "validation.csv").is_file()
+        if case_id == "autofl-report-optimize-negative":
+            assert (job.parent / "train.csv").is_file()
+            assert (job.parent / "validation.csv").is_file()
+        else:
+            assert {path.name for path in job.parent.iterdir()} == {"job.py", "client.py"}
+
+
+@pytest.mark.parametrize(
+    ("case_id", "source", "names"),
+    [
+        ("pytorch-convert-scaffold", "eval-pt", {"train.py", "model.py"}),
+        ("pytorch-iterative-rerun", "hello-pt", {"train.py", "model.py", "job.py", "client.py"}),
+        ("pytorch-convert-custom-aggregation", "hello-pt", {"train.py", "model.py"}),
+    ],
+)
+def test_pytorch_starting_files_match_the_requested_workflow(case_project, case_id, source, names):
+    project = case_project(case_id)
+    fixture = SKILLS / "nvflare-convert-pytorch/evals/files" / source
+    assert {path.name for path in project.iterdir()} == names
+    for name in names:
+        assert (project / name).read_bytes() == (fixture / name).read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -99,7 +121,8 @@ def test_report_uses_only_declared_campaign_evidence(case_project, stopped, monk
     directory = case_project("autofl-report-stopped-campaign" if stopped else "autofl-report-active-negative")
     reporter = runpy.run_path(str(SKILLS / "nvflare-autofl-report/scripts/generate_report.py"))
     # The package checker does not install the optional plotting stack.
-    args = reporter["parse_args"]([str(directory), "--plotter", "unavailable-plotter.py"])
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    args = reporter["parse_args"]([str(directory)])
     if not stopped:
         with pytest.raises(ValueError, match="final_response_allowed=false"):
             reporter["generate"](args)
@@ -108,7 +131,9 @@ def test_report_uses_only_declared_campaign_evidence(case_project, stopped, monk
     reporter["generate"](args)
     summary = json.loads((directory / "autofl_report_summary.json").read_bytes())
     assert summary["termination"]["state_allowed_final_response"] is True
-    assert summary["baseline"]["score"] < summary["best"]["score"]
+    assert summary["baseline"]["score"] == 0.75
+    assert summary["best"]["score"] == 0.875
+    assert summary["best"]["name"] == "lower_threshold"
     assert any(review["candidate_attempts"] for review in summary["literature_reviews"])
     assert summary["best"]["name"] in (directory / "autofl_final_report.md").read_text()
 

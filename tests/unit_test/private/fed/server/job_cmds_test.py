@@ -52,6 +52,7 @@ from nvflare.fuel.hci.server.authz import PreAuthzReturnCode
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.lighter.tool_consts import NVFLARE_SUBMITTER_CRT_FILE
 from nvflare.private.admin_defs import MsgHeader, error_reply, ok_reply
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.private.fed.server import cmd_utils as cmd_utils_module
 from nvflare.private.fed.server import job_cmds as job_cmds_module
 from nvflare.private.fed.server.job_cmds import (
@@ -2961,6 +2962,7 @@ def _staged_log_deletion_case(tmp_path, monkeypatch, external_log_root=False):
     fl_ctx = FLContext()
     fl_ctx.put(ReservedKey.ENGINE, engine, private=True, sticky=False)
     fl_ctx.put(FLContextKey.CLIENT_NAME, "site-1", private=True, sticky=False)
+    fl_ctx.put(InternalFLContextKey.AUX_MESSAGE_ORIGIN, "site-1.job-1", private=True, sticky=False)
     peer = FLContext()
     peer.put(ReservedKey.IDENTITY_NAME, "site-1", private=True, sticky=False)
     peer.put(ReservedKey.RUN_NUM, "job-1", private=True, sticky=False)
@@ -3298,6 +3300,7 @@ def test_get_job_log_reads_default_receiver_while_stream_is_open(tmp_path, monke
     fl_ctx = FLContext()
     fl_ctx.put(ReservedKey.ENGINE, engine, private=True, sticky=False)
     fl_ctx.put(FLContextKey.CLIENT_NAME, "site-1", private=True, sticky=False)
+    fl_ctx.put(InternalFLContextKey.AUX_MESSAGE_ORIGIN, "site-1.job-1", private=True, sticky=False)
     fl_ctx.set_peer_context(peer)
     receiver = JobLogReceiver()
     stream = {KEY_FILE_NAME: file_name, StreamContextKey.RC: ReturnCode.OK}

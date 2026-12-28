@@ -290,3 +290,22 @@ tests/integration_test/
     - one_job: test configurations for simple 1 app job run
 - validators: Codes that implement the logic to validate the running result
   once the job is finished
+
+
+### CVM policy engine checks
+
+`fast/cvm_policy_engine_test.py` evaluates generated GPU appraisal and draft-04
+key-release policies without GPU hardware or a live Trustee service. The fast
+integration runner installs Rust/Cargo 1.100.1 for this suite. Locally, install
+Cargo to build the locked Regorus 0.13.0 evaluator for Trustee v0.23.0, or set
+`CVM_POLICY_EVAL` to a matching `cvm-policy-eval` executable. A direct local
+pytest run reports an explicit skip when neither is available. The CI runner
+requires the evaluator and reports dependency setup failures after running the
+fast suites.
+
+```sh
+python3 -m pytest -v -rs tests/integration_test/fast/cvm_policy_engine_test.py
+```
+
+The suite exercises both claims versions, the shipped GPU policy, SNP and TDX
+measurements, CPU binding, and standalone/shared resource-policy composition.

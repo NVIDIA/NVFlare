@@ -830,13 +830,13 @@ class TestFedAvgAggregation:
         from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
 
         controller._aggr_helper = WeightedAggregationHelper()
-        controller._aggr_metrics_helper = WeightedAggregationHelper(metrics=True)
+        controller._aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
         controller._all_metrics = True
         controller._non_finite_metric_keys = set()
         controller._received_count = 0
         controller._expected_count = 2
         controller._reply_count = 2
-        controller._zero_step_count = 0
+        controller._zero_weight_count = 0
         controller._params_type = None
         controller.current_round = current_round
 
@@ -898,21 +898,24 @@ class TestFedAvgAggregation:
     def test_builtin_metric_with_only_zero_weight_finite_values_is_omitted(
         self, muted_metrics, active_metrics, expected_metrics
     ):
-        """Test a key whose only finite values have zero weight is omitted and counts as non-finite for patience."""
+        """Test a key whose only finite values come from a skipped zero-weight client counts as non-finite."""
         controller = FedAvg(num_clients=2, aggregation_weights={"muted": 0.0}, stop_cond="accuracy >= 0.9", patience=1)
         self._start_builtin_round(controller, 0)
-        for client, w, metrics in (("muted", 10.0, muted_metrics), ("active", 2.0, active_metrics)):
+        for client, w, metrics, accepted in (
+            ("muted", 10.0, muted_metrics, False),  # a zero configured weight skips the whole result
+            ("active", 2.0, active_metrics, True),
+        ):
             result = FLModel(
                 params={"w": w},
                 params_type=ParamsType.FULL,
                 metrics=metrics,
                 meta={"client_name": client, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
             )
-            assert controller._aggregate_one_result(result) is True
+            assert controller._aggregate_one_result(result) is accepted
 
         aggr_result = controller._get_aggregated_result()
 
-        assert aggr_result.params == {"w": 2.0}  # model aggregation keeps the zero weight
+        assert aggr_result.params == {"w": 2.0}
         assert aggr_result.metrics == expected_metrics
         assert aggr_result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["accuracy"]
         controller.best_target_metric_value = 0.5
@@ -947,28 +950,26 @@ class TestFedAvgAggregation:
                 None,
                 id="numpy-scalar-plus-array",
             ),
-            # Non-positive weights are aggregated as on main; keys without positive total weight are omitted.
-            pytest.param(
-                [("a", -0.5, 0.1), ("b", 1.0, 0.9)], [True, True], {"acc": pytest.approx(1.7)}, None, id="w-0.5"
-            ),
-            pytest.param([("a", -2.0, 0.1), ("b", 1.0, 0.9)], [True, True], None, None, id="negative-total"),
+            # A negative site weight rejects the result and a zero one skips it, so neither affects the metrics.
+            pytest.param([("a", -0.5, 0.1), ("b", 1.0, 0.9)], [False, True], {"acc": 0.9}, None, id="w-0.5"),
+            pytest.param([("a", -2.0, 0.1), ("b", 1.0, 0.9)], [False, True], {"acc": 0.9}, None, id="negative-total"),
             pytest.param(
                 [("a", 0.0, np.array([0.1, 0.2])), ("b", 1.0, 0.5)],
-                [True, True],
-                {"acc": np.array([0.5, 0.5])},
+                [False, True],
+                {"acc": 0.5},
                 None,
                 id="w0-array-plus-float",
             ),
-            # A non-positive-weight client's NaN cannot mark the key; a positive-weight client's NaN does.
-            pytest.param([("a", -0.5, math.nan), ("b", 1.0, None)], [True, True], None, None, id="w-0.5-nan"),
-            pytest.param([("a", 0.0, math.nan), ("b", 1.0, None)], [True, True], None, None, id="w0-nan"),
+            # A rejected or skipped client's NaN cannot mark the key; an accepted client's NaN does.
+            pytest.param([("a", -0.5, math.nan), ("b", 1.0, None)], [False, True], None, None, id="w-0.5-nan"),
+            pytest.param([("a", 0.0, math.nan), ("b", 1.0, None)], [False, True], None, None, id="w0-nan"),
             pytest.param([("a", 1.0, math.nan), ("b", 1.0, None)], [True, True], None, ["acc"], id="w1-nan"),
         ],
     )
     def test_builtin_metric_aggregation_matches_main_except_reviewed_changes(
         self, clients, accepted, metrics, non_finite
     ):
-        """Test shape checks and weights follow main; only reviewed changes (here non_finite_metric_keys) differ."""
+        """Test shape checks and weight validation follow main; only non_finite_metric_keys is added."""
         controller = FedAvg(num_clients=2, aggregation_weights={c: w for c, w, _ in clients if w is not None})
         self._start_builtin_round(controller, 0)
         with patch.object(controller, "warning"):
@@ -995,7 +996,7 @@ class TestFedAvgAggregation:
 
     @pytest.mark.parametrize("first_shape, second_shape", [((), (1,)), ((1,), ()), ((1, 1), ())])
     def test_builtin_one_element_metrics_of_different_shapes_aggregate(self, first_shape, second_shape):
-        """Test one-element tensor metrics of different shapes aggregate to a Python scalar, keeping both clients."""
+        """Test one-element tensor metrics of different shapes aggregate to a 0-d tensor, keeping both clients."""
         torch = pytest.importorskip("torch")
         controller = FedAvg(num_clients=2)
         with patch.object(controller, "warning") as mock_warning:
@@ -1006,8 +1007,8 @@ class TestFedAvgAggregation:
                 )
                 assert accepted is True
             aggr_result = controller._get_aggregated_result()
-        assert aggr_result.metrics == {"accuracy": 0.5}
-        assert type(aggr_result.metrics["accuracy"]) is np.float64
+        accuracy = aggr_result.metrics["accuracy"]
+        assert (accuracy.shape, accuracy.dtype, accuracy.item()) == (torch.Size([]), torch.float32, 0.5)
         mock_warning.assert_not_called()
 
     @pytest.mark.parametrize("first, second", ONE_ELEMENT_DTYPE_PAIRS)
@@ -1039,9 +1040,9 @@ class TestFedAvgAggregation:
                 meta={"client_name": client, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 5000},
             )
             controller._aggregate_one_result(result)
-        metrics = controller._get_aggregated_result().metrics
-        assert type(metrics["loss"]) is np.float64
-        assert metrics == {"loss": 10.0}
+        loss = controller._get_aggregated_result().metrics["loss"]
+        assert (loss.shape, loss.dtype) == (torch.Size([]), torch.float32)
+        assert loss.item() == 10.0
 
     def test_base_fedavg_aggregate_fn_filters_non_aggregatable_metrics(self):
         """Test BaseFedAvg.aggregate_fn skips unsupported metrics without failing."""
@@ -1138,50 +1139,13 @@ class TestFedAvgAggregation:
             pytest.param((np.array([math.nan]), np.array([math.nan])), id="all-nan-arrays"),
         ],
     )
-    def test_subclass_reading_all_non_finite_target_from_aggregate_fn_behaves_as_on_main(self, values):
-        """A BaseFedAvg subclass whose should_stop reads metrics[key] still finds a key reported only as NaN/inf."""
-
-        class IndexingFedAvg(_TestBaseFedAvg):
-            def should_stop(self, metrics=None, stop_condition=None):
-                key, target, op_fn = stop_condition
-                return op_fn(metrics[key], target)
-
+    def test_aggregate_fn_drops_key_reported_only_as_non_finite(self, values):
+        """aggregate_fn leaves out a key that no client reported with a finite value."""
         results = [self._client_result(c, {"accuracy": v, "loss": 0.5}) for c, v in zip(("site-1", "site-2"), values)]
-        metrics = BaseFedAvg.aggregate_fn(results).metrics
-        expected = values[0] * 0.5 + values[1] * 0.5  # main averages the non-finite values in their own type
-        assert type(metrics["accuracy"]) is type(expected)
-        assert np.array_equal(metrics["accuracy"], expected, equal_nan=True)
-        assert metrics["loss"] == 0.5
-        stop = IndexingFedAvg(num_clients=2).should_stop(metrics, ("accuracy", 0.9, lambda a, b: bool(np.all(a >= b))))
-        assert stop is bool(np.all(expected >= 0.9))
-
-    @pytest.mark.parametrize(
-        "value",
-        [math.nan, -math.inf, np.float32("inf"), np.array([math.nan])],
-        ids=["nan", "neg-inf", "float32-inf", "array-nan"],
-    )
-    def test_custom_aggregator_filter_without_non_finite_keys_keeps_value_as_on_main(self, value):
-        """A custom aggregator calling filter_aggregatable_metrics without non_finite_keys still gets NaN/inf values."""
-        from nvflare.app_common.aggregators.weighted_aggregation_helper import (
-            WeightedAggregationHelper,
-            filter_aggregatable_metrics,
-        )
-
-        skipped = []
-        helper = WeightedAggregationHelper()
-        for site, metric in (("site-1", value), ("site-2", 0.5)):
-            filtered = filter_aggregatable_metrics({"accuracy": metric}, warn_skipped=lambda k, t: skipped.append(k))
-            assert list(filtered) == ["accuracy"]
-            helper.add(filtered, 1.0, site, 0)
-        aggregated = np.asarray(helper.get_result()["accuracy"]).item()
-        assert np.array_equal(aggregated, np.asarray(value).item() * 0.5 + 0.25, equal_nan=True)
-        assert skipped == []
+        assert BaseFedAvg.aggregate_fn(results).metrics == {"loss": 0.5}
 
     def test_aggregate_fl_model_metrics_warns_about_skipped_non_finite_values(self, caplog):
-        """Test the shared metric helper used by aggregate_fn, Scaffold and LR FedAvg warns when it skips NaN/inf.
-
-        A key without any finite value is not skipped (it averages to NaN, as on main), so it is not warned about.
-        """
+        """Test the shared metric helper used by aggregate_fn, Scaffold and LR FedAvg warns when it skips NaN/inf."""
         from nvflare.app_common.workflows.base_fedavg import _aggregate_fl_model_metrics
 
         results = [
@@ -1190,10 +1154,13 @@ class TestFedAvgAggregation:
         ]
         with caplog.at_level("WARNING", logger="nvflare.app_common.workflows.base_fedavg"):
             aggregated = _aggregate_fl_model_metrics(results)
-        assert aggregated == {"acc": 0.5, "loss": 0.3, "auc": pytest.approx(math.nan, nan_ok=True)}
+        assert aggregated == {"acc": 0.5, "loss": 0.3}
         assert [r.getMessage() for r in caplog.records if r.name == "nvflare.app_common.workflows.base_fedavg"] == [
+            "Skipping non-finite value of metric 'auc' from client 'site-1'.",
             "Skipping non-finite value of metric 'loss' from client 'site-1'.",
+            "Skipping non-finite value of metric 'auc' from client 'site-2'.",
             "Skipping non-finite value of metric 'loss' from client 'site-2'.",
+            "Skipping non-finite value of metric 'auc' from client 'site-3'.",
         ]
 
     @pytest.mark.parametrize("first, second", [(0.5, np.ones(2)), (np.ones(2), 0.5)])
@@ -3028,6 +2995,22 @@ class TestZeroStepResults:
         model = FLModel(params={"w": np.array([5.0])}, params_type=ParamsType.FULL, meta={})
         assert FLModelUtils.update_model(model, aggr_result).params["w"] == pytest.approx([5.0])
 
+    @pytest.mark.parametrize("second_weight", [0.0, 1.0])
+    def test_streaming_skips_zero_configured_site_weight(self, second_weight):
+        controller = _streaming_fedavg()
+        controller.aggregation_weights = {"site-1": 0.0, "site-2": second_weight}
+        assert controller._aggregate_one_result(_steps_result("site-1", 100.0, 1)) is False
+        assert controller._aggregate_one_result(_steps_result("site-2", 2.0, 1)) is bool(second_weight)
+        result = controller._get_aggregated_result()
+
+        if second_weight:
+            assert result.params["w"] == pytest.approx([2.0])
+            assert result.meta["nr_aggregated"] == 1
+        else:
+            initial = FLModel(params={"w": np.array([5.0])})
+            assert FLModelUtils.update_model(initial, result).params["w"] == pytest.approx([5.0])
+            assert result.meta["nr_aggregated"] == 0
+
     def test_streaming_missing_steps_keeps_weight_one(self):
         controller = _streaming_fedavg()
         controller._aggregate_one_result(_steps_result("site-1", 1.0, None))
@@ -3308,6 +3291,39 @@ def _wire_controller(controller, replies, model):
     controller.broadcast_and_wait = broadcast_and_wait
     controller.broadcast = broadcast_and_wait
     return controller
+
+
+@pytest.mark.parametrize("workflow", ["scaffold", "fedavg-lr"])
+def test_batch_workflow_reports_the_original_validation_failure(workflow):
+    from nvflare.app_common.workflows.lr.fedavg import FedAvgLR
+    from nvflare.app_common.workflows.scaffold import Scaffold
+
+    initial = FLModel(params={"w": np.array([9.0])})
+    if workflow == "scaffold":
+        controller = Scaffold(num_clients=2, num_rounds=1, persistor_id="")
+        controller.model = initial
+        controller._global_ctrl_weights = {"w": np.zeros(1)}
+        updates = [
+            FLModel(params={"w": np.array([value])}, meta={AlgorithmConstants.SCAFFOLD_CTRL_DIFF: {"w": np.ones(1)}})
+            for value in (2.0, float("nan"))
+        ]
+    else:
+        controller = FedAvgLR(num_clients=2, num_rounds=1, damping_factor=0.5, epsilon=1.0, n_features=1)
+        updates = [
+            FLModel(params={"gradient": np.array([value]), "hessian": np.ones((1, 1))}) for value in (2.0, float("nan"))
+        ]
+    _wire_controller(controller, [FLModelUtils.to_shareable(result) for result in updates], initial)
+    controller.panic = MagicMock()
+    controller.update_model = MagicMock()
+
+    controller.control_flow(controller.abort_signal, controller.fl_ctx)
+
+    controller.panic.assert_called_once()
+    assert "input contains nonfinite values" in controller.panic.call_args.args[0]
+    controller.update_model.assert_not_called()
+    controller.save_model.assert_not_called()
+    if workflow == "fedavg-lr":
+        assert controller.aggregator.get_len() == 0
 
 
 class TestServerOwnedZeroStepDecision:

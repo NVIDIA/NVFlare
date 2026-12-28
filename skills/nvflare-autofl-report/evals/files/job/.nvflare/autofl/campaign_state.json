@@ -1,0 +1,50 @@
+{
+  "abandoned_candidates": 0,
+  "accounting_instruction": "Run every candidate training, parameter update, or metric-based screening through this runner. Real candidate crashes and crash replays count; expanding the candidate cap requires explicit user approval.",
+  "agent_instruction": "Final report is allowed because authoritative campaign state reached a stop condition. Finalize results.tsv, progress.png, and the refreshed autofl_report.md, then produce a final answer summarizing baseline vs best score with metric source, failures, friction, commands, and absolute artifact paths.",
+  "baseline_score": 0.6875,
+  "baseline_status": "complete",
+  "best_candidate": "learn_bias",
+  "best_score": 0.9375,
+  "best_source_sha256": "fddf426ccc83367c6cbd1a41e2b0f727c56b10a8674efb7433d7629d98e21845",
+  "candidate_attempts": 2,
+  "candidate_cap": 2,
+  "candidate_cap_source": "explicit",
+  "decision": "stop",
+  "exploration_batch": {
+    "completed": 2,
+    "completion_index": null,
+    "event_index": 1,
+    "literature_event_id": "lit-0001",
+    "required": 3
+  },
+  "final_response_allowed": true,
+  "improvement": 0.25,
+  "mode": "max",
+  "next_action": "final_report",
+  "pending_candidate_manifest": null,
+  "pending_candidates": 0,
+  "plateau": {
+    "available": true,
+    "best_name": "learn_bias",
+    "best_score": 0.9375,
+    "best_scored_index": 1,
+    "last_batch_completion_index": -1,
+    "last_literature_event_index": 1,
+    "min_delta": 0.0005,
+    "recommendation": "continue",
+    "reset_row_index": 3,
+    "scored_since_reset": 0,
+    "threshold": 8
+  },
+  "reason": "manual_stop_file",
+  "remaining_candidates": 0,
+  "required_exploration": null,
+  "results": "results.tsv",
+  "schema_version": "nvflare.autofl.campaign_state.v1",
+  "scored_attempts": 2,
+  "stop_files": [
+    "STOP_AUTOFL"
+  ],
+  "updated_at": "2026-12-14T20:42:19Z"
+}

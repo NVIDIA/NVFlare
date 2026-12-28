@@ -46,6 +46,20 @@ LEGACY_CPU_TEE_ALIASES = {
 }
 
 
+def cpu_appraisal_evidence(appraisal):
+    """Read CPU evidence from a signature-verified Trustee appraisal."""
+    if "ear_attester_claims" not in appraisal:
+        return appraisal["ear.veraison.annotated-evidence"]
+    attester = appraisal["ear_attester_claims"]
+    evidence = {attester["tee"]: attester["claims"]}
+    if "init_data" in attester:
+        evidence["init_data"] = attester["init_data"]
+    verifier = appraisal.get("ear_verifier_claims", {})
+    if "runtime_data" in verifier:
+        evidence["runtime_data_claims"] = verifier["runtime_data"]
+    return evidence
+
+
 def normalize_cpu_tee(cpu_tee):
     """Return the public CPU TEE name while accepting 2.9 upgrade aliases."""
 

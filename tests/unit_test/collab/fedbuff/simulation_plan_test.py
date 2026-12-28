@@ -149,3 +149,38 @@ def test_ordered_plan_rejects_invalid_event_sequences(change, error):
         events.append({"virtual_time": 3, "assignment_id": 1, "phase": "train"})
     with pytest.raises(ValueError, match=error):
         validate_simulation_plan(plan)
+
+
+@pytest.mark.parametrize(
+    ("async_plan", "error"),
+    [
+        ({"logical_sequence": ["a", "b"], "arrival_sequence": [0, 1], "train_seeds": None}, "train_seeds"),
+        ({"logical_sequence": ["a", "b"], "arrival_sequence": [0, 1], "base_versions": None}, "base_versions"),
+        ({"logical_sequence": ["a", "b"], "arrival_sequence": [0, 1], "physical_sites": None}, "physical_sites"),
+        ({"logical_sequence": ["a", "b"], "arrival_sequence": [0, 1], "retain_artifacts": None}, "retain_artifacts"),
+        ({"logical_sequence": ["a", "b"], "arrival_sequence": None}, "arrival_sequence"),
+        ({"logical_sequence": ["a", "b"], "timing": None}, "timing requires"),
+        (
+            {
+                "logical_sequence": ["a", "b"],
+                "arrival_sequence": None,
+                "timing": {
+                    "starts": [0, 0],
+                    "delays": [
+                        {"download": 1, "train": 1, "upload": 1},
+                        {"download": 1, "train": 1, "upload": 1},
+                    ],
+                    "horizon": 5,
+                },
+            },
+            "exactly one of arrival_sequence or timing",
+        ),
+        (
+            {"logical_sequence": ["a", "b"], "arrival_sequence": [0, 1], "timing": None},
+            "exactly one of arrival_sequence or timing",
+        ),
+    ],
+)
+def test_async_plan_rejects_explicit_none_optional_and_exclusive_keys(async_plan, error):
+    with pytest.raises(ValueError, match=error):
+        validate_simulation_plan({"format_version": 1, ASYNC_EXECUTION: async_plan})

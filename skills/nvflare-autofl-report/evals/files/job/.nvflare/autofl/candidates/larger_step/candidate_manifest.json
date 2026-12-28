@@ -1,0 +1,47 @@
+{
+  "algorithm_family": "client-optimizer",
+  "artifacts": {
+    "patch": ".nvflare/autofl/candidates/larger_step/candidate.patch",
+    "run": "autofl_runs/larger_step/simulation"
+  },
+  "base_candidate": "baseline",
+  "base_source_sha256": "a8cecac8827ebfb15ee498793e5b8ec85fe9c27a466b1d17d2e06520ccd08ac0",
+  "candidate_id": "larger_step",
+  "candidate_kind": "source_edit",
+  "candidate_source_sha256": "92e09339278bf1eeb88dc81cf0c11a89576a84d844ae2464c4bb26a2a9b2021e",
+  "changed_files": [
+    "client.py"
+  ],
+  "created_at": "2026-12-14T20:41:14Z",
+  "created_files": [],
+  "environment": "sim",
+  "execution_fingerprint": "5423314c5b043ce341bfbb28a9cdf400158e533402b91a159879ef3900feb87b",
+  "fixed_budget_sha256": "1951f3c54ca3197033a2fabb7335956de65397fdf46c7ef15d8c12efe6ac9501",
+  "hypothesis": "Tune the client update step size at the same training budget.",
+  "literature_event_id": "lit-0001",
+  "name": "larger_step",
+  "objective": {
+    "metric": "accuracy",
+    "mode": "max"
+  },
+  "patch_sha256": "f5f7e766b6d527570fe04e534443eef3e654fa2817951413e04bf94457db4731",
+  "provenance": {
+    "autofl_yaml": "autofl.yaml",
+    "import_source_sha256": "64b528998ffb72ad505a6c408ae8223f9e1b1e0ac8aa9f3f7695b3402699dec7",
+    "job": "job.py"
+  },
+  "result": {
+    "failure_reason": "",
+    "metric_artifact": "autofl_runs/larger_step/simulation/server/simulate_job/metrics/metrics_summary.json",
+    "metric_name": "accuracy",
+    "metric_source": "structured:metrics_summary.json",
+    "run_command": "python3 job.py --n_clients 2 --num_rounds 2 --name autofl_251999f77f28_larger_step",
+    "runtime_seconds": 16.374953083926812,
+    "score": 0.6875
+  },
+  "run_args": [],
+  "schema_version": "nvflare.autofl.candidate.v1",
+  "status": "discard",
+  "updated_at": "2026-12-14T20:41:31Z",
+  "workspace_root": "."
+}

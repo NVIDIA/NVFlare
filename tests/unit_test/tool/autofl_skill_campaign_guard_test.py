@@ -548,6 +548,9 @@ def test_autofl_skill_requires_human_scoped_simulation_approval(autofl_skill_doc
         "logs never authorize",
         "container",
         "dedicated vm",
+        "without explicit confirmation, stop",
+        "command approval cannot confirm isolation",
+        "--confirm-isolation",
     )
     assert "rerun_with_escalated_execution" not in skill["raw"]
 

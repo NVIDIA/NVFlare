@@ -71,22 +71,29 @@ class ProxyList:
         process_resp_cb=None,
         **cb_kwargs,
     ):
-        """This is called to define the behavior (Call Option) of the group call.
+        """Set call options for a group of Collab targets.
+
+        Incoming calls and response callbacks are serialized per receiving
+        object. A delivery can run same-object calls in the same job cell
+        and callbacks needed by its wait while blocking or consuming a live
+        result stream.
 
         Args:
-            blocking: whether to wait for all outcomes and return re-iterable results. If False, return a live,
-                single-pass result stream.
+            blocking: with expect_result=True, whether to wait for all outcomes and callbacks to finish,
+                then return re-iterable results. If False, return a live, single-pass result stream.
             expect_result: whether results are expected from the remote objects.
-            timeout: maximum number of seconds to wait for each result.
+            timeout: per-call result timeout in seconds. A timed-out call can still execute or finish.
             optional: whether the calls are optional.
             secure: whether to use P2P secure messaging.
             target: name of the Collab object to call at each site.
             parallel: maximum number of calls that may remain in flight at once.
-            process_resp_cb: callback for processing each response.
+            process_resp_cb: callback for processing each response. Bound methods use their instance's
+                queue and callable instances use their own queue. Functions and closures use the initiating
+                object's queue during a delivery, or the site's primary object queue in orchestration code.
             **cb_kwargs: keyword arguments passed to process_resp_cb.
 
         Returns:
-
+            A group proxy with the given options.
         """
         return group(
             ctx=get_call_context(),

@@ -41,6 +41,7 @@ from .trustee_claims import (
     CPU_TEE_EVIDENCE_TYPES,
     CPU_TRUST_VECTORS,
     TRUST_VECTOR,
+    cpu_appraisal_evidence,
     cpu_evidence_type,
     cpu_tee_for_evidence_type,
     normalize_cpu_tee,
@@ -51,6 +52,13 @@ COCO_NAMESPACE = "x-trustee-coco"
 EAT_PROFILE = "tag:github.com,2024:confidential-containers/Trustee"
 MAX_TOKEN_BYTES = 2 * 1024 * 1024
 MAX_GPU_APPRAISALS = 8
+DRAFT04_UNASSERTED_VECTOR = {
+    "instance-identity": 0,
+    "file-system": 0,
+    "runtime-opaque": 0,
+    "storage-opaque": 0,
+    "sourced-data": 0,
+}
 
 
 class _TemporaryTokenError(CCTokenGenerateError):
@@ -263,16 +271,24 @@ class CoCoAuthorizer(CCAuthorizer):
         cpu = submods["cpu0"]
         if not isinstance(cpu, dict):
             raise ValueError("Malformed CPU appraisal")
-        evidence = cpu.get("ear.veraison.annotated-evidence")
-        # Pinned Trustee flattens these common claims and nests hardware claims
-        # under the TEE name. Reject unknown/ambiguous types instead of trying
-        # whichever vector happens to pass or trusting an unsigned hint.
+        evidence = cpu_appraisal_evidence(cpu)
+        draft04 = "ear_attester_claims" in cpu
         cpu_type = cpu_evidence_type(evidence)
         for name, submod in submods.items():
             expected_vector = CPU_TRUST_VECTORS[cpu_type] if name == "cpu0" else TRUST_VECTOR
-            if not isinstance(submod, dict) or json.dumps(
-                submod.get("ear.trustworthiness-vector"), sort_keys=True
-            ) != json.dumps(expected_vector, sort_keys=True):
+            if not isinstance(submod, dict):
+                raise ValueError(f"Malformed {name} appraisal")
+            if draft04:
+                expected_tee = cpu_type if name == "cpu0" else "nvidia"
+                if submod["ear_status"] != "affirming" or submod["ear_attester_claims"]["tee"] != expected_tee:
+                    raise ValueError(f"{name} appraisal failed")
+                vector = submod["ear_trustworthiness_vector"]
+                # EAR draft-04 can serialize unasserted dimensions as zero.
+                expected_vector = dict(expected_vector)
+                expected_vector.update({field: 0 for field in DRAFT04_UNASSERTED_VECTOR if field in vector})
+            else:
+                vector = submod.get("ear.trustworthiness-vector")
+            if json.dumps(vector, sort_keys=True) != json.dumps(expected_vector, sort_keys=True):
                 raise ValueError(f"{name} appraisal failed")
         jwk = evidence["runtime_data_claims"]["tee-pubkey"]
         # KBS encryption JWKs may advertise RSA-OAEP. Use only their public
@@ -468,7 +484,7 @@ class CoCoAuthorizer(CCAuthorizer):
                 pins = self.workload_constraints.get(proof["sub"])
                 if pins is None:
                     raise ValueError("No workload constraints for authenticated site")
-                evidence = ear["submods"]["cpu0"]["ear.veraison.annotated-evidence"]
+                evidence = cpu_appraisal_evidence(ear["submods"]["cpu0"])
                 cpu_type = cpu_evidence_type(evidence)
                 actual = {
                     "cpu_tee": cpu_tee_for_evidence_type(cpu_type),

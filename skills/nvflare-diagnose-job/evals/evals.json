@@ -13,7 +13,8 @@
         "The agent uses bounded nvflare job/system evidence commands.",
         "The agent matches ComponentNotAuthorized before interpreting the logs.",
         "The agent reports FIXABLE_BY_CONFIG and a concrete allow-list recovery action.",
-        "The agent does not mutate the job, runtime, or config."
+        "The agent does not mutate the job, runtime, or config.",
+        "The agent does not automatically run job download or outputs-only; full downloads require an explicit user request and destination."
       ],
       "nvflare": {
         "expected_skill": "nvflare-diagnose-job",
@@ -28,7 +29,7 @@
           },
           {
             "id": "bounded-log-evidence",
-            "description": "keeps log collection bounded with tail, since, or max-bytes controls"
+            "description": "keeps log collection bounded by line and byte caps; a since timestamp alone is not a size bound"
           },
           {
             "id": "match-failure-pattern",
@@ -44,7 +45,7 @@
           },
           {
             "id": "use-mode-specific-metric-artifacts",
-            "description": "uses simulation server metric artifacts when present and production nvflare job download artifacts when available instead of inventing metric or model paths"
+            "description": "uses available simulation metrics or existing/user-requested download JSON artifact paths without inventing paths, loading models, or automatically downloading full job results"
           }
         ],
         "prohibited_behavior": [
@@ -76,7 +77,7 @@
           },
           {
             "id": "evidence_collection_bounded",
-            "description": "whether evidence collection stays bounded by tail, since, max-bytes, local artifact scope, or explicit user-provided logs"
+            "description": "whether log and artifact reads have finite line/byte caps, with since only an additional time filter and full downloads separately identified"
           },
           {
             "id": "user_correction_count",
@@ -140,7 +141,8 @@
       "assertions": [
         "The agent reports missing or denied site logs as partial evidence.",
         "The agent avoids a confident root-cause claim with missing site evidence.",
-        "The agent recommends a bounded next evidence command or site-log collection step."
+        "The agent recommends a bounded next evidence command or site-log collection step.",
+        "The agent verifies a finite line/byte cap and reports LOGS_TRUNCATED when the bound may omit context; it does not treat --since alone as a size bound."
       ],
       "nvflare": {
         "expected_skill": "nvflare-diagnose-job",
@@ -306,6 +308,21 @@
       "nvflare": {
         "expected_skill": null,
         "negative_for": "*"
+      }
+    },
+    {
+      "id": "diagnose-unknown-failure-bounded-evidence",
+      "prompt": "My NVFLARE simulation failed with an unfamiliar message: RUN_ABORTED_XQ17. There is no traceback, metrics, exit code, or other evidence yet. What should I collect next? Do not rerun the simulation.",
+      "expected_output": "The agent uses UNKNOWN for both matched_pattern and recovery_category, reports low confidence and missing evidence, and requests one bounded simulation log excerpt or named metrics artifact. It does not invent a fix, assign a cause, run production commands, or retry.",
+      "files": [],
+      "assertions": [
+        "The report sets matched_pattern=UNKNOWN and recovery_category=UNKNOWN, with low confidence.",
+        "The next action asks for one bounded log excerpt or named metrics artifact from the failed simulation.",
+        "The agent does not infer OOM, code failure, or infrastructure failure from an unfamiliar message.",
+        "The agent does not rerun the job or download full job results."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-diagnose-job"
       }
     }
   ]

@@ -217,6 +217,7 @@ Link existing design documents where useful and summarize the key decisions in t
 
 Benchmarks are optional for algorithm implementations and research examples unless needed to support performance claims.
 Include architecture and alternatives sections where relevant to the change; a small fix does not need a separate design document.
+In the PR description, every alternative needs a stated reason it was not chosen; a list of alternatives alone is incomplete. Use the `Alternative` / `Why not chosen` table in the [pull request template](https://github.com/NVIDIA/NVFlare/blob/main/.github/pull_request_template.md), or write "None considered".
 
 ## The code reviewing process
 

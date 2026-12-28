@@ -28,6 +28,7 @@ from safetensors.torch import load, load_file, save, save_file
 import nvflare.app_opt.pt.disk_fedavg_components as disk
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
+from nvflare.apis.dxo import from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, FLMetaKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
@@ -36,7 +37,7 @@ from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
-from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
+from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError, AggregationValidationError
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
@@ -45,6 +46,7 @@ from nvflare.app_common.utils.tensor_disk_offload_context import (
     _TENSOR_DISK_OFFLOAD_CONTEXT,
     _TENSOR_DISK_OFFLOAD_ROOT_DIR,
 )
+from nvflare.app_common.workflows.base_fedavg import _keeps_model
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
 from nvflare.app_opt.pt.decomposers import TensorDecomposer
@@ -143,10 +145,43 @@ def test_zero_step_contribution_with_disjoint_key_is_skipped(tmp_path):
     assert result.params["a"].materialize().item() == 2.0
 
 
+@pytest.mark.parametrize("ignored_metrics", [None, {"loss": 100.0}], ids=["no-metrics", "with-metrics"])
+def test_zero_configured_weight_discards_disk_contribution(tmp_path, ignored_metrics):
+    aggr = aggregator(tmp_path, aggregation_weights={"excluded": 0})
+    accepted = refs(tmp_path, "accepted", {"w": torch.tensor([2.0])})
+    excluded = refs(tmp_path, "excluded", {"w": torch.tensor([100.0]), "extra": torch.tensor([999.0])})
+    aggr.accept_model(model(accepted, metrics={"loss": 2.0}))
+    assert aggr.accept_model(model(excluded, client="excluded", metrics=ignored_metrics)) is False
+    assert not (tmp_path / "excluded").exists()
+
+    result = aggr.aggregate_model()
+    assert set(result.params) == {"w"}
+    torch.testing.assert_close(result.params["w"].materialize(), torch.tensor([2.0]))
+    assert result.metrics == {"loss": 2.0}
+    assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["contributors"] == ["site-1"]
+
+
+def test_disk_all_zero_configured_weights_keep_the_global_model(tmp_path):
+    aggr = aggregator(tmp_path, aggregation_weights={"site-1": 0, "site-2": 0})
+    base = refs(tmp_path, "initial", {"w": torch.tensor([9.0])}, owned=False)
+    aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base, {}), private=True, sticky=True)
+    for site in ("site-1", "site-2"):
+        params = refs(tmp_path, site, {"w": torch.tensor([100.0])})
+        assert aggr.accept_model(model(params, client=site, metrics={"loss": 99.0})) is False
+        assert not (tmp_path / site).exists()
+
+    result = aggr.aggregate_model()
+    assert _keeps_model(result)
+    assert not (tmp_path / disk.CURRENT_MODEL).exists()
+    torch.testing.assert_close(base["w"].materialize(), torch.tensor([9.0]))
+    assert result.metrics is None
+    assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["accepted_contributions"] == 0
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("kind", [ParamsType.FULL, ParamsType.DIFF])
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-def test_matches_existing_fedavg_rounding(tmp_path, dtype, kind, order):
+def test_matches_fedavg_parameter_rounding(tmp_path, dtype, kind, order):
     aggr = aggregator(tmp_path, aggregation_weights={"site-2": 3.0})
     generator = torch.Generator().manual_seed(731)
     values = [torch.randn(1024, generator=generator).to(dtype) for _ in range(3)]
@@ -155,9 +190,10 @@ def test_matches_existing_fedavg_rounding(tmp_path, dtype, kind, order):
     for i in order:
         aggr.accept_model(model(refs(tmp_path, str(i), {"w": values[i]}), client=f"site-{i + 1}", steps=2, kind=kind))
     weights = [2.0, 6.0]
-    expected = values[order[0]].mul(weights[order[0]])
-    expected.add_(values[order[1]], alpha=weights[order[1]])
-    expected.div_(sum(weights))
+    inputs = [value.float() for value in values[:2]] if dtype == torch.float16 else values[:2]
+    expected = inputs[order[0]].mul(weights[order[0]])
+    expected.add_(inputs[order[1]], alpha=weights[order[1]])
+    expected = expected.div_(sum(weights)).to(dtype)
     if kind == ParamsType.DIFF:
         expected = values[2] + expected
     tensor = aggr.aggregate_model().params["w"].materialize()
@@ -225,6 +261,108 @@ def test_invalid_contribution_releases_refs_without_publication(tmp_path, bad):
     assert not (tmp_path / disk.CURRENT_MODEL).exists()
     assert not (tmp_path / (disk.CURRENT_MODEL + ".next")).exists()
     assert not any((tmp_path / name).exists() for name in ("one", "bad"))
+
+
+@pytest.mark.parametrize("owned", [True, False], ids=["owned-files", "retained-files"])
+def test_metric_shape_error_rejects_the_entire_disk_round(tmp_path, owned):
+    aggr = aggregator(tmp_path)
+    accepted = refs(tmp_path, "accepted", {"w": torch.tensor([2.0])})
+    rejected = refs(tmp_path, "rejected", {"w": torch.tensor([100.0]), "extra": torch.tensor([7.0])}, owned=owned)
+    aggr.accept_model(model(accepted, metrics={"loss": torch.tensor([2.0, 3.0])}))
+    with pytest.raises(AggregationValidationError, match="Shape mismatch.*loss"):
+        aggr.accept_model(model(rejected, client="site-2", metrics={"accuracy": 1.0, "loss": torch.tensor([4.0])}))
+    assert (tmp_path / "rejected").exists() is (not owned)
+    assert len(aggr._contributions) == 1
+
+    with pytest.raises(AggregationValidationError, match="refusing to publish"):
+        aggr.aggregate_model()
+    assert not (tmp_path / disk.CURRENT_MODEL).exists()
+    assert not (tmp_path / "accepted").exists()
+
+
+@pytest.mark.parametrize("bad_metric", [float("nan"), torch.tensor([1.0, float("nan")])], ids=["scalar", "array"])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("missing_metrics", [False, True])
+def test_disk_nonfinite_metric_does_not_disqualify_model(tmp_path, bad_metric, order, missing_metrics):
+    aggr = aggregator(tmp_path)
+    rows = [(2.0, None if missing_metrics else {"loss": 2.0}), (100.0, {"loss": bad_metric})]
+    for index in order:
+        value, metrics = rows[index]
+        site = f"site-{index + 1}"
+        params = refs(tmp_path, site, {"w": torch.tensor([value])})
+        assert aggr.accept_model(model(params, client=site, metrics=metrics)) is not False
+
+    result = aggr.aggregate_model()
+    torch.testing.assert_close(load_file(tmp_path / disk.CURRENT_MODEL)["w"], torch.tensor([51.0]))
+    assert result.metrics == (None if missing_metrics else {"loss": 2.0})
+    assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["contributors"] == ["site-1", "site-2"]
+
+
+@pytest.mark.parametrize(
+    "loss, expected",
+    [
+        (torch.tensor(100.0, dtype=torch.float16), torch.tensor(100.0)),
+        (torch.tensor([100.0, 50.0], dtype=torch.float16), torch.tensor([100.0, 50.0])),
+        (torch.tensor([1e307], dtype=torch.float64), None),
+    ],
+    ids=["scalar-fp16", "vector-fp16", "overflow-fp64"],
+)
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("missing_metrics", [False, True])
+def test_disk_metric_overflow_keeps_valid_model_and_other_metrics(tmp_path, loss, expected, order, missing_metrics):
+    aggr = aggregator(tmp_path)
+    rows = [(2.0, None if missing_metrics else {"accuracy": 0.5}), (100.0, {"loss": loss, "score": 1.0})]
+    for index in order:
+        value, metrics = rows[index]
+        site = f"site-{index + 1}"
+        params = refs(tmp_path, site, {"w": torch.tensor([value])})
+        assert aggr.accept_model(model(params, client=site, metrics=metrics, steps=1000)) is not False
+
+    result = aggr.aggregate_model()
+    torch.testing.assert_close(load_file(tmp_path / disk.CURRENT_MODEL)["w"], torch.tensor([51.0]))
+    if missing_metrics:
+        assert result.metrics is None
+    else:
+        assert result.metrics["accuracy"] == 0.5
+        assert result.metrics["score"] == 1.0
+        if expected is None:
+            assert "loss" not in result.metrics
+        else:
+            torch.testing.assert_close(result.metrics["loss"], expected)
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_disk_fedavg_normalizes_fp16_parameter_sum_before_casting(tmp_path, order):
+    aggr = aggregator(tmp_path)
+    for index in order:
+        site = f"site-{index + 1}"
+        params = refs(tmp_path, site, {"w": torch.tensor([0.5 + index], dtype=torch.float16)})
+        assert aggr.accept_model(model(params, client=site, steps=40_000)) is not False
+
+    aggr.aggregate_model()
+    torch.testing.assert_close(load_file(tmp_path / disk.CURRENT_MODEL)["w"], torch.tensor([1.0], dtype=torch.float16))
+    stats = aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)
+    assert stats["contributors"] == ["site-1", "site-2"]
+
+
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_disk_shareable_rejection_cannot_publish_partial_model(tmp_path, bad_first):
+    aggr = aggregator(tmp_path, aggregation_weights={"bad": -1.0})
+    current = tmp_path / disk.CURRENT_MODEL
+    save_file({"w": torch.tensor([9.0])}, current)
+    before = current.read_bytes()
+    clients = ["valid", "bad"]
+    if bad_first:
+        clients.reverse()
+    for client in clients:
+        params = refs(tmp_path, client, {"w": torch.tensor([2.0])})
+        shareable = FLModelUtils.to_shareable(model(params, client=client))
+        assert aggr.accept(shareable, aggr.fl_ctx) is (client == "valid")
+    assert not (tmp_path / "bad").exists()
+    with pytest.raises(AggregationValidationError, match="refusing to publish"):
+        aggr.aggregate(aggr.fl_ctx)
+    assert current.read_bytes() == before
+    assert not (tmp_path / (disk.CURRENT_MODEL + ".next")).exists()
 
 
 @pytest.mark.parametrize("dtype", [torch.int64, torch.bool])
@@ -463,6 +601,13 @@ def test_existing_controller_runs_multiple_diff_rounds_and_stopping(tmp_path, st
     assert saved == (1.0 if stop_cond else 3.0)
     if stop_cond:
         assert load_file(tmp_path / disk.CURRENT_MODEL)["w"].item() == 2.0
+    # The last round can differ from the best checkpoint retained by early stopping.
+    evaluation = disk.DiskFedAvgFinalEval()
+    evaluation._locate_server_models(ctx)
+    name = "SRV_" + (disk.CURRENT_MODEL if stop_cond else disk.SAVED_MODEL)
+    assert list(evaluation._server_models) == [name]
+    final = evaluation._load_validation_content(name, None, ctx)
+    assert final.data["w"].materialize().item() == (2.0 if stop_cond else 3.0)
     assert AppEventType.AFTER_AGGREGATION in events
     assert AppEventType.AFTER_LEARNABLE_PERSIST in events
 
@@ -505,15 +650,26 @@ def test_existing_controller_keeps_saved_model_when_every_site_reports_zero_step
     assert not (tmp_path / "1-site-2").exists()
 
 
-def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path):
-    save_file({"w": torch.zeros(1)}, tmp_path / "initial.safetensors")
+@pytest.mark.parametrize("steps", [0, 1], ids=["zero-steps", "zero-configured-weight"])
+@pytest.mark.parametrize("sharded", [False, True], ids=["single-checkpoint", "sharded-checkpoint"])
+def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path, steps, sharded):
+    initial_weights = {"w": torch.zeros(1), "b": torch.ones(1)}
+    if sharded:
+        initial = tmp_path / "model.safetensors.index.json"
+        weight_map = {"w": "one.safetensors", "b": "two.safetensors"}
+        for key, shard in weight_map.items():
+            save_file({key: initial_weights[key]}, tmp_path / shard)
+        initial.write_text(json.dumps({"weight_map": weight_map}))
+    else:
+        initial = tmp_path / "initial.safetensors"
+        save_file(initial_weights, initial)
     ctx = context(tmp_path)
-    aggr = disk.DiskFedAvgAggregator()
+    aggr = disk.DiskFedAvgAggregator(aggregation_weights={"site-1": 0.0} if steps else None)
     aggr.fl_ctx = ctx
     ctl = FedAvg(
         num_clients=1, num_rounds=5, aggregator=aggr, stop_cond="loss <= 0", patience=2, enable_tensor_disk_offload=True
     )
-    ctl.persistor = disk.DiskFedAvgPersistor(str(tmp_path / "initial.safetensors"))
+    ctl.persistor = disk.DiskFedAvgPersistor(str(initial))
     ctl.engine = ctx.get_engine()
     ctl.fl_ctx = ctx
     ctl.abort_signal = ctx.get_run_abort_signal()
@@ -533,13 +689,22 @@ def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path):
         task.set_prop(AppConstants.META_DATA, {})
         params = refs(tmp_path, f"{ctl.current_round}-site-1", {"w": torch.ones(1)})
         ct = ClientTask(Client("site-1", "site-1"), task)
-        ct.result = FLModelUtils.to_shareable(model(params, steps=0, kind=ParamsType.DIFF))
+        ct.result = FLModelUtils.to_shareable(model(params, steps=steps, kind=ParamsType.DIFF))
         ctl._process_result(ct, ctx)
 
     ctl.send_model = send
     ctl.run()
 
     assert rounds == [0, 1]
+    assert not (tmp_path / disk.CURRENT_MODEL).exists()
+    assert not (tmp_path / disk.SAVED_MODEL).exists()
+    evaluation = disk.DiskFedAvgFinalEval()
+    assert evaluation._locate_server_models(ctx)
+    name = next(iter(evaluation._server_models))
+    final = evaluation._load_validation_content(name, None, ctx)
+    assert set(final.data) == set(initial_weights)
+    for key, tensor in initial_weights.items():
+        torch.testing.assert_close(final.data[key].materialize(), tensor)
 
 
 def test_scatter_and_gather_keeps_checkpoint_on_all_zero_round(tmp_path):
@@ -696,21 +861,81 @@ def test_disk_recipe_rejects_incompatible_components(tmp_path, kwargs):
         FedAvgRecipe(min_clients=1, train_script="train.py", enable_disk_aggregation=True, **options)
 
 
-@pytest.mark.parametrize("recipe_cls", [FedAvgRecipe, FedProxRecipe])
-def test_disk_recipe_rejects_evaluation_helpers(recipe_cls):
-    from nvflare.recipe.utils import add_cross_site_evaluation, add_final_global_evaluation
+@pytest.mark.parametrize("recipe_cls,selected", [(FedAvgRecipe, None), (FedProxRecipe, ["site-2"])])
+def test_disk_recipe_streams_final_weights_to_selected_clients(tmp_path, recipe_cls, selected, isolated_fobs):
+    from nvflare.recipe import add_cross_site_evaluation, add_final_global_evaluation
 
-    for helper in (add_cross_site_evaluation, add_final_global_evaluation):
-        recipe = recipe_cls(
-            min_clients=1,
-            train_script="train.py",
-            initial_ckpt="/server/model.safetensors",
-            enable_disk_aggregation=True,
-        )
-        with pytest.raises(ValueError, match="enable_disk_aggregation=True"):
-            helper(recipe)
-        assert not getattr(recipe, "_cse_added", False)
-        assert "locator_id" not in recipe._job.comp_ids
+    script = tmp_path / "client.py"
+    script.write_text("pass\n")
+    recipe = recipe_cls(
+        min_clients=2,
+        train_script=str(script),
+        initial_ckpt=str(tmp_path / "initial.safetensors"),
+        enable_disk_aggregation=True,
+    )
+    with pytest.raises(ValueError, match="enable_disk_aggregation=True"):
+        add_cross_site_evaluation(recipe)
+    add_final_global_evaluation(recipe, participating_clients=selected, validation_timeout=42)
+    assert "locator_id" not in recipe._job.comp_ids
+    del recipe._cse_added
+    with pytest.raises(RuntimeError, match="already configured"):
+        add_final_global_evaluation(recipe)
+
+    recipe.export(str(tmp_path / "job"))
+    config = json.loads(next((tmp_path / "job").rglob("config_fed_server.json")).read_text())
+    _, exported = config["workflows"]
+    evaluation = instantiate_class(exported["path"], exported["args"])
+    ctx = context(tmp_path)
+    engine = ctx.get_engine()
+    clients = [Client(name, name) for name in ("site-1", "site-2")]
+    engine.get_clients = lambda: clients
+    engine.get_workspace = lambda: SimpleNamespace(get_run_dir=lambda _: str(tmp_path))
+    evaluation._engine = engine
+    evaluation.broadcast = MagicMock()
+    evaluation.get_num_standing_tasks = lambda: 0
+    evaluation.start_controller(ctx)
+    aggr = disk.DiskFedAvgAggregator()
+    aggr.fl_ctx = ctx
+    aggr.accept_model(model(refs(tmp_path, "client", {"w": torch.tensor([7.0])})))
+    final = make_model_learnable(aggr.aggregate_model().params, {})
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, final)
+    recipe.model_persistor.save_model(final, ctx)
+    evaluation.control_flow(ctx.get_run_abort_signal(), ctx)
+
+    evaluation.broadcast.assert_called_once()
+    sent = evaluation.broadcast.call_args.kwargs
+    assert sent["targets"] == (selected or ["site-1", "site-2"])
+    task = sent["task"]
+    assert task.name == "validate" and task.timeout == 42
+    assert not list((tmp_path / AppConstants.CROSS_VAL_DIR / AppConstants.CROSS_VAL_MODEL_DIR_NAME).iterdir())
+    for name in sent["targets"]:
+        client_task = ClientTask(Client(name, name), task)
+        task.before_task_sent_cb(client_task, ctx)
+        weights = from_shareable(task.data).data
+        assert isinstance(weights["w"], disk._LazyRef)
+        reader = TensorDownloadable(weights, max_chunk_size=1)
+        assert load(reader.produce_item(0))["w"].item() == 7.0
+        reader.release()
+        task.after_task_sent_cb(client_task, ctx)
+
+
+def test_disk_final_evaluation_rejects_untracked_or_missing_checkpoint(tmp_path):
+    ctx = context(tmp_path)
+    evaluation = disk.DiskFedAvgFinalEval()
+    with pytest.raises(ValueError, match="disk-backed global model"):
+        evaluation._locate_server_models(ctx)
+
+    initial = refs(tmp_path, "initial", {"w": torch.zeros(1)})
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(initial, {}))
+    with pytest.raises(ValueError, match="aggregation output"):
+        evaluation._locate_server_models(ctx)
+
+    saved = tmp_path / disk.SAVED_MODEL
+    save_file({"w": torch.ones(1)}, saved)
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(safetensors_refs(str(saved)), {}))
+    saved.unlink()
+    with pytest.raises(FileNotFoundError):
+        evaluation._locate_server_models(ctx)
 
 
 def test_disk_recipe_exports_reconstructable_diff_and_exclusions(tmp_path):
@@ -765,7 +990,7 @@ def test_scatter_and_gather_fails_zero_step_round_with_rejected_nonzero_reply(tm
     sag.control_flow(Signal(), ctx)
 
     sag.system_panic.assert_called_once()
-    assert "no accepted contributions" in sag.system_panic.call_args.args[0]
+    assert "refusing to publish" in sag.system_panic.call_args.args[0]
 
 
 def test_scatter_and_gather_fails_zero_step_round_with_unconvertible_nonzero_reply(tmp_path):
@@ -801,7 +1026,7 @@ def test_scatter_and_gather_fails_zero_step_round_with_unconvertible_nonzero_rep
     sag.control_flow(Signal(), ctx)
 
     sag.system_panic.assert_called_once()
-    assert "no accepted contributions" in sag.system_panic.call_args.args[0]
+    assert "refusing to publish" in sag.system_panic.call_args.args[0]
 
 
 @pytest.mark.parametrize("with_zero_step", [True, False])
@@ -908,7 +1133,7 @@ def test_streamed_single_element_metric_is_aggregated(tmp_path, shape):
         aggr.accept_model(update)
     result = aggr.aggregate_model()
     assert result.metrics == {"accuracy": 0.5, "loss": 3.0}
-    assert type(result.metrics["accuracy"]) is np.float64
+    assert (result.metrics["accuracy"].shape, result.metrics["accuracy"].dtype) == (torch.Size([]), torch.float32)
     assert AppConstants.NON_FINITE_METRIC_KEYS not in result.meta
     aggr.warning.assert_not_called()
 
@@ -1145,7 +1370,11 @@ def test_one_element_metrics_of_different_shapes_aggregate_in_disk_aggregation(
         ("site-1", {"accuracy": torch.full(first_shape, 0.25)}),
         ("site-2", {"accuracy": torch.full(second_shape, 0.75)}),
     ]
-    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics) == ({"accuracy": 0.5}, None, [])
+    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics) == (
+        {"accuracy": ("Tensor", "torch.float32", 0.5)},
+        None,
+        [],
+    )
 
 
 @pytest.mark.parametrize("mode", ["memory", "offload"])
@@ -1153,7 +1382,7 @@ def test_one_element_metrics_of_different_shapes_aggregate_in_disk_aggregation(
 def test_one_element_metrics_of_different_shapes_aggregate_in_builtin_fedavg(tmp_path, mode, first_shape, second_shape):
     accuracies = (torch.full(first_shape, 0.25), torch.full(second_shape, 0.75))
     record = _run_controller(tmp_path / mode, mode, [accuracies], None, None)
-    assert record["aggregates"] == [({"accuracy": 0.5, "loss": 1.0}, None)]
+    assert record["aggregates"] == [({"accuracy": ("Tensor", "torch.float32", 0.5), "loss": 1.0}, None)]
     assert record["warnings"] == []
 
 
@@ -1169,14 +1398,16 @@ def test_one_element_metrics_of_different_shapes_aggregate_in_aggregate_fn(
             results.append(streamed_model(tmp_path, client, {"w": torch.ones(1)}, metrics))
         else:
             results.append(model({"w": torch.ones(1)}, client, metrics=metrics))
-    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"accuracy": 0.5}
+    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"accuracy": ("Tensor", "torch.float32", 0.5)}
 
 
 @pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
 def test_low_precision_metric_at_many_steps_aggregates_in_scalar_precision(tmp_path, mode, dtype):
+    """FP16/BF16 loss 10.0 at 5,000 steps per site is summed in float32, so it neither overflows nor rounds."""
     client_metrics = [(client, {"loss": torch.tensor(10.0, dtype=dtype)}) for client in ("site-1", "site-2")]
-    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics, steps=5000) == ({"loss": 10.0}, None, [])
+    expected = ({"loss": ("Tensor", "torch.float32", 10.0)}, None, [])
+    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics, steps=5000) == expected
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
@@ -1185,7 +1416,7 @@ def test_low_precision_streamed_metric_at_many_steps_aggregates_in_aggregate_fn(
         streamed_model(tmp_path, client, {"w": torch.ones(1)}, {"loss": torch.tensor(10.0, dtype=dtype)}, steps=5000)
         for client in ("site-1", "site-2")
     ]
-    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"loss": 10.0}
+    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"loss": ("Tensor", "torch.float32", 10.0)}
 
 
 @pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])
@@ -1204,12 +1435,16 @@ def test_low_precision_streamed_metric_at_many_steps_aggregates_in_aggregate_fn(
 def test_metric_with_only_zero_weight_finite_values_is_omitted_in_disk_aggregation(
     tmp_path, mode, muted, active, expected_metrics
 ):
+    """The zero-weight client is skipped, so a key whose other values are all non-finite is omitted."""
     client_metrics = [("muted", muted), ("active", active)]
     metrics, non_finite, warnings = _aggregate_metrics(
         tmp_path / mode, mode, client_metrics, aggregation_weights={"muted": 0.0}
     )
     assert (metrics, non_finite) == (expected_metrics, ["accuracy"])
-    assert warnings == ["Skipping non-finite value of metric 'accuracy' from client 'active'."]
+    assert warnings == [
+        "Skipping result from client muted: configured aggregation weight is 0.",
+        "Skipping non-finite value of metric 'accuracy' from client 'active'.",
+    ]
 
 
 def test_zero_weight_client_does_not_change_disk_model_aggregation(tmp_path):
@@ -1228,10 +1463,8 @@ def test_zero_weight_client_does_not_change_disk_model_aggregation(tmp_path):
     [
         # A plain Python number has no shape, so it aggregates with a multi-element value as on main.
         ([("site-1", {"acc": 0.25}), ("site-2", {"acc": np.array([0.75, 1.0])})], {}, np.array([0.5, 0.625])),
-        # Non-positive weights are aggregated as on main while the key's total weight is positive.
-        ([("site-1", {"acc": 0.1}), ("site-2", {"acc": 0.9})], {"site-1": -0.5}, 1.7),
     ],
-    ids=["float-plus-array", "w-0.5"],
+    ids=["float-plus-array"],
 )
 def test_disk_metric_aggregation_matches_main(tmp_path, client_metrics, weights, expected):
     metrics, non_finite, warnings = _aggregate_metrics(
@@ -1244,16 +1477,15 @@ def test_disk_metric_aggregation_matches_main(tmp_path, client_metrics, weights,
 @pytest.mark.parametrize(
     "other", [np.array([float("nan")]), torch.full((1, 1), float("inf"))], ids=["nan-array", "inf-tensor"]
 )
-def test_aggregate_fn_key_without_finite_value_leaves_out_disk_backed_ref_as_on_main(tmp_path, other):
-    """A key reported only as NaN/inf aggregates as on main: the disk-backed ref is skipped, the other value kept."""
+def test_aggregate_fn_drops_key_without_finite_value_including_disk_backed_ref(tmp_path, other):
+    """A key reported only as NaN/inf, here once through a disk-backed ref, is left out by aggregate_fn."""
     save_file({"acc": torch.full((1,), float("nan"))}, tmp_path / "metric.safetensors")
     ref = safetensors_refs(str(tmp_path / "metric.safetensors"))["acc"]
     results = [
-        model({"w": torch.ones(1)}, client=c, metrics={"acc": v}) for c, v in (("site-1", ref), ("site-2", other))
+        model({"w": torch.ones(1)}, client=c, metrics={"acc": v, "loss": 1.0})
+        for c, v in (("site-1", ref), ("site-2", other))
     ]
-    acc = FedAvg.aggregate_fn(results).metrics["acc"]
-    assert (type(acc), tuple(acc.shape)) == (type(other), tuple(other.shape))
-    assert np.array_equal(np.asarray(acc, dtype=float), np.asarray(other, dtype=float), equal_nan=True)
+    assert FedAvg.aggregate_fn(results).metrics == {"loss": 1.0}
 
 
 # One-element metrics of different dtypes that combine on main: 0.5 and 0.75 at equal weight average to 0.625
@@ -1279,7 +1511,8 @@ def test_in_memory_one_element_metrics_of_any_dtype_combine(tmp_path, first, sec
 
 
 @pytest.mark.parametrize("first, second", [(torch.tensor([0.5]), torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
-def test_metric_shape_rejection_leaves_accepted_contributions_unchanged(tmp_path, first, second):
+def test_one_element_metric_shape_rejection_refuses_the_disk_round(tmp_path, first, second):
+    """A one-element metric cannot mix with a multi-element one; the rejected round is not published."""
     aggr = aggregator(tmp_path)
     aggr.warning = MagicMock()
     aggr.accept_model(model(refs(tmp_path, "site-1", {"w": torch.full((1,), 2.0)}), "site-1", metrics={"m": first}))
@@ -1287,16 +1520,20 @@ def test_metric_shape_rejection_leaves_accepted_contributions_unchanged(tmp_path
     with pytest.raises(AggregationShapeError):
         aggr.accept_model(rejected)
     assert [contributor for _, _, contributor in aggr._contributions] == ["site-1"]
-    assert aggr.aggregate_model().params["w"].materialize().item() == 2.0
+    with pytest.raises(AggregationValidationError, match="refusing to publish"):
+        aggr.aggregate_model()
 
 
 @pytest.mark.parametrize("mode", ["memory", "offload", "disk"])
 def test_zero_weight_finite_target_with_weighted_nan_counts_toward_patience(tmp_path, mode):
-    """With patience=1 and a finite best, a round whose target has only zero-weight finite values stops training."""
+    """With patience=1 and a finite best, a round whose target is NaN once the zero-weight client is skipped stops."""
     rounds = [(0.875, 0.5), (0.75, nan), (0.875, 0.96875)]
     record = _run_controller(tmp_path / mode, mode, rounds, "accuracy >= 0.95", 1, {"site-1": 0.0})
     assert record["sent"] == [0, 1]
-    assert record["aggregates"] == [({"accuracy": 0.5, "loss": 1.0}, None), ({"loss": 1.0}, ["accuracy"])]
+    assert record["aggregates"] == [
+        ({"accuracy": ("Tensor", "torch.float32", 0.5), "loss": 1.0}, None),
+        ({"loss": 1.0}, ["accuracy"]),
+    ]
     assert record["best"] == 0.5
     assert record["rounds_without_improvement"] == 1
 
@@ -1315,7 +1552,7 @@ def test_zero_weight_finite_target_with_weighted_nan_counts_toward_patience(tmp_
 def test_zero_weight_client_non_finite_target_does_not_count_toward_patience(
     tmp_path, mode, tensor_metrics, positive_round_1, sent, saved, best
 ):
-    """aggregation_weights={"site-1": 0.0}, patience=1: only positive-weight clients drive patience and selection.
+    """aggregation_weights={"site-1": 0.0}, patience=1: the zero-weight client is skipped, so its NaN never counts.
 
     disk runs DiskFedAvgAggregator; float metrics stay in memory, tensor metrics arrive as disk-backed refs.
     """
@@ -1334,9 +1571,10 @@ def test_zero_weight_client_non_finite_target_does_not_count_toward_patience(
     assert record["saved"] == saved
     assert record["best"] == best
     expected_round_1 = ["accuracy"] if "accuracy" in positive_round_1 else None
-    assert record["aggregates"][1] == ({"loss": 1.0}, expected_round_1)
-    # The per-client warning still fires for every client that sent a non-finite value, whatever its weight.
-    expected = ["Skipping non-finite value of metric 'accuracy' from client 'site-1'."]
+    loss = ("Tensor", "torch.float64", 1.0) if tensor_metrics else 1.0
+    assert record["aggregates"][1] == ({"loss": loss}, expected_round_1)
+    # The skipped zero-weight client's NaN is never read; only an accepted client's NaN is warned about.
+    expected = []
     if "accuracy" in positive_round_1:
         expected.append("Skipping non-finite value of metric 'accuracy' from client 'site-2'.")
     assert [w for w in record["warnings"] if w.startswith("Skipping non-finite")] == expected

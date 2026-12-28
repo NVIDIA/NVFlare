@@ -60,9 +60,11 @@ class FedBuffSimEnv(SimEnv):
         meta_min_clients = (configured_meta_props or {}).get("min_clients")
         if meta_min_clients is not None:
             # The job validator accepts any int-convertible value here, such as "2".
+            if isinstance(meta_min_clients, bool):
+                raise ValueError(f"invalid min_clients {meta_min_clients!r} in meta_props")
             try:
                 meta_min_clients = int(meta_min_clients)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ValueError(f"invalid min_clients {meta_min_clients!r} in meta_props") from None
         for value in (configured_min_clients, meta_min_clients):
             if value is not None and value > MAX_CLIENTS:
@@ -78,7 +80,8 @@ class FedBuffSimEnv(SimEnv):
             controller.props = {**(configured_props or {}), SIMULATION_PLAN_PROP: quote(plan_path)}
             # Replay maps logical clients onto the simulated pool, so the job floor
             # cannot exceed that pool (the rule the simulator used to apply).
-            job_config.min_clients = min(configured_min_clients, self.num_clients)
+            if configured_min_clients is not None:
+                job_config.min_clients = min(configured_min_clients, self.num_clients)
             if meta_min_clients is not None:
                 job_config.meta_props = {
                     **configured_meta_props,

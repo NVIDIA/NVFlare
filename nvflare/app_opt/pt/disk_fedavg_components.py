@@ -14,6 +14,7 @@
 
 """Recipe-composed disk aggregation and persistence for sequential PyTorch FedAvg."""
 
+import copy
 import json
 import math
 import os
@@ -24,6 +25,7 @@ from typing import Optional
 
 import torch
 
+from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
@@ -32,20 +34,25 @@ from nvflare.app_common.abstract.model_persistor import ModelPersistor
 from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
     record_non_finite_metrics,
     set_non_finite_metric_keys,
+    validate_aggregation_weight,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.app_common.workflows.base_fedavg import (
     _get_client_name,
     _get_num_steps_weight,
     _is_zero_step_result,
+    _make_unchanged_model_result,
     _release_params,
     make_fedavg_metrics_aggregation_info,
 )
+from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.fuel.utils import fobs
 
 from .decomposers import TensorDecomposer
@@ -53,6 +60,7 @@ from .lazy_tensor_dict import TensorMetadata, _LazyRef, safetensors_dtype, safet
 
 CURRENT_MODEL = ".FL_global_model.current.safetensors"
 SAVED_MODEL = "FL_global_model.safetensors"
+_INITIAL_MODEL_FILES = "disk_fedavg_initial_model_files"
 
 
 def _model_path(fl_ctx, name):
@@ -77,8 +85,8 @@ class DiskFedAvgAggregator(ModelAggregator):
     from GLOBAL_MODEL in the existing workflow context, not from a persistor API.
     Streamed single-element tensor metrics arrive as refs too; they are loaded when a
     contribution is accepted (see filter_aggregatable_metrics), while weights stay on disk.
-    A client whose effective weight is not positive cannot add metric keys to non_finite_metric_keys,
-    and a metric key whose total weight is not positive is left out of the aggregated metrics.
+    Keys of skipped non-finite metrics from accepted contributions are listed in the
+    non_finite_metric_keys meta when no accepted contribution has a finite value for them.
     """
 
     def __init__(self, aggregation_weights: Optional[dict] = None, exclude_vars: Optional[str] = None):
@@ -86,7 +94,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self.aggregation_weights = aggregation_weights or {}
         self.exclude_vars = exclude_vars
         self._exclude_vars = re.compile(exclude_vars) if exclude_vars else None
-        self._metrics = WeightedAggregationHelper(metrics=True)
+        self._metrics = WeightedAggregationHelper(aggregate_metrics=True)
         self._warned_metrics = set()
         self._warned_non_finite = set()
         self.reset_stats()
@@ -107,7 +115,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self._skipped = set()
         self._non_finite_keys = set()
         self._params_type = None
-        self._zero_step_skipped = False
+        self._zero_weight_skipped = False
         self._rejected_nonzero = False
         self._all_metrics = True
         self._metrics.reset_stats()
@@ -115,24 +123,40 @@ class DiskFedAvgAggregator(ModelAggregator):
     def accept(self, shareable, fl_ctx):
         try:
             return super().accept(shareable, fl_ctx)
+        except AggregationValidationError as e:
+            self._rejected_nonzero = True
+            self.warning(f"Rejecting disk-backed FedAvg contribution: {e}")
+            return False
         except Exception:
             self._rejected_nonzero = True
             raise
 
     def accept_model(self, model):
+        contributor = _get_client_name(model)
         if _is_zero_step_result(model):
-            self.warning(f"Skipping result from client {_get_client_name(model)}: 0 steps.")
+            self.warning(f"Skipping result from client {contributor}: 0 steps.")
             _release_params(model)
-            self._zero_step_skipped = True
+            self._zero_weight_skipped = True
             return False
         try:
-            self._accept_model(model)
+            site_weight = validate_aggregation_weight(
+                self.aggregation_weights.get(contributor, 1.0), "Site aggregation weight", allow_zero=True
+            )
+            if site_weight == 0:
+                self.warning(f"Skipping result from client {contributor}: configured aggregation weight is 0.")
+                _release_params(model)
+                self._zero_weight_skipped = True
+                return False
+            weight = validate_aggregation_weight(
+                site_weight * _get_num_steps_weight(model), "Effective aggregation weight"
+            )
+            self._accept_model(model, contributor, weight)
         except Exception:
             self._rejected_nonzero = True
             _release_params(model)
             raise
 
-    def _accept_model(self, model):
+    def _accept_model(self, model, contributor, weight):
         if model.params_type not in (ParamsType.FULL, ParamsType.DIFF):
             raise ValueError("disk-backed FedAvg requires FULL or DIFF parameters")
         if self._params_type is not None and model.params_type != self._params_type:
@@ -153,34 +177,40 @@ class DiskFedAvgAggregator(ModelAggregator):
                 raise ValueError(f"tensor '{key}' has different shape or dtype across contributions")
             metadata[key] = item
 
-        contributor = _get_client_name(model)
-        weight = self.aggregation_weights.get(contributor, 1.0) * _get_num_steps_weight(model)
-        metrics, non_finite_keys = None, set()
-        if self._all_metrics and model.metrics:
+        all_metrics = self._all_metrics and model.metrics is not None
+        skipped_metrics = []
+        non_finite_keys = set()
+
+        def record_skipped_metric(key, type_name):
+            skipped_metrics.append((key, type_name))
+
+        if all_metrics and model.metrics:
             metrics = filter_aggregatable_metrics(
-                model.metrics,
-                warn_skipped=lambda key, type_name: self.warning(
-                    f"Metric '{key}' ({type_name}) skipped for aggregation."
-                ),
-                warned_metric_keys=self._warned_metrics,
-                non_finite_keys=non_finite_keys,
+                model.metrics, warn_skipped=record_skipped_metric, non_finite_keys=non_finite_keys
             )
             if metrics:
-                self._metrics.validate_shapes(metrics, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+                # add stages the entire metric update before committing. Once it succeeds,
+                # the serialized callback can record the already-validated tensor refs.
+                self._metrics.add(
+                    metrics,
+                    weight,
+                    contributor,
+                    self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND),
+                    warn_skipped=record_skipped_metric,
+                )
 
-        # Validate the complete contribution before changing accepted state.
         self._contributions.append((model.params, weight, contributor))
         self._metadata.update(metadata)
         self._skipped.update(skipped)
         self._params_type = model.params_type
-        if model.metrics is None:
-            self._all_metrics = False
-        if self._all_metrics and model.metrics:
-            record_non_finite_metrics(
-                self, contributor, non_finite_keys, weight, self._non_finite_keys, self._warned_non_finite
-            )
-            if metrics:
-                self._metrics.add(metrics, weight, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+        self._all_metrics = all_metrics
+        for key, type_name in skipped_metrics:
+            if key not in self._warned_metrics:
+                self.warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
+                self._warned_metrics.add(key)
+        record_non_finite_metrics(
+            self.warning, contributor, non_finite_keys, self._non_finite_keys, self._warned_non_finite
+        )
 
     def _check_abort(self):
         signal = self.fl_ctx.get_run_abort_signal()
@@ -188,7 +218,7 @@ class DiskFedAvgAggregator(ModelAggregator):
             raise RuntimeError("disk-backed FedAvg aggregation aborted")
 
     def _aggregate_key(self, key, base):
-        helper = WeightedAggregationHelper()
+        helper = WeightedAggregationHelper(widen_fp16_params=True)
         for params, weight, contributor in self._contributions:
             ref = params.get(key)
             if ref is None:
@@ -222,15 +252,30 @@ class DiskFedAvgAggregator(ModelAggregator):
             AggregationStatsKey.SKIPPED_KEYS: len(self._skipped),
         }
 
+    def aggregate(self, fl_ctx):
+        self.fl_ctx = fl_ctx
+        # ScatterAndGather can persist every round and needs a current checkpoint to save.
+        return FLModelUtils.to_shareable(self._aggregate_model(copy_unchanged=True))
+
     def aggregate_model(self):
+        return self._aggregate_model(copy_unchanged=False)
+
+    def _aggregate_model(self, *, copy_unchanged):
         current = _model_path(self.fl_ctx, CURRENT_MODEL)
         next_path = current + ".next"
         try:
+            if self._rejected_nonzero:
+                raise AggregationValidationError(
+                    "disk-backed FedAvg is refusing to publish a round with a rejected contribution"
+                )
             if not self._contributions:
-                rejected = self._rejected_nonzero or self.fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0)
-                if not self._zero_step_skipped or rejected:
+                if not self._zero_weight_skipped or self.fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0):
                     raise RuntimeError("no accepted contributions to aggregate")
-                self.warning("All results reported 0 steps, keeping the global model.")
+                self.warning("All replies had zero weight, keeping the global model.")
+                if not copy_unchanged:
+                    stats = self._stats()
+                    self.fl_ctx.set_prop(AppConstants.AGGREGATION_STATS, stats, private=True, sticky=False)
+                    return _make_unchanged_model_result(stats[AggregationStatsKey.ROUND])
                 self._params_type = ParamsType.DIFF
             base = {}
             if self._params_type == ParamsType.DIFF:
@@ -321,10 +366,15 @@ class DiskFedAvgPersistor(ModelPersistor):
     def load_model(self, fl_ctx):
         fobs.register(TensorDecomposer)
         saved = _model_path(fl_ctx, SAVED_MODEL)
+        if os.path.isfile(saved):
+            return make_model_learnable(self._load_refs(saved), {})
         source = self.initial_model_path
         if not os.path.isabs(source):
             source = os.path.join(fl_ctx.get_prop(FLContextKey.APP_ROOT), WorkspaceConstants.CUSTOM_FOLDER_NAME, source)
-        return make_model_learnable(self._load_refs(saved if os.path.isfile(saved) else source), {})
+        weights = self._load_refs(source)
+        initial_files = frozenset(ref.file_path for ref in weights.values())
+        fl_ctx.set_prop(_INITIAL_MODEL_FILES, initial_files, private=True, sticky=True)
+        return make_model_learnable(weights, {})
 
     def save_model(self, model, fl_ctx):
         current = _model_path(fl_ctx, CURRENT_MODEL)
@@ -337,3 +387,46 @@ class DiskFedAvgPersistor(ModelPersistor):
         os.replace(current, saved)
         for ref in weights.values():
             ref.file_path = saved
+
+
+class DiskFedAvgFinalEval(CrossSiteModelEval):
+    """Stream the final global model from its safetensors checkpoint to each validation client."""
+
+    def __init__(self, participating_clients=None, validation_timeout: int = 6000):
+        super().__init__(
+            submit_model_task_name="",
+            participating_clients=participating_clients,
+            validation_timeout=validation_timeout,
+        )
+        self._final_weights = None
+
+    def _locate_server_models(self, fl_ctx):
+        # The controller publishes the aggregate before saving. save_model redirects those same
+        # refs to SAVED_MODEL, unless early stopping keeps an earlier best in that slot.
+        model = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
+        weights = model.get(ModelLearnableKey.WEIGHTS) if model else None
+        if not weights or not all(isinstance(ref, _LazyRef) and ref.key == key for key, ref in weights.items()):
+            raise ValueError("final evaluation requires a disk-backed global model")
+        refs_by_file = {ref.file_path: ref for ref in weights.values()}
+        paths = refs_by_file.keys()
+        first_path = next(iter(paths))
+        if paths == fl_ctx.get_prop(_INITIAL_MODEL_FILES):
+            name = "SRV_initial_model"
+        elif len(paths) == 1 and first_path in (_model_path(fl_ctx, CURRENT_MODEL), _model_path(fl_ctx, SAVED_MODEL)):
+            name = "SRV_" + os.path.basename(first_path)
+        else:
+            raise ValueError("final evaluation requires the disk aggregation output or the loaded initial checkpoint")
+
+        # Check each checkpoint file's identity before assigning any tasks. Never stage lazy refs
+        # via DXO.to_file or give validation cleanup ownership of the training checkpoint.
+        for ref in refs_by_file.values():
+            with ref.open():
+                pass
+        self._final_weights = weights
+        self._server_models[name] = None
+        self._val_results[name] = {}
+        return True
+
+    def _load_validation_content(self, name, load_dir, fl_ctx):
+        # Give each send its own references. TensorDecomposer streams the tensors on demand.
+        return DXO(data_kind=DataKind.WEIGHTS, data=copy.deepcopy(self._final_weights))
