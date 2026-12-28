@@ -186,6 +186,51 @@ With ``stop_cond`` configured, FedAvg saves only models that improve its stoppin
 metric, so ``FL_global_model.pt`` can retain an earlier aggregate rather than the
 last aggregate produced.
 
+Model checkpoint history
+------------------------
+
+Model-saving recipes accept ``keep_model_history=False`` and
+``model_history_interval=1``. Enable history to keep native round checkpoints
+without writing a callback or a custom persistor::
+
+   recipe = FedAvgRecipe(
+       name="training",
+       model=model,
+       min_clients=2,
+       train_script="client.py",
+       keep_model_history=True,
+       model_history_interval=5,
+   )
+
+This retains history at rounds 5, 10, 15, and so on, when the workflow calls its
+persistor. The interval must be a positive integer. With history disabled, the
+interval has no effect. The latest and best checkpoint behavior is unchanged.
+FLARE's internal round indices start at zero; history filenames start at one.
+For the default PyTorch persistor, files are placed beside the latest model::
+
+   FL_global_model.pt
+   best_FL_global_model.pt
+   model_history/
+       round_000005_FL_global_model.pt
+       round_000010_FL_global_model.pt
+
+The same options are exposed by the model-saving FedAvg family, Cyclic,
+FedOpt, SCAFFOLD, Swarm Learning, NumPy logistic-regression, and XGBoost tree-based
+recipes. Built-in persistors write their native formats: PyTorch checkpoints,
+safetensors, TensorFlow weights, NumPy arrays, joblib parameters, or XGBoost JSON.
+Swarm history is retained at the sites that persist models.
+
+History follows the workflow's persistence calls. A workflow that saves only at
+selected rounds or only on improvement does not create history for other rounds.
+For scikit-learn and XGBoost persistors, enabling history can write intermediate
+round snapshots even when their latest-file policy writes only the final model.
+History files are not automatically added to cross-site evaluation inventories.
+All selected checkpoints are retained; account for the additional storage use.
+Custom persistors can support the common ``save_model_history`` hook; unsupported
+persistors are rejected when the recipe is exported or run. Evaluation-only and
+external-executor recipes without a shared model persistor do not expose these
+options.
+
 PyTorch persistor conversion
 ----------------------------
 

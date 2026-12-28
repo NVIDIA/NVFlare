@@ -103,6 +103,8 @@ class FedAvgRecipeWithHE(Recipe):
         https://nvflare.readthedocs.io/en/2.7/programming_guide/provisioning_system.html
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance
@@ -185,6 +187,8 @@ class FedAvgRecipeWithHE(Recipe):
         cuda_empty_cache: bool = False,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _FedAvgRecipeWithHEValidator(
@@ -336,7 +340,7 @@ class FedAvgRecipeWithHE(Recipe):
             filter_type=FilterType.TASK_RESULT,
         )
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
 
     def process_env(self, env: ExecEnv):
         from nvflare.recipe.sim_env import SimEnv

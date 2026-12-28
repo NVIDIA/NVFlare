@@ -424,6 +424,11 @@ class PTFileModelPersistor(ModelPersistor):
         self._get_persistence_manager(fl_ctx).update(ml)
         self.save_model_file(self._ckpt_save_path)
 
+    def save_model_history(self, model: ModelLearnable, fl_ctx: FLContext):
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        self.save_model_file(model_history_path(self._ckpt_save_path, fl_ctx))
+
     def get_model(self, model_file: str, fl_ctx: FLContext) -> ModelLearnable:
         inventory = self.get_model_inventory(fl_ctx)
         if not inventory:

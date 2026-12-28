@@ -68,6 +68,8 @@ class FedAvgLrRecipe(Recipe):
     - Script runners for client-side training execution
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "lr_fedavg".
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
@@ -112,6 +114,8 @@ class FedAvgLrRecipe(Recipe):
         cuda_empty_cache: bool = False,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _FedAvgValidator(
@@ -181,4 +185,4 @@ class FedAvgLrRecipe(Recipe):
         )
 
         job.to_clients(runner)
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)

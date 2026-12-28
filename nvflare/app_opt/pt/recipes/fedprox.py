@@ -39,6 +39,8 @@ class FedProxRecipe(FedAvgRecipe):
         evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
             Clients must handle evaluation-only tasks and return metrics only.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedprox".
         model: Initial PyTorch model, model configuration dictionary, or None.
         initial_ckpt: Absolute path to a pre-trained checkpoint.
@@ -121,6 +123,8 @@ class FedProxRecipe(FedAvgRecipe):
         execution_lifetime: str = "job",
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # FedAvgRecipe builds the controller through _get_controller_kwargs(), so this must precede super().__init__.
         self.fedprox_mu = validate_fedprox_mu(fedprox_mu)
@@ -161,6 +165,8 @@ class FedProxRecipe(FedAvgRecipe):
             execution_lifetime=execution_lifetime,
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
 
     def _get_controller_kwargs(self) -> dict[str, Any]:

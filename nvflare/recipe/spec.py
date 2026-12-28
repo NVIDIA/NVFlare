@@ -167,7 +167,7 @@ class Recipe(ABC):
 
     _SUPPORTED_PER_SITE_SECRET_REF_KEYS = None
 
-    def __init__(self, job: FedJob):
+    def __init__(self, job: FedJob, *, keep_model_history: bool = False, model_history_interval: int = 1):
         """This is base class of a recipe. Recipes are implemented by jobs.
         A concrete recipe must provide the job for recipe implementation.
 
@@ -190,7 +190,15 @@ class Recipe(ABC):
 
         Args:
             job: the job that implements the recipe.
+            keep_model_history: Retain round-numbered native checkpoints. Defaults to False.
+            model_history_interval: Positive history interval in rounds. Defaults to 1.
         """
+        from nvflare.app_common.widgets.model_history import validate_model_history
+
+        validate_model_history(keep_model_history, model_history_interval)
+        self.keep_model_history = keep_model_history
+        self.model_history_interval = model_history_interval
+        self._model_history_configured = False
         self._job = job
         self.name = job.name
         self._configured_site_names = None
@@ -413,7 +421,21 @@ class Recipe(ABC):
         Returns:
 
         """
-        pass
+        if self.keep_model_history and not self._model_history_configured:
+            from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
+            from nvflare.app_common.abstract.model_persistor import ModelPersistor
+            from nvflare.app_common.widgets.model_history import ModelHistory
+
+            for app in self._job._deploy_map.values():
+                for component in app.app_config.components.values():
+                    if isinstance(component, LearnablePersistor) and (
+                        not isinstance(component, ModelPersistor)
+                        or type(component).save_model_history is ModelPersistor.save_model_history
+                    ):
+                        raise ValueError(f"{type(component).__name__} does not support model history")
+            self._job.to_server(ModelHistory(self.model_history_interval), id="model_history_policy")
+            self._add_to_client_apps(ModelHistory(self.model_history_interval), id="model_history_policy")
+            self._model_history_configured = True
 
     def add_client_input_filter(
         self, filter: Filter, tasks: str | list[str] | None = None, clients: Optional[List[str]] = None

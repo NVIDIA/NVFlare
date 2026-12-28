@@ -115,3 +115,14 @@ class NPModelPersistor(ModelPersistor):
             self, "write", np.save, model_path, model_learnable[ModelLearnableKey.WEIGHTS][NPConstants.NUMPY_KEY]
         )
         self.log_info(fl_ctx, f"Saved numpy model to: {model_path}")
+
+    def save_model_history(self, model_learnable: ModelLearnable, fl_ctx: FLContext):
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        workspace = fl_ctx.get_workspace()
+        model_path = resolve_path_under_root(
+            workspace.get_result_root(fl_ctx.get_job_id()), os.path.join(self.model_dir, self.model_name), "model path"
+        )
+        np.save(
+            model_history_path(model_path, fl_ctx), model_learnable[ModelLearnableKey.WEIGHTS][NPConstants.NUMPY_KEY]
+        )

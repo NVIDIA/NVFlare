@@ -73,6 +73,8 @@ class BaseSwarmLearningRecipe(Recipe):
     :mod:`nvflare.recipe.secrets`.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job.
         server_config: Swarm server configuration.
         client_config: Swarm client configuration.
@@ -87,6 +89,8 @@ class BaseSwarmLearningRecipe(Recipe):
         client_config: SwarmClientConfig,
         cse_config: CrossSiteEvalConfig = None,
         min_clients: int = 1,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         job = CCWFJob(name=name, min_clients=min_clients)
         job.add_swarm(
@@ -94,13 +98,15 @@ class BaseSwarmLearningRecipe(Recipe):
             client_config=client_config,
             cse_config=cse_config,
         )
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
 
 
 class SwarmLearningRecipe(BaseSwarmLearningRecipe):
     """A simple recipe for Swarm Learning with PyTorch models.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job.
         model: PyTorch model to use as the initial model. Can be:
             - An nn.Module instance (e.g., MyModel())
@@ -255,6 +261,8 @@ class SwarmLearningRecipe(BaseSwarmLearningRecipe):
         enable_tensor_disk_offload: bool = False,
         key_metric: Optional[str] = "accuracy",
         key_metric_mode: Literal["min", "max"] = "max",
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         _SwarmValidator(
             initial_ckpt=initial_ckpt,
@@ -445,6 +453,8 @@ class SwarmLearningRecipe(BaseSwarmLearningRecipe):
             client_config,
             cse_config,
             min_clients=min_clients,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
         if initial_ckpt is not None and not os.path.isabs(initial_ckpt):
             # FileSource copies the checkpoint basename into custom/, matching

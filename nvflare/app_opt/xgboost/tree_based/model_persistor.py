@@ -88,3 +88,12 @@ class XGBModelPersistor(ModelPersistor):
                     else:
                         self.logger.error("unknown model format")
                         self.system_panic(reason="No global base model!", fl_ctx=fl_ctx)
+
+    def save_model_history(self, model_learnable: ModelLearnable, fl_ctx: FLContext):
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        model = model_learnable[ModelLearnableKey.WEIGHTS]
+        if not isinstance(model, dict):
+            model = json.loads(model)
+        with open(model_history_path(self.save_path, fl_ctx), "w") as output:
+            json.dump(model, output)

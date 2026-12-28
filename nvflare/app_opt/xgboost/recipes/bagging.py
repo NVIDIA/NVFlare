@@ -84,6 +84,8 @@ class XGBBaggingRecipe(Recipe):
     - **Cyclic**: Clients train sequentially in rounds, each contributing to the global model
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name (str): Name of the federated job.
         min_clients (int): The minimum number of clients for the job.
         training_mode (str, optional): Training mode ("bagging" or "cyclic"). Default is "bagging".
@@ -171,6 +173,8 @@ class XGBBaggingRecipe(Recipe):
         save_name: str = "xgboost_model.json",
         data_loader_id: str = "dataloader",
         per_site_config: Optional[dict[str, dict]] = None,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Set default num_rounds based on training_mode if not specified
         if num_rounds is None:
@@ -223,7 +227,7 @@ class XGBBaggingRecipe(Recipe):
         # Configure site-independent job components first. Site apps are added
         # once per-site configuration is known.
         job = self.configure()
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
 
         if legacy_per_site_config is not None:
             _apply_legacy_constructor_config(self, legacy_per_site_config)

@@ -68,6 +68,8 @@ class FedOptRecipe(Recipe):
     Note: FedOpt requires client weight differences and DataKind.WEIGHT_DIFF in the aggregator.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedopt".
         model: Initial model to start federated training with (REQUIRED). Can be:
             - nn.Module instance
@@ -158,6 +160,8 @@ class FedOptRecipe(Recipe):
         execution_lifetime: str = "job",
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _FedOptValidator(
@@ -336,5 +340,5 @@ class FedOptRecipe(Recipe):
         )
         job.to_clients(executor)
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
         job.set_execution_lifetime(execution_lifetime)

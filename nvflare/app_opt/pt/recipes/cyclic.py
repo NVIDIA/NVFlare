@@ -29,6 +29,8 @@ class CyclicRecipe(BaseCyclicRecipe):
     mounted files; references are supported only where documented in :mod:`nvflare.recipe.secrets`.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name identifier for the federated learning job. Defaults to "cyclic".
         model: Starting model object to begin training. Can be:
             - nn.Module instance
@@ -82,6 +84,8 @@ class CyclicRecipe(BaseCyclicRecipe):
         client_config_overrides: Optional[Dict[str, Any]] = None,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate initial_ckpt early (base class won't see it since we pass None)
         from nvflare.recipe.utils import validate_ckpt
@@ -121,6 +125,8 @@ class CyclicRecipe(BaseCyclicRecipe):
             client_config_overrides=client_config_overrides,
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
 
     def _setup_model_and_persistor(self, job) -> str:
