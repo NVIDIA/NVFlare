@@ -322,6 +322,45 @@ class TestJobMetaValidator:
         """
         self._assert_invalid("valid_job", meta)
 
+    @pytest.mark.filterwarnings("ignore:Duplicate name:UserWarning")
+    @pytest.mark.parametrize(
+        "extension, alias, alias_first",
+        [
+            ("json", "app/config/./config_fed_server.json", False),
+            ("json", "app/config/./config_fed_server.json", True),
+            ("json", "app/config//config_fed_server.json", False),
+            ("json", "app/config\\config_fed_server.json", False),
+            ("json", "app/config/config_fed_server.json", False),
+            ("json", "app/config/CONFIG_FED_SERVER.JSON", False),
+            ("json", "APP/config/config_fed_server.json", False),
+            ("json.default", "app/config/CONFIG_FED_SERVER.JSON", False),
+            ("json.default", "app/CONFIG/nested/config_fed_server.json", False),
+            ("json.default", "app/CONFIG/nested/config_fed_server.json", True),
+            ("json.default", "APP/config/nested/config_fed_server.json", False),
+            ("json.default", "APP/config/nested/config_fed_server.json", True),
+        ],
+    )
+    def test_rejects_server_config_alias(self, tmp_path, extension, alias, alias_first):
+        archive = tmp_path / "job.zip"
+        members = [
+            ("app/config/", ""),
+            ("app/config/config_fed_client.json", "{}"),
+            (f"app/config/config_fed_server.{extension}", "{}"),
+            (alias, json.dumps({"flower_app_path": "local/app"})),
+        ]
+        if alias_first:
+            members.reverse()
+        with ZipFile(archive, "w") as z:
+            z.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["server", "site-1"]}}))
+            for name, content in members:
+                z.writestr(f"job/{name}", content)
+
+        valid, error, meta = self.validator.validate("job", str(archive))
+
+        assert not valid
+        assert "zip entry" in error
+        assert meta == {}
+
     def test_flower_predeployed_flag_is_derived_from_server_config(self):
         job_name = "flower_job"
         data = _zip_minimal_job(
@@ -409,6 +448,7 @@ class TestJobMetaValidator:
         [
             ("custom/", True),
             ("custom/resources/labels.txt", True),
+            ("CUSTOM/resources/labels.txt", True),
             ("custom_resources/labels.txt", False),
         ],
     )

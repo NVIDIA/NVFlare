@@ -15,7 +15,7 @@
 import copy
 from enum import Enum
 
-from nvflare.apis.fl_constant import FLMetaKey
+from nvflare.apis.fl_constant import FLMetaKey, FLModelConst
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable
 from nvflare.fuel.utils import fobs
 
@@ -40,6 +40,28 @@ _KEY_KIND = "kind"
 _KEY_DATA = "data"
 _KEY_META = "meta"
 _KEY_DXO = "DXO"
+
+_FL_MODEL_FIELDS = frozenset(FLModelConst.DATA_FIELDS)
+
+
+def get_fl_model_parameter_kind(data: dict) -> DataKind | None:
+    """Validate the native model envelope and identify the kind of its parameters, if present."""
+    params = data.get(FLModelConst.PARAMS)
+    params_type = data.get(FLModelConst.PARAMS_TYPE)
+    if params is None and params_type is None:
+        if data.keys() - _FL_MODEL_FIELDS:
+            raise ValueError("Native FLModel without parameters contains unexpected fields")
+        return None
+    if params is None:
+        raise ValueError("Native FLModel parameter type requires parameters")
+    if params_type is None:
+        return DataKind.WEIGHTS
+    if not isinstance(params_type, str) or params_type not in (
+        FLModelConst.PARAMS_TYPE_FULL,
+        FLModelConst.PARAMS_TYPE_DIFF,
+    ):
+        raise ValueError("Native FLModel has an invalid parameter type")
+    return DataKind.WEIGHT_DIFF if params_type == FLModelConst.PARAMS_TYPE_DIFF else DataKind.WEIGHTS
 
 
 class DXO:

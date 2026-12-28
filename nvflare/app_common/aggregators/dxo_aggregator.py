@@ -12,15 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import ExitStack
+from threading import Lock
 from typing import Any, Dict, Optional, Set
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
 from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
-    AggregationShapeError,
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
+    validate_aggregation_weight,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.fuel.utils.log_utils import get_module_logger
@@ -64,28 +67,33 @@ class DXOAggregator(FLComponent):
         self.processed_algorithm = None
         self.last_aggregation_stats = None
         self._zero_weight_contributors: Set[str] = set()
+        self._lock = Lock()
 
         if name_postfix:
             self._name += name_postfix
             self.logger = get_module_logger(self.__module__, f"{self.__class__.__qualname__}{name_postfix}")
 
     def reset_aggregation_helper(self):
-        if self.aggregation_helper:
-            self.aggregation_helper.reset_stats()
-        self._zero_weight_contributors.clear()
+        with self._lock:
+            if self.aggregation_helper:
+                self.aggregation_helper.reset_stats()
+            self._zero_weight_contributors.clear()
 
-    def can_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
-        """Check DXO eligibility and exposed shapes without accumulating or committing algorithm metadata."""
+    def _is_eligible(
+        self, notifications: ExitStack, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext
+    ) -> bool:
         if not isinstance(dxo, DXO):
-            self.log_error(fl_ctx, f"Expected DXO but got {type(dxo)}")
+            notifications.callback(self.log_error, fl_ctx, f"Expected DXO but got {type(dxo)}")
             return False
 
         if dxo.data_kind not in (DataKind.WEIGHT_DIFF, DataKind.WEIGHTS, DataKind.METRICS):
-            self.log_error(fl_ctx, "cannot handle data kind {}".format(dxo.data_kind))
+            notifications.callback(self.log_error, fl_ctx, "cannot handle data kind {}".format(dxo.data_kind))
             return False
 
         if dxo.data_kind != self.expected_data_kind:
-            self.log_error(fl_ctx, "expected {} but got {}".format(self.expected_data_kind, dxo.data_kind))
+            notifications.callback(
+                self.log_error, fl_ctx, "expected {} but got {}".format(self.expected_data_kind, dxo.data_kind)
+            )
             return False
 
         processed_algorithm = dxo.get_meta_prop(MetaKey.PROCESSED_ALGORITHM)
@@ -94,7 +102,8 @@ class DXOAggregator(FLComponent):
             and self.processed_algorithm is not None
             and self.processed_algorithm != processed_algorithm
         ):
-            self.log_error(
+            notifications.callback(
+                self.log_error,
                 fl_ctx,
                 f"Only supports aggregation of data processed with the same algorithm ({self.processed_algorithm}) "
                 f"but got algorithm: {processed_algorithm}",
@@ -103,7 +112,8 @@ class DXOAggregator(FLComponent):
 
         current_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
         if contribution_round != current_round:
-            self.log_warning(
+            notifications.callback(
+                self.log_warning,
                 fl_ctx,
                 f"discarding DXO from {contributor_name} at round: "
                 f"{contribution_round}. Current round is: {current_round}",
@@ -113,11 +123,12 @@ class DXOAggregator(FLComponent):
 
         data = dxo.data
         if data is None:
-            self.log_error(fl_ctx, "no data to aggregate")
+            notifications.callback(self.log_error, fl_ctx, "no data to aggregate")
             return False
 
         if contributor_name in self._zero_weight_contributors:
-            self.log_warning(
+            notifications.callback(
+                self.log_warning,
                 fl_ctx,
                 f"discarding DXO from {contributor_name} at round: "
                 f"{contribution_round} as {current_round} accepted already",
@@ -127,78 +138,117 @@ class DXOAggregator(FLComponent):
         for item in self.aggregation_helper.get_history():
             if contributor_name == item["contributor_name"]:
                 prev_round = item["round"]
-                self.log_warning(
+                notifications.callback(
+                    self.log_warning,
                     fl_ctx,
                     f"discarding DXO from {contributor_name} at round: "
                     f"{contribution_round} as {prev_round} accepted already",
                 )
                 return False
 
-        try:
-            self.aggregation_helper.validate_shapes(data, contributor_name, contribution_round)
-        except AggregationShapeError as e:
-            self.log_warning(fl_ctx, f"Discarding DXO: {e}")
-            return False
         return True
+
+    def can_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
+        """Check eligibility, weights, and exposed shapes without loading lazy tensors."""
+        with ExitStack() as notifications, ExitStack() as stack:
+            return (
+                self._preflight_accept(stack, notifications, dxo, contributor_name, contribution_round, fl_ctx)
+                is not None
+            )
 
     def accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
-        """Store DXO and update aggregator's internal state.
+        """Accumulate a valid DXO and return whether it was accepted."""
+        with ExitStack() as notifications, ExitStack() as stack:
+            weight = self._preflight_accept(stack, notifications, dxo, contributor_name, contribution_round, fl_ctx)
+            if weight is None:
+                return False
+            commit = self._stage_accept(stack, notifications, dxo, weight, contributor_name, contribution_round, fl_ctx)
+            if commit is None:
+                return False
+            commit()
+            return True
 
-        Returns False for an ineligible DXO or incompatible exposed shapes. Algorithm metadata
-        is committed only after successful accumulation.
-        """
-        if not self.can_accept(dxo, contributor_name, contribution_round, fl_ctx):
-            return False
-        data = dxo.data
+    def _preflight_accept(
+        self,
+        stack: ExitStack,
+        notifications: ExitStack,
+        dxo: DXO,
+        contributor_name,
+        contribution_round,
+        fl_ctx: FLContext,
+    ) -> Optional[float]:
+        """Hold the DXO lock and check metadata before any collection member is staged."""
+        stack.enter_context(self._lock)
+        if not self._is_eligible(notifications, dxo, contributor_name, contribution_round, fl_ctx):
+            return None
+
         n_iter = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)
-        if n_iter is None:
-            if self.warning_count.get(contributor_name, 0) <= self.warning_limit:
-                self.log_warning(
-                    fl_ctx,
-                    f"NUM_STEPS_CURRENT_ROUND missing in meta of DXO"
-                    f" from {contributor_name} and set to default value, 1.0. "
-                    f" This kind of message will show {self.warning_limit} times at most.",
-                )
-                if contributor_name in self.warning_count:
-                    self.warning_count[contributor_name] = self.warning_count[contributor_name] + 1
-                else:
-                    self.warning_count[contributor_name] = 0
-            n_iter = 1.0
-        float_n_iter = float(n_iter)
         aggregation_weight = self.aggregation_weights.get(contributor_name)
-        if aggregation_weight is None:
-            if self.warning_count.get(contributor_name, 0) <= self.warning_limit:
-                self.log_warning(
-                    fl_ctx,
-                    f"Aggregation_weight missing for {contributor_name} and set to default value, 1.0"
-                    f" This kind of message will show {self.warning_limit} times at most.",
-                )
-                if contributor_name in self.warning_count:
-                    self.warning_count[contributor_name] = self.warning_count[contributor_name] + 1
-                else:
-                    self.warning_count[contributor_name] = 0
-            aggregation_weight = 1.0
+        try:
+            steps = 1.0 if n_iter is None else validate_aggregation_weight(n_iter, "Step count", allow_zero=True)
+            site_weight = (
+                1.0
+                if aggregation_weight is None
+                else validate_aggregation_weight(aggregation_weight, "Configured aggregation weight", allow_zero=True)
+            )
+            weight = steps * site_weight
+            if weight == 0 and steps > 0 and site_weight > 0:
+                raise AggregationValidationError("Effective aggregation weight underflowed to zero")
+            weight = validate_aggregation_weight(weight, "Effective aggregation weight", allow_zero=True)
+            self.aggregation_helper.validate_shapes(dxo.data, contributor_name, contribution_round)
+        except AggregationValidationError as e:
+            notifications.callback(
+                self.log_warning, fl_ctx, f"Discarding DXO from {contributor_name} at round {contribution_round}: {e}"
+            )
+            return None
+        return weight
 
-        weight = aggregation_weight * float_n_iter
-        if weight == 0:
-            try:
-                self.aggregation_helper.validate_shapes(data, contributor_name, contribution_round)
-            except AggregationShapeError as e:
-                self.log_warning(fl_ctx, f"Discarding DXO: {e}")
-                return False
-            self._zero_weight_contributors.add(contributor_name)
-        else:
-            try:
-                self.aggregation_helper.add(data, weight, contributor_name, contribution_round)
-            except AggregationShapeError as e:
-                # Shape validation leaves the helper unchanged, so later contributions can still be accepted.
-                self.log_warning(fl_ctx, f"Discarding DXO: {e}")
-                return False
+    def _stage_accept(
+        self,
+        stack: ExitStack,
+        notifications: ExitStack,
+        dxo: DXO,
+        weight: float,
+        contributor_name,
+        contribution_round,
+        fl_ctx: FLContext,
+    ):
+        """Prepare candidate totals while holding the DXO and helper locks through commit."""
+        try:
+            commit_update = stack.enter_context(
+                self.aggregation_helper.prepare_add(
+                    dxo.data, weight, contributor_name, contribution_round, allow_zero=True
+                )
+            )
+        except AggregationValidationError as e:
+            notifications.callback(
+                self.log_warning, fl_ctx, f"Discarding DXO from {contributor_name} at round {contribution_round}: {e}"
+            )
+            return None
+
         processed_algorithm = dxo.get_meta_prop(MetaKey.PROCESSED_ALGORITHM)
-        if processed_algorithm is not None:
-            self.processed_algorithm = processed_algorithm
-        self.log_debug(fl_ctx, "End accept")
-        return True
+
+        def commit():
+            if dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) is None:
+                self._warn_default(notifications, fl_ctx, contributor_name, "NUM_STEPS_CURRENT_ROUND")
+            if self.aggregation_weights.get(contributor_name) is None:
+                self._warn_default(notifications, fl_ctx, contributor_name, "Aggregation weight")
+            commit_update()
+            if weight == 0:
+                self._zero_weight_contributors.add(contributor_name)
+            if processed_algorithm is not None:
+                self.processed_algorithm = processed_algorithm
+            self.log_debug(fl_ctx, "End accept")
+
+        return commit
+
+    def _warn_default(self, notifications: ExitStack, fl_ctx: FLContext, contributor_name, name):
+        count = self.warning_count.get(contributor_name, 0)
+        if count < self.warning_limit:
+            notifications.callback(
+                self.log_warning, fl_ctx, f"{name} missing for {contributor_name}. Using the default of 1.0."
+            )
+            self.warning_count[contributor_name] = count + 1
 
     def aggregate(self, fl_ctx: FLContext) -> DXO:
         """Called when workflow determines to generate DXO to send back to contributors
@@ -208,6 +258,10 @@ class DXOAggregator(FLComponent):
             DXO: the weighted mean of accepted DXOs from contributors
         """
 
+        with self._lock:
+            return self._aggregate(fl_ctx)
+
+    def _aggregate(self, fl_ctx: FLContext) -> DXO:
         self.log_debug(fl_ctx, f"Start aggregation with weights {self.aggregation_weights}")
         current_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
         self.log_info(fl_ctx, f"aggregating {self.aggregation_helper.get_len()} update(s) at round {current_round}")

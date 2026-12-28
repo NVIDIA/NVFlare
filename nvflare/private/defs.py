@@ -194,6 +194,7 @@ JobFailureMsgKey = JobOutcomeMsgKey
 class InternalFLContextKey:
 
     AUX_MESSAGE_ORIGIN = "aux_message_origin"
+    JOB_LOG_STREAMING_ALLOWED = "job_log_streaming_allowed"
     CLIENT_REG_SESSION = "client_reg_session"
     VERIFIED_ADMIN_CERT = "verified_admin_cert"
     ADMIN_TRANSPORT_GRANT = "admin_transport_grant"

@@ -14,8 +14,10 @@
 
 from typing import List, Union
 
-from nvflare.apis.dxo_filter import DXO, DXOFilter
+from nvflare.apis.dxo import DXO, DataKind
+from nvflare.apis.dxo_filter import DXOFilter
 from nvflare.apis.filter import ContentBlockedException
+from nvflare.apis.fl_constant import FLModelConst
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 
@@ -48,13 +50,14 @@ class DXOBlocker(DXOFilter):
 
         Returns: filtered dxo
         """
-        if self.allow_data_kinds:
-            if dxo.data_kind in self.configured_data_kinds:
-                return None
-            else:
-                raise ContentBlockedException(f"DXO kind {dxo.data_kind} is blocked")
-        else:
-            if dxo.data_kind not in self.configured_data_kinds:
-                return None
-            else:
-                raise ContentBlockedException(f"DXO kind {dxo.data_kind} is blocked")
+        effective_kind = dxo.data_kind
+        if dxo.data_kind == DataKind.FL_MODEL:
+            parameter_kind = self._get_native_parameter_kind(dxo)
+            if parameter_kind is not None:
+                effective_kind = parameter_kind
+            elif dxo.data.get(FLModelConst.METRICS) is not None:
+                effective_kind = DataKind.METRICS
+        matches = dxo.data_kind in self.configured_data_kinds or effective_kind in self.configured_data_kinds
+        if matches != bool(self.allow_data_kinds):
+            raise ContentBlockedException(f"DXO kind {effective_kind} is blocked")
+        return None

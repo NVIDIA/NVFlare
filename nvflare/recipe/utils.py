@@ -472,6 +472,7 @@ def add_final_global_evaluation(
     return metrics only. File locators can also report other checkpoints under
     separate names. Disk-backed FedAvg and FedProx stream the last aggregate
     directly, even when early stopping retained an earlier best checkpoint.
+    If every round was skipped, they stream the unchanged starting checkpoint.
 
     Args:
         recipe: PyTorch recipe to augment with final global model evaluation.

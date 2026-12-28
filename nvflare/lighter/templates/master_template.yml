@@ -149,10 +149,15 @@ sample_privacy: |
         },
         "task_result_filters": [
           {
-            "name": "AddNoiseToMinMax",
+            "name": "StatisticsPrivacyFilter",
             "args": {
-              "min_noise_level": 0.2,
-              "max_noise_level": 0.2
+              "result_cleanser_ids": ["site_public_min_max"]
+            }
+          },
+          {
+            "name": "ExcludeVars",
+            "args": {
+              "exclude_vars": "(^|[.])num_batches_tracked$"
             }
           },
           {
@@ -161,11 +166,6 @@ sample_privacy: |
               "percentile": 10,
               "gamma": 0.02
             }
-          }
-        ],
-        "task_data_filters": [
-          {
-            "name": "BadModelDetector"
           }
         ]
       },
@@ -177,10 +177,9 @@ sample_privacy: |
         },
         "task_result_filters": [
           {
-            "name": "AddNoiseToMinMax",
+            "name": "StatisticsPrivacyFilter",
             "args": {
-              "min_noise_level": 0.1,
-              "max_noise_level": 0.1
+              "result_cleanser_ids": ["site_private_min_max"]
             }
           },
           {
@@ -193,7 +192,25 @@ sample_privacy: |
         ]
       }
     ],
-    "default_scope": "public"
+    "default_scope": "public",
+    "components": [
+      {
+        "id": "site_public_min_max",
+        "name": "AddNoiseToMinMax",
+        "args": {
+          "min_noise_level": 0.2,
+          "max_noise_level": 0.2
+        }
+      },
+      {
+        "id": "site_private_min_max",
+        "name": "AddNoiseToMinMax",
+        "args": {
+          "min_noise_level": 0.1,
+          "max_noise_level": 0.1
+        }
+      }
+    ]
   }
 
 local_server_resources: |
