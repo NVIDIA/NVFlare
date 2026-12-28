@@ -29,7 +29,7 @@ import pandas as pd
 from nvflare.app_common.fdn.catalog.common.artifacts import read_index
 from nvflare.app_common.fdn.catalog.common.odcs import check_contract
 from nvflare.app_common.fdn.catalog.common.payload import PayloadError, check_catalog_results
-from nvflare.app_opt.fdn.catalog._legacy_snapshot import CatalogInfo, ValidationError
+from nvflare.app_opt.fdn.catalog._legacy_snapshot import CatalogInfo, Relationship, ValidationError
 
 PUBLISHED, UNAVAILABLE, SKIPPED = "published", "unavailable", "skipped"
 
@@ -93,11 +93,7 @@ def _read_entries(results) -> list[_Entry]:
                     }
                     for c in t.columns
                 ]
-                relations = [
-                    {"from": list(r.columns), "to": [f"{r.target_table}.{col}" for col in r.target_columns]}
-                    for r in t.relationships
-                ]
-                tables.append({"name": t.name, "properties": props, "relationships": relations})
+                tables.append({"name": t.name, "properties": props, "relationships": t.relationships})
             entries.append(
                 _Entry(item["site"], catalog.dataset, PUBLISHED, tables, catalog.provenance.source, catalog.observed_at)
             )
@@ -446,20 +442,23 @@ class CatalogVisualization:
                 for ref in refs:
                     if ref.lstrip("/") in names:
                         resolved.append(names[ref.lstrip("/")])
-                    elif self._results["format_version"] == 2 and ("/" in ref or "#" in ref):
+                    elif "/" in ref or "#" in ref:
                         # An external or unresolved ID reference remains meaningful verbatim.
                         resolved.append(("", ref))
                     else:
-                        if self._results["format_version"] == 1:
-                            table_name, sep, column = ref.rpartition(".")
-                        else:
-                            table_name, sep, column = ref.partition(".")
+                        table_name, sep, column = ref.partition(".")
                         resolved.append((table_name, column) if sep else ("", ref))
                 return resolved
 
             for table in tables:
                 for path, rel in _relationships(table):
-                    targets = references(rel["to"])
+                    if isinstance(rel, Relationship):
+                        # Version 1 stores literal names separately. Dots can be part of either column name.
+                        columns = ", ".join(rel.columns)
+                        targets = [(rel.target_table, col) for col in rel.target_columns]
+                    else:
+                        columns = path if path is not None else ", ".join(col for _, col in references(rel["from"]))
+                        targets = references(rel["to"])
                     target_tables = {name for name, _ in targets}
                     target = (
                         f"{targets[0][0]}({', '.join(col for _, col in targets)})"
@@ -471,9 +470,7 @@ class CatalogVisualization:
                             "site": entry.site,
                             "dataset": entry.dataset,
                             "table": table["name"],
-                            "columns": (
-                                path if path is not None else ", ".join(col for _, col in references(rel["from"]))
-                            ),
+                            "columns": columns,
                             "references": target,
                         }
                     )

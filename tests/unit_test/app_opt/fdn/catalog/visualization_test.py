@@ -472,3 +472,15 @@ def test_legacy_qualified_table_name_in_relationship(results):
     visit = results["datasets"][0]["metadata"]["tables"][1]
     visit["relationships"][0]["target_table"] = "omop.person"
     assert CatalogVisualization(results).get_relationships().iloc[0]["references"] == "omop.person(id)"
+
+
+def test_legacy_relationship_preserves_literal_dots_in_column_names(results):
+    person, visit = results["datasets"][0]["metadata"]["tables"][:2]
+    visit["columns"][0]["name"] = "patient.id"
+    person["columns"][0]["name"] = "record.id"
+    person["primary_key"] = ["record.id"]
+    visit["relationships"][0].update(columns=["patient.id"], target_columns=["record.id"])
+
+    row = CatalogVisualization(results).get_relationships().iloc[0]
+    assert row["columns"] == "patient.id"
+    assert row["references"] == "person(record.id)"
