@@ -1,3 +1,4 @@
+nvflare>=2.10.0rc1
 flwr>=1.43
 torch
 torchvision

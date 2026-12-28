@@ -115,6 +115,35 @@ def test_surviving_job_streams_and_recovery_query(surviving_job):
     assert server._validate_auth_headers(message(origin=replacement.get_fqcn(), token=replacement.token)) is None
 
 
+def test_server_transit_to_job_checks_live_policy_and_preserves_sender(surviving_job):
+    server, original, _, message = surviving_job
+
+    def event():
+        return message(
+            **{
+                MessageHeaderKey.DESTINATION: "server.job-a",
+                MessageHeaderKey.SERVER_TRANSIT_REQUIRED: True,
+                MessageHeaderKey.CONN_URL: "tcp://unused:1234",
+                StreamHeaderKey.TOPIC: "fed.event",
+            }
+        )
+
+    request = event()
+    assert server._validate_auth_headers(request) is None
+    assert request.get_header(CellMessageHeaderKeys.CLIENT_NAME) == original.name
+    assert request.get_header(CellMessageHeaderKeys.TOKEN) == original.token
+    assert request.get_header(MessageHeaderKey.CONN_URL) is None
+
+    for signature in (None, "invalid"):
+        unsigned = event()
+        unsigned.set_header(CellMessageHeaderKeys.TOKEN_SIGNATURE, signature)
+        reply = server._validate_auth_headers(unsigned)
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    server.client_manager.disabled_clients.add(original.name)
+    reply = server._validate_auth_headers(event())
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
 def test_server_job_can_decode_registered_participants(surviving_job, isolated_fobs, monkeypatch):
     from nvflare.fuel.f3.cellnet.utils import decode_payload, encode_payload
     from nvflare.fuel.utils.fobs import fobs

@@ -14,6 +14,8 @@ installed skill from the request and available source files.
 Install the Skills
 ==================
 
+Install Node.js 22.20.0 or later with ``npx`` to run the Skills CLI.
+
 For a Git checkout, run this command once from the NVFLARE repository root.
 
 .. code-block:: shell

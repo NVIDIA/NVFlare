@@ -14,13 +14,12 @@
 
 
 import argparse
+import os
 
 from torch_geometric.nn import GraphSAGE
 
-from nvflare import FedJob
-from nvflare.app_common.workflows.fedavg import FedAvg
-from nvflare.app_opt.pt.job_config.model import PTModel
-from nvflare.job_config.script_runner import ScriptRunner
+from nvflare.app_opt.pt.recipes import FedAvgRecipe
+from nvflare.recipe import SimEnv, set_per_site_config
 
 
 def main():
@@ -33,15 +32,6 @@ def main():
     task_script_path = args.task_script_path
     task_script_args = args.task_script_args
 
-    job = FedJob(name="gnn_train_encode_job")
-
-    # Define the controller workflow and send to server
-    controller = FedAvg(
-        num_clients=n_clients,
-        num_rounds=args.num_rounds,
-    )
-    job.to(controller, "server")
-
     # Define the model
     model = GraphSAGE(
         in_channels=10,
@@ -49,19 +39,25 @@ def main():
         num_layers=2,
         out_channels=64,
     )
-    job.to(PTModel(model), "server")
+    recipe = FedAvgRecipe(
+        name="gnn_train_encode_job",
+        min_clients=n_clients,
+        num_rounds=args.num_rounds,
+        model=model,
+        train_script=task_script_path,
+        train_args=task_script_args,
+        key_metric="",  # Local training loss does not measure the incoming global model.
+    )
 
-    # Add clients
-    for site_name in site_names:
-        executor = ScriptRunner(script=task_script_path, script_args=task_script_args)
-        job.to(executor, site_name)
+    set_per_site_config(recipe, {site: {} for site in site_names})
 
     if work_dir:
-        print(f"{work_dir=}")
-        job.export_job(work_dir)
+        recipe.export(work_dir)
 
     if not args.config_only:
-        job.simulator_run(work_dir)
+        env = SimEnv(clients=site_names, workspace_root=os.path.join(work_dir, "simulation"))
+        run = recipe.execute(env)
+        print("Results:", run.get_result())
 
 
 def define_parser():
@@ -69,9 +65,9 @@ def define_parser():
     parser.add_argument(
         "-c",
         "--sites",
-        nargs="*",  # 0 or more values expected => creates a list
+        nargs="+",
         type=str,
-        default=[],  # default if nothing is provided
+        required=True,
         help="Space separated site names",
     )
     parser.add_argument(
@@ -85,7 +81,6 @@ def define_parser():
         "-w",
         "--work_dir",
         type=str,
-        nargs="?",
         default="/tmp/nvflare/jobs/xgb/workdir",
         help="work directory, default to '/tmp/nvflare/jobs/xgb/workdir'",
     )
@@ -94,7 +89,7 @@ def define_parser():
         "-p",
         "--task_script_path",
         type=str,
-        nargs="?",
+        required=True,
         help="task script",
     )
 
