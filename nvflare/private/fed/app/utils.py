@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 import os
+import signal
 import sys
 import threading
-import time
 
 import psutil
 
@@ -42,32 +43,73 @@ _LOWEST_UNSUPPORTED_PYTHON_VERSION = (_MAX_PYTHON_VERSION[0], _MAX_PYTHON_VERSIO
 _HIGHEST_UNSUPPORTED_PYTHON_VERSION = (_MIN_PYTHON_VERSION[0], _MIN_PYTHON_VERSION[1] - 1)
 
 
+def _parent_process_alive(parent_pid, direct_parent):
+    if direct_parent:
+        # Reparenting also detects exit when the launcher's PID has been reused.
+        return os.getppid() == parent_pid
+    if os.name != "posix":
+        return psutil.pid_exists(parent_pid)
+    # Some launchers (for example torchrun) insert an intermediate parent.
+    # Signal 0 checks PID existence without reading procfs or sending a signal.
+    try:
+        os.kill(parent_pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # The process exists, but we cannot signal it.
+    return True
+
+
+def _wait_for_parent_exit(parent_pid, stop_event):
+    if stop_event.is_set():
+        return
+    direct_parent = os.name == "posix" and os.getppid() == parent_pid
+    if os.name == "posix" and not direct_parent:
+        logging.getLogger(__name__).warning(
+            "Expected parent PID %s differs from direct parent PID %s; monitoring PID existence",
+            parent_pid,
+            os.getppid(),
+        )
+    while not stop_event.is_set() and _parent_process_alive(parent_pid, direct_parent):
+        stop_event.wait(1)
+
+
 def monitor_parent_process(runner: Runner, parent_pid, stop_event: threading.Event):
-    while True:
-        if stop_event.is_set() or not psutil.pid_exists(parent_pid):
-            runner.stop()
-            break
-        time.sleep(1)
+    """Stop the runner when its launcher exits or a local stop is requested."""
+    _wait_for_parent_exit(parent_pid, stop_event)
+    runner.stop()
 
 
 def check_parent_alive(parent_pid, stop_event: threading.Event):
-    while True:
-        if stop_event.is_set() or not psutil.pid_exists(parent_pid):
-            pid = os.getpid()
-            kill_child_processes(pid)
-            os.killpg(os.getpgid(pid), 9)
-            break
-        time.sleep(1)
+    """Watch the simulator launcher, then clean up the worker without killing a shared group."""
+    _wait_for_parent_exit(parent_pid, stop_event)
+    pid = os.getpid()
+    try:
+        kill_child_processes(pid)
+    except (PermissionError, psutil.AccessDenied) as exc:
+        logging.getLogger(__name__).warning("Cannot clean up all worker descendants during shutdown: %s", exc)
+    if os.name == "posix" and os.getpgid(pid) == pid:
+        os.killpg(pid, signal.SIGKILL)
+    else:
+        os.kill(pid, signal.SIGKILL if os.name == "posix" else signal.SIGTERM)
 
 
 def kill_child_processes(parent_pid):
+    """Kill observable descendants, continuing past exited or inaccessible children."""
     try:
-        parent = psutil.Process(parent_pid)
+        children = psutil.Process(parent_pid).children(recursive=True)
     except psutil.NoSuchProcess:
         return
-    children = parent.children(recursive=True)
+    denied = None
     for process in children:
-        process.kill()
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            continue
+        except (PermissionError, psutil.AccessDenied) as exc:
+            denied = exc
+    if denied is not None:
+        raise denied
 
 
 def create_admin_server(fl_server: FederatedServer, server_conf=None, args=None, enable_hci: bool = True):
