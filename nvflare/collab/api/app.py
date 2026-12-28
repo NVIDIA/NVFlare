@@ -52,6 +52,7 @@ class App:
         self._abort_signal = None
         self._props = {}
         self._workspace = None
+        self._log_analytics = None  # Supplied by the site's runtime.
         self._managed_objects = {}  # id => obj
         self.logger = get_obj_logger(self)
         self._delivery_executor = None

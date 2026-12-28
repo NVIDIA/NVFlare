@@ -17,7 +17,9 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.job_def import ALL_SITES
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
 from nvflare.collab.api.app import App, ClientApp, ServerApp
 from nvflare.collab.api.module_wrapper import ModuleWrapper, resolve_server_client, wrap_if_module
 from nvflare.collab.runtime.controller import CollabController
@@ -108,7 +110,9 @@ class CollabRecipe(Recipe):
         self.min_clients = min_clients
         job = FedJob(name=self.job_name, min_clients=self.min_clients)
         self._finalized = False
+        self._tracking_configs: List[tuple[str, dict]] = []
         self._per_site_config: Dict[str, dict] = {}
+        self._client_executors: Dict[str, CollabExecutor] = {}
         Recipe.__init__(self, job)
 
     def _apply_per_site_config(self, config: Dict[str, Dict]) -> None:
@@ -124,6 +128,44 @@ class CollabRecipe(Recipe):
 
     def set_client_prop(self, name: str, value):
         self.client_app.set_prop(name, value)
+        # Client helpers can prepare executors before all shared defaults are set.
+        for target, executor in self._client_executors.items():
+            if name not in self._per_site_config.get(target, {}):
+                executor.props[name] = value
+
+    def _add_server_tracking(self, tracking_type: str, receiver_class: type, config: dict) -> None:
+        if tracking_type in ("mlflow", "wandb"):
+            config.setdefault("track_server", True)
+        # A single event name must match exactly, never by substring.
+        if isinstance(config.get("events"), str):
+            config["events"] = [config["events"]]
+        receiver = receiver_class(**config)
+
+        # Compare effective subscriptions independently of order and explicit defaults.
+        settings = inspect.signature(receiver_class).bind(**config)
+        settings.apply_defaults()
+        settings.arguments["events"] = frozenset(receiver.events)
+        key = (tracking_type, settings.arguments)
+        if key in self._tracking_configs:
+            return
+        self._job.to_server(receiver, "receiver")
+        self._tracking_configs.append(key)
+        self._forward_client_analytics()
+
+    def _forward_client_analytics(self) -> None:
+        # Do not send client data unless a server receiver subscribes to it.
+        event = f"{FED_EVENT_PREFIX}{ANALYTIC_EVENT_TYPE}"
+        if not any(event in settings["events"] for _, settings in self._tracking_configs):
+            return
+        for site in self._client_executors:
+            components = self._job._deploy_map[site].app_config.components.values()
+            if not any(
+                isinstance(component, ConvertToFedEvent)
+                and component.fed_event_prefix == FED_EVENT_PREFIX
+                and ANALYTIC_EVENT_TYPE in component.events_to_convert
+                for component in components
+            ):
+                self._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), site, id="event_to_fed")
 
     def finalize(self) -> FedJob:
         # finalize() is invoked by both Recipe.run() and Recipe.export(); a recipe
@@ -173,6 +215,7 @@ class CollabRecipe(Recipe):
         client_targets = self.configured_sites() or [ALL_SITES]
         for target in client_targets:
             self._add_client_app(target)
+        self._forward_client_analytics()
 
     def _add_client_app(self, target: str) -> None:
         job = self._job
@@ -192,6 +235,7 @@ class CollabRecipe(Recipe):
             props=props,
         )
         job.to(executor, target, id="executor", tasks=["*"])
+        self._client_executors[target] = executor
 
     @staticmethod
     def _user_source_entries(objs) -> List[tuple[str, Optional[str]]]:

@@ -149,7 +149,9 @@ and lets the tracking backend select the artifact location.
 For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving site's
 job result directory. An explicit job-local SQLite database must resolve
 inside that directory. Job-local artifact paths must stay inside the job run
-directory. A FileStore backend requires a site-configured study endpoint.
+directory. For local and remote stores, use run-relative text artifact paths
+such as ``notes/training.txt`` without parent references or URL components.
+A FileStore backend requires a site-configured study endpoint.
 If the installed MLflow version requires FileStore opt-in, set
 ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's environment.
 

@@ -24,6 +24,8 @@ from tensorboard.compat.proto.summary_pb2 import Summary, SummaryMetadata
 from tensorboard.plugins.text.summary_v2 import text_pb
 from tensorboard.summary.writer.event_file_writer import EventFileWriter
 
+from nvflare.app_common.utils.file_utils import resolve_path_under_root
+
 
 def _create_scalar_summary(tag: str, value: float, new_style: bool = False, double_precision: bool = False) -> Summary:
     value = float(value)
@@ -134,7 +136,8 @@ class TensorBoardEventWriter:
             writer_key = f"{main_tag.replace('/', '_')}_{tag}"
             writer = self.scalar_writers.get(writer_key)
             if writer is None:
-                writer = EventFileWriter(os.path.join(self.log_dir, writer_key))
+                subdir = resolve_path_under_root(os.fspath(self.log_dir), writer_key, "TensorBoard subseries")
+                writer = EventFileWriter(subdir)
                 self.scalar_writers[writer_key] = writer
             self._add_summary(writer, _create_scalar_summary(main_tag, scalar_value), global_step, walltime)
 

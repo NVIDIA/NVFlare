@@ -356,7 +356,10 @@ def add_experiment_tracking(
 ):
     """Add experiment tracking to a recipe.
 
-    Adds tracking receivers to the server and/or clients to collect and log metrics during training.
+    On CollabRecipe, the server records coordinator logs and receives standard
+    analytics from every client by default, including text and parameters from
+    other writers. Client forwarding follows the server receiver's subscription
+    to ``fed.analytix_log_stats``.
 
     Args:
         recipe: Recipe instance to augment with experiment tracking.
@@ -367,10 +370,11 @@ def add_experiment_tracking(
             generated job definition and must never contain actual credentials; configure
             authentication through the executing site's environment or a mounted secret
             instead.
-        client_side: If True, add tracking to clients (each client tracks locally).
-        server_side: If True, add tracking to server (aggregates metrics from all clients). Default: True.
+        client_side: Install receivers at clients. Defaults to False.
+        server_side: Install a server receiver. Defaults to True.
         clients: Optional list of client names for client-side tracking. If None, the
             client-side receiver is added to all clients. Only valid with client_side=True.
+            This option does not limit which clients forward analytics to the server.
             To give sites different receiver configs (e.g. per-site experiment names), call this
             function once per site with that site's tracking_config and clients=[site].
             Targeting specific clients requires the recipe's client apps to be per-site
@@ -379,24 +383,11 @@ def add_experiment_tracking(
             all-clients topology or unknown site names, targeted placement raises ValueError.
 
     Examples:
-        # Server-side MLflow tracking with local storage and recipe-derived names
+        # Server receiver
         add_experiment_tracking(recipe, "mlflow")
 
-        # Client-side tracking only (each client tracks independently)
+        # Client receivers only
         add_experiment_tracking(recipe, "mlflow", client_side=True, server_side=False)
-
-        # Both server and client tracking
-        add_experiment_tracking(recipe, "mlflow", {...}, client_side=True, server_side=True)
-
-        # Per-site client tracking configs (one call per site)
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-1-experiment"}},
-            client_side=True, server_side=False, clients=["site-1"],
-        )
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-2-experiment"}},
-            client_side=True, server_side=False, clients=["site-2"],
-        )
     """
     tracking_config = tracking_config or {}
     warn_on_potential_secrets(tracking_config, context="tracking_config")
@@ -404,7 +395,7 @@ def add_experiment_tracking(
     if tracking_type not in TRACKING_REGISTRY:
         raise ValueError(f"Invalid tracking type: {tracking_type}")
 
-    tracking_config = copy.deepcopy(tracking_config) if tracking_config else {}
+    tracking_config = copy.deepcopy(tracking_config)
     if tracking_type == "mlflow":
         kw_args = tracking_config.get("kw_args")
         if kw_args is None:
@@ -435,19 +426,9 @@ def add_experiment_tracking(
     module = importlib.import_module(TRACKING_REGISTRY[tracking_type]["receiver_module"])
     receiver_class = getattr(module, TRACKING_REGISTRY[tracking_type]["receiver_class"])
 
-    # Add server-side tracking
-    if server_side:
-        server_config = copy.deepcopy(tracking_config)
-        if tracking_type == "mlflow":
-            server_config["kw_args"].setdefault("run_name", f"{recipe_name}-Server")
-        receiver = receiver_class(**server_config)
-        recipe._job.to_server(receiver, "receiver")
-
-    # Add client-side tracking
+    # Validate client placement before enabling any server-side forwarding.
     if client_side:
-        # For client-side tracking, need to configure local events
-        # Deep copy to avoid shared mutable state (tracking_config may contain nested dicts)
-        client_config = copy.deepcopy(tracking_config)
+        client_config = copy.deepcopy(tracking_config) if server_side else tracking_config
         if tracking_type == "mlflow":
             client_config["kw_args"].setdefault("run_name", f"{recipe_name}-Client")
         # Override events to track local analytics (not federated)
@@ -458,6 +439,11 @@ def add_experiment_tracking(
         # Route through the recipe placement layer so existing per-site client apps
         # are preserved (to_clients would target ALL_SITES even when per-site apps exist).
         recipe._add_to_client_apps(client_receiver, clients=clients, id="client_receiver")
+
+    if server_side:
+        if tracking_type == "mlflow":
+            tracking_config["kw_args"].setdefault("run_name", f"{recipe_name}-Server")
+        recipe._add_server_tracking(tracking_type, receiver_class, tracking_config)
 
 
 def add_final_global_evaluation(

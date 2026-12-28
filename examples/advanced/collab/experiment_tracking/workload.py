@@ -1,0 +1,49 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from nvflare.collab import collab
+
+
+class Trainer:
+    @collab.publish
+    def train(self, prediction, step):
+        target = collab.get_app_prop("target_value")
+        if step == 0:
+            collab.log_params({"objective": "squared_error", "update_fraction": 0.5})
+        loss = (prediction - target) ** 2
+        collab.log_metric("train/loss", loss, step=step)
+        return (prediction + target) / 2, loss
+
+
+class Coordinator:
+    @collab.main
+    def run(self):
+        prediction = 0.0
+        rounds = 6
+        collab.log_param("rounds", rounds)
+        for step in range(rounds):
+            replies = collab.clients.train(prediction, step)
+            updates = [update for _, update in replies]
+            if replies.failures or len(updates) != 2:
+                raise RuntimeError(f"Expected both training sites at step {step}: {replies.failures}")
+            prediction = sum(weight for weight, _ in updates) / len(updates)
+            losses = [loss for _, loss in updates]
+            collab.log_metrics(
+                {
+                    "federated/mean_loss": sum(losses) / len(losses),
+                    "federated/min_loss": min(losses),
+                    "federated/max_loss": max(losses),
+                },
+                step=step,
+            )

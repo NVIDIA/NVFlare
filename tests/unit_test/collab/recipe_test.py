@@ -13,16 +13,21 @@
 # limitations under the License.
 
 import importlib
+import json
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.collab import CollabRecipe, collab
 from nvflare.collab.api import ClientApp, ModuleWrapper, ServerApp
 from nvflare.collab.api.decorators import supports_context
+from nvflare.recipe import add_experiment_tracking
 
 
 @collab.main
@@ -203,6 +208,84 @@ def test_recipe_materializes_only_each_sites_config_into_targeted_executor_props
     assert site_2_executor.props == {"shared": "value", "learning_rate": 0.02}
     assert "__per_site_config__" not in site_1_executor.props
     assert "__per_site_config__" not in site_2_executor.props
+
+
+@pytest.mark.parametrize("helper", ["config", "tracking"])
+def test_late_client_props_reach_prepared_executors(helper):
+    recipe = CollabRecipe("late_props")
+    recipe.set_per_site_config({"site-1": {"interval": 0}, "site-2": {}})
+    recipe.set_client_prop("interval", 1)
+    if helper == "tracking":
+        if find_spec("tensorboard") is None:
+            pytest.skip("TensorBoard not installed")
+        add_experiment_tracking(recipe, "tensorboard", client_side=True)
+    else:
+        recipe.add_client_config({"format_version": 2})
+
+    recipe.set_client_prop("interval", 5)
+    recipe.set_client_prop("enabled", False)
+    apps = recipe.finalize()._deploy_map
+    for site, interval in (("site-1", 0), ("site-2", 5)):
+        executor = apps[site].app_config.executors[0].executor
+        assert executor.props == {"interval": interval, "enabled": False}
+
+
+@pytest.mark.parametrize(
+    "tracker,receiver",
+    [("tensorboard", "TBAnalyticsReceiver"), ("mlflow", "MLflowReceiver"), ("wandb", "WandBReceiver")],
+)
+def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tracker, receiver, tmp_path):
+    spec = find_spec(tracker)
+    if spec is None or spec.origin is None:
+        pytest.skip(f"{tracker} not installed")
+    config = {
+        "mlflow": {"buffer_flush_time": 3},
+        "wandb": {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}},
+    }.get(tracker, {})
+    recipe = CollabRecipe("tracking")
+    add_experiment_tracking(recipe, tracker, config)
+    # Server tracking must not freeze client settings or duplicate an existing route.
+    recipe.set_per_site_config({"site-1": {}, "site-2": {}})
+    recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
+    events = [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]
+    add_experiment_tracking(recipe, tracker, {**config, "events": events[::-1]})
+    recipe.export(str(tmp_path))
+
+    root = tmp_path / "tracking"
+    server = json.loads((root / "app_server/config/config_fed_server.json").read_text())
+    receivers = [c for c in server["components"] if c["path"].endswith(f".{receiver}")]
+    assert len(receivers) == 1
+    if tracker != "tensorboard":
+        assert receivers[0]["args"]["track_server"] is True
+    if tracker == "mlflow":
+        assert receivers[0]["args"]["buffer_flush_time"] == 3
+    assert receivers[0]["args"]["events"] == events
+    for site in recipe.configured_sites():
+        client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
+        components = [c["path"].split(".")[-1] for c in client["components"]]
+        assert receiver not in components
+        assert components.count("ConvertToFedEvent") == 1
+        route = client["components"][components.index("ConvertToFedEvent")]
+        assert route["args"]["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
+        if site == "site-1":
+            assert route["id"] == "existing"
+
+
+def test_unconfigured_collab_does_not_forward_analytics():
+    recipe = CollabRecipe("plain")
+    client = recipe.finalize()._deploy_map["@ALL"]
+    assert not any(isinstance(c, ConvertToFedEvent) for c in client.app_config.components.values())
+
+
+@pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
+def test_rejected_client_selection_does_not_activate_server_tracking():
+    recipe = CollabRecipe("rejected")
+    recipe.set_per_site_config({"site-1": {}})
+    with pytest.raises(ValueError, match="unknown client site"):
+        add_experiment_tracking(recipe, "tensorboard", client_side=True, clients=["unknown"])
+    apps = recipe.finalize()._deploy_map
+    assert "receiver" not in apps["server"].app_config.components
+    assert not any(isinstance(c, ConvertToFedEvent) for c in apps["site-1"].app_config.components.values())
 
 
 def test_exported_module_package_imports_in_clean_process(tmp_path, monkeypatch):

@@ -11,11 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from functools import partial
 from typing import Any, Dict, List
 
+from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.utils.analytix_utils import send_analytic_dxo
 from nvflare.collab.api.app import App
 from nvflare.collab.api.constants import FL_CONTEXT_PROP
+from nvflare.fuel.utils.validation_utils import check_non_empty_str, check_non_negative_int
 
 
 class CollabAdaptor:
@@ -37,6 +41,7 @@ class CollabAdaptor:
         # function at this site can access it through the facade.
         app.set_prop(FL_CONTEXT_PROP, fl_ctx)
         engine = fl_ctx.get_engine()
+        app._log_analytics = partial(self._log_analytics, engine) if engine is not None else None
         if self.collab_obj_ids:
             for cid in self.collab_obj_ids:
                 obj = engine.get_component(cid)
@@ -46,3 +51,17 @@ class CollabAdaptor:
                 app.add_collab_object(cid, obj)
 
         return None
+
+    def _log_analytics(self, engine, key, value, data_type, *, step):
+        """Validate the entire call before sending one analytics event."""
+        check_non_empty_str("key", key)
+        data = AnalyticsData(key, value, data_type, sender=LogWriterName.COLLAB, global_step=step)
+        if data_type in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
+            check_non_negative_int("step", data.step)
+        if data_type in (AnalyticsDataType.METRICS, AnalyticsDataType.PARAMETERS):
+            for name in data.value:
+                check_non_empty_str("record name", name)
+
+        # Client and coordinator calls can overlap. Never share their event data.
+        with engine.new_context() as event_ctx:
+            send_analytic_dxo(self, data.to_dxo(), event_ctx)

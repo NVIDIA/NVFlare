@@ -50,6 +50,7 @@ before the method name. Group results contain successful responses; inspect
 | Example | What you'll learn | Data and setup |
 |---|---|---|
 | [Hello FedAvg](../../hello-world/hello-collab/README.md) | Synchronous rounds, model averaging, and per-client configuration | Synthetic PyTorch data; no download |
+| [Experiment tracking](experiment_tracking/README.md) | Compare client and coordinator metrics on the server with TensorBoard, MLflow or W&B | Two CPU sites, no download |
 | [Simple asynchronous MNIST](simple_async/README.md) | Nonblocking calls and immediately giving a finished client more work | MNIST downloaded automatically; CPU |
 | [Simple split learning](simple_split_learning/simple_split_learning.py) | Exchanging activations and gradients between client and server | MNIST downloaded automatically; CPU |
 

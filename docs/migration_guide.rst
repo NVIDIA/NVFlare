@@ -6,6 +6,23 @@ Migration Guide
 
 This guide covers API and configuration changes when upgrading between FLARE releases.
 
+Unreleased changes
+==================
+
+.. _collab_tracking_migration:
+
+Collab Experiment Tracking
+--------------------------
+
+When you run or export an existing ``CollabRecipe``, ``add_experiment_tracking()``
+now forwards standard analytics from **all clients** to the server and records
+coordinator logs by default. An explicit server subscription to
+``fed.analytix_log_stats`` also enables client forwarding.
+
+Review what clients log and where the server sends it. Standard analytics
+can include text, parameters and tags from other FLARE writers. Jobs that
+omit the helper keep their existing routes. See :ref:`experiment_tracking_collab`.
+
 Upgrading from 2.9 to 2.10
 ==========================
 

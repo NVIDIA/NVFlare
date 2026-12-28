@@ -18,3 +18,4 @@ We provide solutions for different client execution types. For the Client API, u
 
    experiment_tracking/experiment_tracking_apis
    experiment_tracking/experiment_tracking_log_writer
+   experiment_tracking/experiment_tracking_collab
