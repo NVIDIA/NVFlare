@@ -59,6 +59,75 @@ intentionally separate. Use recipes for supported high-level workflows. Use
 component placement or custom job construction, and keep that assembly behind
 a dedicated recipe when exposing a reusable high-level entrypoint.
 
+Final model evaluation for FedAvg
+---------------------------------
+
+Clients commonly evaluate the incoming global model before local training.
+For N training rounds, those metrics evaluate the initial model and the
+aggregates from the first N-1 rounds. The last aggregate is saved by the default
+persistor, but is not compared with the best checkpoint unless it is evaluated.
+
+Set ``evaluate_final_model=True`` on a FedAvg recipe to add one evaluation-only
+broadcast after the training loop::
+
+   recipe = FedAvgRecipe(
+       name="training",
+       model=model,
+       min_clients=2,
+       num_rounds=3,
+       train_script="client.py",
+       evaluate_final_model=True,
+       final_evaluation_timeout=600,
+   )
+
+The workflow performs N training broadcasts followed by one ``validate``
+broadcast of the final aggregate to the clients targeted in the last training
+round. There is no additional local training or weight aggregation in this
+phase. If training stops early, evaluation follows the last completed update.
+If no round updates the model, final evaluation is skipped. The final aggregate
+is evaluated directly, including when early-stopping persistence retained an
+earlier model in the latest checkpoint.
+
+This option defaults to ``False`` for compatibility with train-only scripts.
+Clients must handle ``flare.is_evaluate()`` and return an ``FLModel`` containing
+metrics only. Use a task-aware loop such as ``while flare.is_running()`` rather
+than exiting after a fixed number of training requests. Guard training code
+with ``flare.is_train()`` and keep evaluation free of training-state updates.
+For example, after applying the received global weights::
+
+   if flare.is_evaluate():
+       accuracy = evaluate(model, validation_loader)
+       flare.send(flare.FLModel(metrics={"accuracy": accuracy}))
+       continue
+
+Each client must report the selector's configured ``key_metric``. The existing
+``IntimeModelSelector`` applies its client weighting and min/max policy to those
+metrics and selects the final model as best only when it improves the selected
+score. A persistor supporting best-model events, such as the default PyTorch
+persistor, then saves the best checkpoint. This allows a one-training-round run
+to produce a best checkpoint with a compatible persistor. TensorFlow and NumPy
+default persistors still do not create separate best-checkpoint artifacts;
+they receive the selection metadata and final evaluation metrics.
+The final evaluation does not overwrite the final model with client weights.
+
+``final_evaluation_timeout`` is a positive number of seconds (default 6000).
+Aborted, missing, failed, stale, or weight-bearing validation replies cannot
+promote the final model. An incomplete or invalid reply set fails the final
+phase while retaining the checkpoints already saved during training.
+
+The job still has N training rounds. The evaluation request uses
+``current_round=N`` for a run starting at zero, while ``total_rounds`` remains N;
+use the task type to distinguish evaluation from training. Best-selection
+metadata uses that final model round, and ``metrics_summary.json`` reports
+per-client final metrics separately under ``final_model_evaluation``. Its
+``final_aggregated_metrics`` field continues to describe the training-round
+metrics, which may evaluate an earlier incoming model.
+
+This shared option is exposed by the PyTorch, TensorFlow, NumPy, and scikit-learn
+FedAvg recipes, including the FedProx and FedCE variants. Explicit cross-site
+evaluation helpers remain separate workflows and may perform additional model
+evaluations when also configured.
+
 Recipe Execution
 ----------------
 

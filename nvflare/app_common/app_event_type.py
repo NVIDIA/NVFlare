@@ -58,6 +58,7 @@ class AppEventType(object):
     GLOBAL_WEIGHTS_UPDATED = "_global_weights_updated"
     TRAINING_STARTED = "_training_started"
     TRAINING_FINISHED = "_training_finished"
+    FINAL_MODEL_EVALUATION_COMPLETED = "_final_model_evaluation_completed"
     TRAIN_DONE = "_train_done"
 
     CROSS_VAL_INIT = "_cross_val_init"

@@ -75,6 +75,8 @@ class FedCERecipe(FedAvgRecipe):
         enable_tensor_disk_offload: bool = False,
         client_memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         if not isinstance(min_clients, int):
             raise TypeError(f"min_clients must be int, got {type(min_clients).__name__}")
@@ -135,4 +137,6 @@ class FedCERecipe(FedAvgRecipe):
             enable_tensor_disk_offload=enable_tensor_disk_offload,
             client_memory_gc_rounds=client_memory_gc_rounds,
             cuda_empty_cache=cuda_empty_cache,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )

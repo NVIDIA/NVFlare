@@ -1230,3 +1230,26 @@ def _isolate_module_clocks(monkeypatch):
         monkeypatch,
         "nvflare.app_common.widgets.metrics_artifact_writer",
     )
+
+
+def test_final_evaluation_metrics_are_separate_from_training_metrics(tmp_path):
+    ctx = _make_fl_ctx(str(tmp_path))
+    writer = MetricsArtifactWriter()
+    writer.handle_event(EventType.START_RUN, ctx)
+    _record_round(writer, ctx, 2, {"accuracy": 0.2})
+    ctx.set_prop(
+        AppConstants.FINAL_MODEL_EVALUATION,
+        {
+            "model_round": 3,
+            "sites": [{"name": "site-1", "metrics": {"accuracy": 0.8, "invalid": float("nan")}}],
+        },
+        private=True,
+        sticky=False,
+    )
+    writer.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    _finish_run(writer, ctx)
+    summary = _read_summary(tmp_path)
+    assert _metrics_to_dict(summary["final_aggregated_metrics"]) == {"accuracy": 0.2}
+    final = summary["final_model_evaluation"]
+    assert final["model_round"] == 3
+    assert final["sites"] == [{"name": "site-1", "metrics": [{"name": "accuracy", "value": 0.8}]}]

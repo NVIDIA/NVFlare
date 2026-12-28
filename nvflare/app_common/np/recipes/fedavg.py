@@ -40,6 +40,9 @@ class NumpyFedAvgRecipe(UnifiedFedAvgRecipe):
     - Script runners for client-side training execution
 
     Args:
+        evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
+            Clients must handle evaluation-only tasks and return metrics only.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model (as list or numpy array) to start federated training with.
             Lists are preferred for JSON serialization compatibility. Required unless
@@ -145,6 +148,8 @@ class NumpyFedAvgRecipe(UnifiedFedAvgRecipe):
         client_memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
         execution_lifetime: str = "job",
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         # Store model and initial_ckpt for NumPy-specific setup (model wins over initial_model for 2.7 compat)
         self._np_model = model if model is not None else initial_model
@@ -181,6 +186,8 @@ class NumpyFedAvgRecipe(UnifiedFedAvgRecipe):
             client_memory_gc_rounds=client_memory_gc_rounds,
             cuda_empty_cache=cuda_empty_cache,
             execution_lifetime=execution_lifetime,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )
 
         # Override framework for cross-site evaluation compatibility

@@ -104,6 +104,8 @@ class IntimeModelSelector(Widget):
             self._before_accept(fl_ctx)
         elif event_type == AppEventType.BEFORE_AGGREGATION:
             self._before_aggregate(fl_ctx)
+        elif event_type == AppEventType.FINAL_MODEL_EVALUATION_COMPLETED:
+            self._consider_final_model(fl_ctx)
 
     def _startup(self):
         self._reset_stats()
@@ -153,6 +155,10 @@ class IntimeModelSelector(Widget):
             self.log_warning(fl_ctx, f"validation metric not existing in {client_name}")
             return False
 
+        n_iter = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0) if self.weigh_by_local_iter else 1.0
+        return self._accumulate_metric(validation_metric, client_name, n_iter, fl_ctx)
+
+    def _accumulate_metric(self, validation_metric, client_name, n_iter, fl_ctx):
         # select key metric if dictionary of metrics is provided
         if isinstance(validation_metric, dict):
             if self.key_metric in validation_metric:
@@ -183,11 +189,6 @@ class IntimeModelSelector(Widget):
 
         self.log_info(fl_ctx, f"validation metric {validation_metric} from client {client_name}")
 
-        if self.weigh_by_local_iter:
-            n_iter = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0)
-        else:
-            n_iter = 1.0
-
         aggregation_weights = self.aggregation_weights.get(client_name, 1.0)
         self.log_debug(fl_ctx, f"aggregation weight: {aggregation_weights}")
 
@@ -197,7 +198,23 @@ class IntimeModelSelector(Widget):
         self.validation_metric_sum_of_weights += weight
         return True
 
-    def _before_aggregate(self, fl_ctx):
+    def _consider_final_model(self, fl_ctx):
+        evaluation = fl_ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION)
+        if not isinstance(evaluation, dict) or not evaluation.get("sites"):
+            return False
+        self._reset_stats()
+        for site in evaluation["sites"]:
+            steps = site.get("meta", {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0)
+            weight = steps if self.weigh_by_local_iter else 1.0
+            if not self._accumulate_metric(site.get("metrics"), site["name"], weight, fl_ctx):
+                self._reset_stats()
+                self.log_warning(fl_ctx, "Final model selection skipped because a client did not report the key metric")
+                return False
+        return self._before_aggregate(
+            fl_ctx, model_round=evaluation["model_round"], metric_source="final_model_evaluation"
+        )
+
+    def _before_aggregate(self, fl_ctx, model_round=None, metric_source=None):
         if self.validation_metric_sum_of_weights == 0:
             self.log_debug(fl_ctx, "nothing accumulated")
             return False
@@ -214,7 +231,7 @@ class IntimeModelSelector(Widget):
             fl_ctx.set_prop(AppConstants.VALIDATION_RESULT, self.best_val_metric, private=True, sticky=False)
             fl_ctx.set_prop(
                 AppConstants.METRICS_SELECTION_INFO,
-                self._make_metrics_selection_info(current_round),
+                self._make_metrics_selection_info(current_round if model_round is None else model_round, metric_source),
                 private=True,
                 sticky=False,
             )
@@ -223,11 +240,11 @@ class IntimeModelSelector(Widget):
         self._reset_stats()
         return True
 
-    def _make_metrics_selection_info(self, current_round):
+    def _make_metrics_selection_info(self, current_round, metric_source=None):
         mode = "min" if self.negate_key_metric else "max"
         return {
             "source": self.__class__.__name__,
-            "metric_source": self.validation_metric_name,
+            "metric_source": metric_source or self.validation_metric_name,
             "key_metric": {
                 "name": self.key_metric,
                 "mode": mode,

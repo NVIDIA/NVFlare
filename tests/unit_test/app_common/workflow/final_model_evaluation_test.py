@@ -1,0 +1,291 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from types import SimpleNamespace
+
+import pytest
+
+from nvflare.apis.client import Client
+from nvflare.apis.controller_spec import ClientTask
+from nvflare.apis.dxo import DXO, DataKind
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.signal import Signal
+from nvflare.app_common.abstract.fl_model import FLModel
+from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
+from nvflare.app_common.workflows.final_model_evaluation import evaluate_final_global_model
+
+
+def test_final_broadcast_uses_last_weights_without_training_or_changing_round_counters():
+    model = FLModel(params={"weight": [9.0]}, metrics={"accuracy": 0.1}, current_round=2, total_rounds=3)
+    ctx = FLContext()
+    events = []
+    calls = []
+
+    def broadcast(**kwargs):
+        calls.append(kwargs)
+        task = kwargs["task"]
+        request = FLModelUtils.from_shareable(task.data)
+        assert task.name == "validate"
+        assert request.params == {"weight": [9.0]}
+        assert request.current_round == 3
+        assert request.total_rounds == 3
+        assert request.metrics is None
+        assert kwargs["min_responses"] == 2
+        for name, score in [("site-1", 0.8), ("site-2", 0.9)]:
+            reply = ClientTask(Client(name, "token"), task)
+            reply.result = DXO(DataKind.METRICS, {"accuracy": score}).to_shareable()
+            task.result_received_cb(reply, ctx)
+            assert reply.result is None
+
+    controller = SimpleNamespace(
+        current_round=2,
+        fl_ctx=ctx,
+        abort_signal=Signal(),
+        info=lambda *args: None,
+        broadcast_and_wait=broadcast,
+        event=events.append,
+    )
+    evaluate_final_global_model(controller, model, ["site-1", "site-2"], 60)
+    assert len(calls) == 1
+    assert events == [AppEventType.FINAL_MODEL_EVALUATION_COMPLETED]
+    assert controller.current_round == 2
+    assert model.current_round == 2
+    assert model.params == {"weight": [9.0]}
+    assert ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION)["model_round"] == 3
+
+
+@pytest.mark.parametrize("kind", ["missing", "weights", "stale", "empty"])
+def test_failed_final_evaluation_does_not_publish_results(kind):
+    ctx = FLContext()
+    events = []
+    retained = []
+    controller = SimpleNamespace(
+        current_round=0, fl_ctx=ctx, abort_signal=Signal(), info=lambda *args: None, event=events.append
+    )
+
+    def broadcast(**kwargs):
+        task = kwargs["task"]
+        retained.append(task)
+        if kind == "missing":
+            return
+        client_task = ClientTask(Client("site-1", "token"), task)
+        client_task.result = DXO(
+            DataKind.WEIGHTS if kind == "weights" else DataKind.METRICS,
+            {} if kind == "empty" else {"accuracy": 0.9},
+        ).to_shareable()
+        if kind == "stale":
+            client_task.result.set_header(AppConstants.CURRENT_ROUND, 0)
+        task.result_received_cb(client_task, ctx)
+
+    controller.broadcast_and_wait = broadcast
+    with pytest.raises(RuntimeError, match="Final model evaluation"):
+        evaluate_final_global_model(controller, FLModel(params={"weight": [1.0]}), ["site-1"], 60)
+    assert events == []
+    assert ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION) is None
+    # A late result cannot publish a partial score after the evaluation has closed.
+    late = ClientTask(Client("site-1", "token"), retained[0])
+    late.result = DXO(DataKind.METRICS, {"accuracy": 0.99}).to_shareable()
+    retained[0].result_received_cb(late, ctx)
+    assert events == []
+
+
+def test_aborted_final_evaluation_does_not_broadcast():
+    signal = Signal()
+    signal.trigger(True)
+    controller = SimpleNamespace(abort_signal=signal)
+    evaluate_final_global_model(controller, FLModel(params={"weight": [1.0]}), ["site-1"], 60)
+
+
+@pytest.mark.parametrize(
+    "mode,best,final,expect_update",
+    [
+        ("max", None, 0.8, True),
+        ("max", 0.9, 0.8, False),
+        ("max", 0.7, 0.8, True),
+        ("min", 0.9, 0.8, True),
+        ("min", 0.7, 0.8, False),
+    ],
+)
+def test_final_metrics_select_the_final_model_even_after_one_training_round(mode, best, final, expect_update):
+    selector = IntimeModelSelector(key_metric="score", negate_key_metric=mode == "min")
+    if best is not None:
+        selector.best_val_metric = -best if mode == "min" else best
+        selector.best_raw_val_metric = best
+    events = []
+    selector.fire_event = lambda event, ctx: events.append(event)
+    ctx = FLContext()
+    ctx.set_prop(AppConstants.CURRENT_ROUND, 0, private=True, sticky=False)
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, {"weights": {"weight": [9.0]}, "meta": {}}, private=True, sticky=True)
+    ctx.set_prop(
+        AppConstants.FINAL_MODEL_EVALUATION,
+        {
+            "model_round": 1,
+            "sites": [{"name": "site-1", "metrics": {"score": final}, "meta": {}}],
+        },
+        private=True,
+        sticky=False,
+    )
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert events == ([AppEventType.GLOBAL_BEST_MODEL_AVAILABLE] if expect_update else [])
+    if expect_update:
+        selection = ctx.get_prop(AppConstants.METRICS_SELECTION_INFO)
+        assert selection["best_round"] == 1
+        assert selection["metric_source"] == "final_model_evaluation"
+        assert selection["best_metrics"]["score"] == final
+
+
+def test_final_selection_honors_client_weights_and_rejects_partial_key_metrics():
+    selector = IntimeModelSelector(key_metric="score", aggregation_weights={"site-1": 3.0, "site-2": 1.0})
+    selector.fire_event = lambda *args, **kwargs: None
+    ctx = FLContext()
+    ctx.set_prop(
+        AppConstants.FINAL_MODEL_EVALUATION,
+        {
+            "model_round": 2,
+            "sites": [
+                {"name": "site-1", "metrics": {"score": 0.8}},
+                {"name": "site-2", "metrics": {"score": 0.4}},
+            ],
+        },
+        private=True,
+        sticky=False,
+    )
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert selector.best_raw_val_metric == pytest.approx(0.7)
+    ctx.set_prop(
+        AppConstants.FINAL_MODEL_EVALUATION,
+        {
+            "model_round": 2,
+            "sites": [
+                {"name": "site-1", "metrics": {"score": 1.0}},
+                {"name": "site-2", "metrics": {"other": 0.4}},
+            ],
+        },
+        private=True,
+        sticky=False,
+    )
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert selector.best_raw_val_metric == pytest.approx(0.7)
+
+
+@pytest.mark.parametrize("rounds,final_score,expected_best", [(1, 0.8, 1), (3, 0.8, 3), (3, 0.1, 1)])
+def test_training_then_one_final_evaluation_saves_matching_best_checkpoint(
+    tmp_path, rounds, final_score, expected_best
+):
+    import numpy as np
+    import torch
+
+    from nvflare.apis.event_type import EventType
+    from nvflare.apis.fl_constant import FLContextKey, FLMetaKey, ReservedKey
+    from nvflare.app_common.workflows.fedavg import FedAvg
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    ctx = FLContext()
+    ctx.put(ReservedKey.RUN_NUM, "test", private=False, sticky=True)
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path), private=True, sticky=True)
+    persistor = PTFileModelPersistor(load_device="cpu")
+    selector = IntimeModelSelector(key_metric="accuracy")
+    broadcasts = []
+
+    def dispatch(event_type, fl_ctx):
+        selector.handle_event(event_type, fl_ctx)
+        persistor.handle_event(event_type, fl_ctx)
+
+    selector.fire_event = dispatch
+    persistor.fire_event = dispatch
+    controller = FedAvg(num_clients=2, num_rounds=rounds, model={"w": np.array([0.0])}, evaluate_final_model=True)
+    controller.engine = SimpleNamespace()
+    controller.fl_ctx = ctx
+    controller.abort_signal = Signal()
+    controller.persistor = persistor
+    controller.event = lambda event: dispatch(event, ctx)
+    controller.fire_event = dispatch
+    controller.sample_clients = lambda count: ["site-1", "site-2"]
+    controller.get_num_standing_tasks = lambda: 0
+    dispatch(EventType.START_RUN, ctx)
+
+    def train(**kwargs):
+        broadcasts.append("train")
+        assert kwargs["task_name"] == "train"
+        for name in ["site-1", "site-2"]:
+            if controller.current_round > 0:
+                selector._accumulate_metric({"accuracy": 0.2}, name, 1.0, ctx)
+            kwargs["callback"](
+                FLModel(
+                    params={"w": np.array([controller.current_round + 1.0])},
+                    metrics={"accuracy": 0.2},
+                    meta={"client_name": name, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+                )
+            )
+
+    def evaluate(**kwargs):
+        broadcasts.append("validate")
+        task = kwargs["task"]
+        assert FLModelUtils.from_shareable(task.data).params["w"].item() == rounds
+        for name in ["site-1", "site-2"]:
+            reply = ClientTask(Client(name, "token"), task)
+            reply.result = DXO(DataKind.METRICS, {"accuracy": final_score}).to_shareable()
+            task.result_received_cb(reply, ctx)
+
+    controller.send_model = train
+    controller.broadcast_and_wait = evaluate
+    controller.run()
+    assert broadcasts == ["train"] * rounds + ["validate"]
+    assert torch.load(tmp_path / "FL_global_model.pt", weights_only=True)["model"]["w"].item() == rounds
+    assert torch.load(tmp_path / "best_FL_global_model.pt", weights_only=True)["model"]["w"].item() == expected_best
+
+
+@pytest.mark.parametrize("all_skipped", [False, True])
+def test_final_phase_runs_after_early_stop_but_not_when_all_updates_are_skipped(all_skipped):
+    from nvflare.app_common.workflows.base_fedavg import _make_unchanged_model_result
+    from nvflare.app_common.workflows.fedavg import FedAvg
+
+    controller = FedAvg(
+        num_clients=1,
+        num_rounds=3,
+        model={"w": 0.0},
+        evaluate_final_model=True,
+        stop_cond="accuracy >= 0.1",
+    )
+    controller.engine = SimpleNamespace()
+    controller.fl_ctx = FLContext()
+    controller.abort_signal = Signal()
+    controller.event = lambda *args: None
+    controller.fire_event = lambda *args, **kwargs: None
+    controller.sample_clients = lambda count: ["site-1"]
+    controller.get_num_standing_tasks = lambda: 0
+    controller.save_model = lambda model: None
+    tasks = []
+
+    def train(**kwargs):
+        tasks.append("train")
+        if not all_skipped:
+            kwargs["callback"](FLModel(params={"w": 1.0}, metrics={"accuracy": 0.2}, meta={"client_name": "site-1"}))
+
+    def evaluate(**kwargs):
+        tasks.append("validate")
+        task = kwargs["task"]
+        reply = ClientTask(Client("site-1", "token"), task)
+        reply.result = DXO(DataKind.METRICS, {"accuracy": 0.8}).to_shareable()
+        task.result_received_cb(reply, controller.fl_ctx)
+
+    controller.send_model = train
+    controller.broadcast_and_wait = evaluate
+    if all_skipped:
+        controller._get_aggregated_result = lambda: _make_unchanged_model_result(controller.current_round)
+    controller.run()
+    assert tasks == (["train"] * 3 if all_skipped else ["train", "validate"])
