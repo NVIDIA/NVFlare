@@ -627,6 +627,28 @@ def test_initial_checkpoint_yields_to_a_trained_output_not_saved_yet(tmp_path, m
     assert inventory["pretrained.pt"].location == str(tmp_path / persistor.best_global_model_file_name)
 
 
+def test_initial_checkpoint_is_not_advertised_when_training_overwrites_it(tmp_path, model_audit_records):
+    """A source at a training output path is overwritten by the first save, not an initial model."""
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    source = tmp_path / "FL_global_model.pt"
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(source), load_device="cpu")
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    assert persistor.get_model_inventory(ctx) == {}
+
+    torch.save({"weight": torch.tensor([7.0])}, source)
+    inventory = persistor.get_model_inventory(ctx)
+    assert list(inventory) == ["FL_global_model.pt"]
+    assert inventory["FL_global_model.pt"].location == str(source)
+    assert not (inventory["FL_global_model.pt"].props or {}).get("source")
+
+
 def _dispatched_checkpoints(tmp_path, requested, monkeypatch, model_audit_records):
     torch = pytest.importorskip("torch")
     from nvflare.apis.event_type import EventType

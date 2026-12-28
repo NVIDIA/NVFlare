@@ -442,9 +442,16 @@ class PTFileModelPersistor(ModelPersistor):
     def get_model_inventory(self, fl_ctx: FLContext) -> Dict[str, ModelDescriptor]:
         model_inventory = {}
 
-        # Include source checkpoint if provided (supports external/pre-trained models)
+        # Include source checkpoint if provided (supports external/pre-trained models).
+        # A source that resolves to a training output path is overwritten in place by the
+        # first save, so it must not be advertised as the initial checkpoint.
         source = self._resolve_source_checkpoint(fl_ctx)
-        if source and os.path.exists(source):
+        trained_paths = {
+            path
+            for path in (getattr(self, "_ckpt_save_path", None), getattr(self, "_best_ckpt_save_path", None))
+            if path
+        }
+        if source and os.path.exists(source) and os.path.realpath(source) not in trained_paths:
             _, tail = os.path.split(source)
             # Trained outputs own their configured filenames even before they exist, so the
             # initial checkpoint keeps its basename unless that is one of them; the prefix is
