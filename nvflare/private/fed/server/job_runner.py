@@ -44,6 +44,7 @@ from nvflare.apis.job_def import ALL_SITES, Job, JobMetaKey, RunStatus
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
 from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.apis.job_scheduler_spec import DispatchInfo
+from nvflare.apis.storage import StorageException
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
@@ -151,6 +152,9 @@ class JobRunner(FLComponent):
         self._job_start_locks = weakref.WeakValueDictionary()
         # SUBMITTED while deploying, DISPATCHED once committed to launch.
         self._starting_jobs: dict[str, RunStatus] = {}
+        # A failed status write must not make a SUBMITTED job deploy again.
+        # Only the scheduling thread owns this retry state; it is not persisted.
+        self._pending_failed_jobs = {}
 
     def get_job_blocking_shutdown(self):
         """Return the ID of a job that is starting, or is tracked and not aborted; None if there is none."""
@@ -908,153 +912,185 @@ class JobRunner(FLComponent):
             self.log_warning(fl_ctx, f"Cannot remove output link folders of job {job_id}: {failed}")
 
     def run(self, fl_ctx: FLContext):
-        """Starts job runner."""
+        """Keep scheduling after a failed pass; preserve its traceback for diagnosis."""
         engine = fl_ctx.get_engine()
         job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
         if job_manager:
             thread = threading.Thread(target=self._job_complete_process, args=[engine])
             thread.start()
-
             while not self.ask_to_stop:
                 time.sleep(1.0)
-                if not isinstance(engine.server.server_state, HotState):
-                    continue
-
-                if not engine.get_clients():
-                    # no clients registered yet - don't try to schedule!
-                    continue
-
                 try:
-                    approved_jobs = job_manager.get_jobs_to_schedule(fl_ctx)
-                except Exception as e:
-                    self.log_error(fl_ctx, f"Error getting jobs to schedule: {secure_format_exception(e)}")
-                    continue
-                self.log_debug(
-                    fl_ctx, f"{fl_ctx.get_identity_name()} Got approved_jobs: {approved_jobs} from the job_manager"
-                )
-
-                if self.scheduler:
-                    ready_job, sites = self.scheduler.schedule_job(
-                        job_manager=job_manager, job_candidates=approved_jobs, fl_ctx=fl_ctx
-                    )
-
-                    if ready_job:
-                        client_sites = {k: v for k, v in sites.items() if k != SiteType.SERVER}
-                        with self._get_job_start_lock(ready_job.job_id):
-                            can_deploy = not self._check_job_status(
-                                job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
-                            )
-                            if can_deploy:
-                                with self._start_lock:
-                                    self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
-                        if not can_deploy:
-                            self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
-                            self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
-                            continue
-                        job_id = None
-                        try:
-                            self.log_info(fl_ctx, f"Got the job: {ready_job.job_id} from the scheduler to run")
-                            fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, ready_job.job_id, sticky=False)
-                            job_id, failed_clients = self._deploy_job(ready_job, sites, fl_ctx)
-                            # Claim start atomically with pre-run abort. Once claimed, abort
-                            # returns busy until startup finishes; deployment and launch stay unlocked.
-                            with self._get_job_start_lock(ready_job.job_id):
-                                can_start = not self._check_job_status(
-                                    job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
-                                )
-                                if can_start:
-                                    with self._start_lock:
-                                        self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
-                            if not can_start:
-                                self.log_info(
-                                    fl_ctx,
-                                    f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
-                                )
-                                self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
-                                continue
-                            job_manager.set_status(ready_job.job_id, RunStatus.DISPATCHED, fl_ctx)
-
-                            deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
-                            if deploy_detail:
-                                job_manager.update_meta(
-                                    ready_job.job_id,
-                                    {
-                                        JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail,
-                                        JobMetaKey.SCHEDULE_COUNT.value: ready_job.meta[
-                                            JobMetaKey.SCHEDULE_COUNT.value
-                                        ],
-                                        JobMetaKey.LAST_SCHEDULE_TIME.value: ready_job.meta[
-                                            JobMetaKey.LAST_SCHEDULE_TIME.value
-                                        ],
-                                        JobMetaKey.SCHEDULE_HISTORY.value: ready_job.meta[
-                                            JobMetaKey.SCHEDULE_HISTORY.value
-                                        ],
-                                    },
-                                    fl_ctx,
-                                )
-                                self.log_info(fl_ctx, f"Updated the schedule history of Job: {job_id}")
-
-                            if failed_clients:
-                                deployable_clients = {k: v for k, v in client_sites.items() if k not in failed_clients}
-                            else:
-                                deployable_clients = client_sites
-
-                            self._start_run(
-                                job_id=job_id,
-                                job=ready_job,
-                                client_sites=deployable_clients,
-                                fl_ctx=fl_ctx,
-                                expected_client_names=client_sites.keys(),
-                            )
-                            # Persist RUNNING before completion can select and publish a
-                            # terminal verdict for a server job that has already exited.
-                            job_manager.set_status(ready_job.job_id, RunStatus.RUNNING, fl_ctx)
-                            with self.lock:
-                                self.running_jobs[job_id] = ready_job
-                            self.log_info(fl_ctx, f"Job: {job_id} started to run, status changed to RUNNING.")
-                        except Exception as e:
-                            startup_aborted = False
-                            if job_id:
-                                startup_aborted = self._discard_failed_start(job_id, engine)
-                                try:
-                                    self._stop_run(job_id, fl_ctx)
-                                except Exception as stop_error:
-                                    self.log_error(
-                                        fl_ctx, f"Failed to stop job {job_id}: {secure_format_exception(stop_error)}"
-                                    )
-                                try:
-                                    retire_job_traffic(
-                                        engine.get_cell(), job_id, ready_job.meta.get(JobMetaKey.JOB_CLIENTS, ())
-                                    )
-                                except Exception:
-                                    pass
-                            self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
-                            with self._get_job_start_lock(ready_job.job_id):
-                                if self._check_job_status(
-                                    job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
-                                ):
-                                    job_manager.set_status(
-                                        ready_job.job_id,
-                                        RunStatus.FINISHED_ABORTED if startup_aborted else RunStatus.FAILED_TO_RUN,
-                                        fl_ctx,
-                                    )
-
-                            deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
-                            if deploy_detail:
-                                job_manager.update_meta(
-                                    ready_job.job_id, {JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail}, fl_ctx
-                                )
-
-                            self._fire_job_lifecycle_event(EventType.JOB_ABORTED, ready_job.job_id, fl_ctx)
-                            self.log_error(
-                                fl_ctx, f"Failed to run the Job ({ready_job.job_id}): {secure_format_exception(e)}"
-                            )
-                        finally:
-                            with self._start_lock:
-                                self._starting_jobs.pop(ready_job.job_id, None)
+                    self._run_scheduling_pass(engine, job_manager, fl_ctx)
+                except Exception:
+                    self.log_exception(fl_ctx, "Error in job scheduling pass")
             thread.join()
         else:
             self.log_error(fl_ctx, "There's no Job Manager defined. Won't be able to run the jobs.")
+
+    def _run_scheduling_pass(self, engine, job_manager, fl_ctx: FLContext):
+        """Run one scheduling attempt, retaining failed writes before admitting jobs again."""
+        if not isinstance(engine.server.server_state, HotState):
+            return
+
+        self._retry_failed_job_updates(job_manager, fl_ctx)
+
+        if not engine.get_clients():
+            # no clients registered yet - don't try to schedule!
+            return
+
+        approved_jobs = [
+            job for job in job_manager.get_jobs_to_schedule(fl_ctx) if job.job_id not in self._pending_failed_jobs
+        ]
+        self.log_debug(fl_ctx, f"{fl_ctx.get_identity_name()} Got approved_jobs: {approved_jobs} from the job_manager")
+
+        if self.scheduler:
+            ready_job, sites = self.scheduler.schedule_job(
+                job_manager=job_manager, job_candidates=approved_jobs, fl_ctx=fl_ctx
+            )
+
+            if ready_job:
+                client_sites = {k: v for k, v in sites.items() if k != SiteType.SERVER}
+                job_id = None
+                try:
+                    # A pre-deploy read can fail before _deploy_job clears the last job's detail.
+                    fl_ctx.remove_prop(FLContextKey.JOB_DEPLOY_DETAIL)
+                    with self._get_job_start_lock(ready_job.job_id):
+                        can_deploy = not self._check_job_status(
+                            job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                        )
+                        if can_deploy:
+                            with self._start_lock:
+                                self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
+                    if not can_deploy:
+                        self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
+                        self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                        return
+                    self.log_info(fl_ctx, f"Got the job: {ready_job.job_id} from the scheduler to run")
+                    fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, ready_job.job_id, sticky=False)
+                    job_id, failed_clients = self._deploy_job(ready_job, sites, fl_ctx)
+                    # Claim start atomically with pre-run abort. Once claimed, abort
+                    # returns busy until startup finishes; deployment and launch stay unlocked.
+                    with self._get_job_start_lock(ready_job.job_id):
+                        can_start = not self._check_job_status(
+                            job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                        )
+                        if can_start:
+                            with self._start_lock:
+                                self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
+                    if not can_start:
+                        self.log_info(
+                            fl_ctx,
+                            f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
+                        )
+                        self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                        return
+                    job_manager.set_status(ready_job.job_id, RunStatus.DISPATCHED, fl_ctx)
+
+                    deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
+                    if deploy_detail:
+                        job_manager.update_meta(
+                            ready_job.job_id,
+                            {
+                                JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail,
+                                JobMetaKey.SCHEDULE_COUNT.value: ready_job.meta[JobMetaKey.SCHEDULE_COUNT.value],
+                                JobMetaKey.LAST_SCHEDULE_TIME.value: ready_job.meta[
+                                    JobMetaKey.LAST_SCHEDULE_TIME.value
+                                ],
+                                JobMetaKey.SCHEDULE_HISTORY.value: ready_job.meta[JobMetaKey.SCHEDULE_HISTORY.value],
+                            },
+                            fl_ctx,
+                        )
+                        self.log_info(fl_ctx, f"Updated the schedule history of Job: {job_id}")
+
+                    if failed_clients:
+                        deployable_clients = {k: v for k, v in client_sites.items() if k not in failed_clients}
+                    else:
+                        deployable_clients = client_sites
+
+                    self._start_run(
+                        job_id=job_id,
+                        job=ready_job,
+                        client_sites=deployable_clients,
+                        fl_ctx=fl_ctx,
+                        expected_client_names=client_sites.keys(),
+                    )
+                    # Persist RUNNING before completion can select and publish a
+                    # terminal verdict for a server job that has already exited.
+                    job_manager.set_status(ready_job.job_id, RunStatus.RUNNING, fl_ctx)
+                    with self.lock:
+                        self.running_jobs[job_id] = ready_job
+                    self.log_info(fl_ctx, f"Job: {job_id} started to run, status changed to RUNNING.")
+                except Exception:
+                    self.log_exception(fl_ctx, f"Failed to run job {ready_job.job_id}")
+                    startup_aborted = False
+                    if job_id:
+                        startup_aborted = self._discard_failed_start(job_id, engine)
+                        try:
+                            self._stop_run(job_id, fl_ctx)
+                        except Exception as stop_error:
+                            self.log_error(
+                                fl_ctx, f"Failed to stop job {job_id}: {secure_format_exception(stop_error)}"
+                            )
+                        try:
+                            retire_job_traffic(
+                                engine.get_cell(), job_id, ready_job.meta.get(JobMetaKey.JOB_CLIENTS, ())
+                            )
+                        except Exception:
+                            pass
+                    self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                    status = RunStatus.FINISHED_ABORTED if startup_aborted else RunStatus.FAILED_TO_RUN
+                    deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
+                    self._pending_failed_jobs[ready_job.job_id] = (status, deploy_detail)
+                    try:
+                        self._persist_failed_job_state(job_manager, ready_job.job_id, status, deploy_detail, fl_ctx)
+                        self._pending_failed_jobs.pop(ready_job.job_id)
+                    except Exception:
+                        self.log_exception(
+                            fl_ctx, f"Cannot persist failure state for job {ready_job.job_id}; deferring rescheduling"
+                        )
+                    finally:
+                        # Release scheduler capacity even when failure metadata cannot be saved.
+                        self._fire_job_lifecycle_event(EventType.JOB_ABORTED, ready_job.job_id, fl_ctx)
+                finally:
+                    with self._start_lock:
+                        self._starting_jobs.pop(ready_job.job_id, None)
+
+    def _persist_failed_job_state(self, job_manager, job_id, status, deploy_detail, fl_ctx):
+        """Save startup failure under the same per-job lock used by abort and deletion.
+
+        get_job() can return None for both unreadable and deleted jobs. Only an
+        authoritative absence check permits dropping a retry for a missing job;
+        custom managers without that optional check retain the retry safely.
+        """
+        with self._get_job_start_lock(job_id):
+            job = job_manager.get_job(job_id, fl_ctx)
+            if job is None:
+                try:
+                    if job_manager.job_exists(job_id, fl_ctx) is False:
+                        return
+                except NotImplementedError:
+                    pass
+                raise StorageException(f"Cannot read failed job {job_id} to persist its status")
+            if job.meta.get(JobMetaKey.STATUS) != RunStatus.FINISHED_ABORTED:
+                job_manager.set_status(job_id, status, fl_ctx)
+            if deploy_detail:
+                job_manager.update_meta(job_id, {JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail}, fl_ctx)
+
+    def _retry_failed_job_updates(self, job_manager, fl_ctx):
+        """Retry storage writes, not deployment, while allowing healthy jobs through.
+
+        The first failure is logged by the startup handler. Subsequent failures
+        stay pending without emitting the same error every second. Recovery or
+        confirmed deletion removes the entry; JOB_ABORTED is not emitted twice.
+        """
+        for job_id, (status, deploy_detail) in list(self._pending_failed_jobs.items()):
+            try:
+                self._persist_failed_job_state(job_manager, job_id, status, deploy_detail, fl_ctx)
+            except Exception:
+                continue
+            self._pending_failed_jobs.pop(job_id)
+            self.log_info(fl_ctx, f"Resolved pending failure-state update for job {job_id}")
 
     def _discard_failed_start(self, job_id, engine):
         """Discard startup bookkeeping and prevent a late waiter from recreating it."""
