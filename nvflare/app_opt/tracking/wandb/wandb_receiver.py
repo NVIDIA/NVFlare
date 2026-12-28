@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 import requests
 import wandb
 
-from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.dxo import from_shareable
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType
 from nvflare.apis.fl_context import FLContext
@@ -280,6 +280,8 @@ class WandBReceiver(AnalyticsReceiver):
                 raise RuntimeError("No clients found in server context")
             site_names = [c.name for c in clients]
             self._set_server_record_origin(fl_ctx, site_names)
+            if self.track_server and set(self.events) == {ANALYTIC_EVENT_TYPE}:
+                site_names = []
         else:
             # Client context - track only this client
             site_name = fl_ctx.get_identity_name()

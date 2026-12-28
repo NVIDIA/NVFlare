@@ -226,6 +226,10 @@ class MLflowReceiver(AnalyticsReceiver):
                 raise RuntimeError("No clients found in server context")
             site_names = [c.name for c in clients]
             self._set_server_record_origin(fl_ctx, site_names)
+            if self.track_server and set(self.events) == {ANALYTIC_EVENT_TYPE}:
+                site_names = []
+            if self.track_server and self._server_record_origin:
+                site_names.append(self._server_record_origin)
         else:
             # Client context - track only this client
             site_name = fl_ctx.get_identity_name()
@@ -239,8 +243,6 @@ class MLflowReceiver(AnalyticsReceiver):
         self._job_id_tag = self._get_job_id_tag(fl_ctx)
         try:
             self._mlflow_setup(art_full_path, experiment_name, experiment_tags, site_names, fl_ctx, tracking_uri)
-            if self.track_server and self._server_record_origin:
-                self.mlflow_clients[self._server_record_origin] = MlflowClient(tracking_uri=tracking_uri)
         except Exception:
             # START_RUN failures do not receive a matching finalize call.
             self._failed_starts.update(self.run_ids)
@@ -259,25 +261,26 @@ class MLflowReceiver(AnalyticsReceiver):
         fl_ctx: FLContext,
         tracking_uri: str,
     ):
-        """Set up an MlflowClient for each receiving site and create an experiment and run.
+        """Prepare the experiment and site clients. The coordinator starts its run on its first record.
 
         Args:
             art_full_path (str | None): Full job-local artifact path, or None to use the backend's default.
             experiment_name (str): Experiment name.
             experiment_tags (dict): Experiment tags.
-            sites (List[str]): List of sites.
+            site_names (List[str]): List of sites.
             fl_ctx (FLContext): An FLContext.
             tracking_uri (str): Validated tracking backend for this receiver.
         """
         for site_name in site_names:
-            mlflow_client = self.mlflow_clients.get(site_name, None)
-            if not mlflow_client:
-                mlflow_client = MlflowClient(tracking_uri=tracking_uri)
-                self.mlflow_clients[site_name] = mlflow_client
+            if site_name in self.mlflow_clients:
+                continue
+            mlflow_client = MlflowClient(tracking_uri=tracking_uri)
+            self.mlflow_clients[site_name] = mlflow_client
+            if self.experiment_id is None:
                 self.experiment_id = self._get_or_create_experiment(
                     mlflow_client, experiment_name, art_full_path, experiment_tags, fl_ctx
                 )
-
+            if site_name != self._server_record_origin:
                 self._start_run(site_name, fl_ctx)
 
     def _start_run(self, site_name: str, fl_ctx: FLContext):

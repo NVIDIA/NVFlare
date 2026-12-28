@@ -315,6 +315,20 @@ def _scalar(step=0):
     return AnalyticsData("loss", step, AnalyticsDataType.SCALAR, global_step=step).to_dxo().to_shareable()
 
 
+def test_coordinator_only_starts_one_worker_on_first_local_record(context, monkeypatch):
+    queues, processes = capture_workers(monkeypatch)
+    context.get_identity_name.return_value = "server"
+    receiver = subject.WandBReceiver(args(), events=[ANALYTIC_EVENT_TYPE], track_server=True)
+    receiver.handle_event(EventType.START_RUN, context)
+    assert not processes
+
+    context.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: _scalar()}.get
+    receiver.handle_event(ANALYTIC_EVENT_TYPE, context)
+    assert len(processes) == 1
+    assert queues[0].put.call_args.args[0] == subject.WandBTask("server", "log", {"loss": 0}, 0)
+    receiver.handle_event(EventType.END_RUN, context)
+
+
 @pytest.mark.parametrize("project_name", ["server", "site-1"])
 @pytest.mark.parametrize("track_server", [False, True])
 def test_only_local_records_can_start_or_write_the_coordinator_run(context, monkeypatch, project_name, track_server):

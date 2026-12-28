@@ -325,6 +325,19 @@ def _emit(receiver, ctx, record, peer=None):
     receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}" if peer else ANALYTIC_EVENT_TYPE, ctx)
 
 
+def test_coordinator_only_starts_one_run_on_first_local_record(server_context):
+    server_context.get_engine.return_value.get_clients.return_value.append(SimpleNamespace(name="site-2"))
+    receiver = MLflowReceiver(events=[ANALYTIC_EVENT_TYPE], track_server=True)
+    receiver.handle_event(EventType.START_RUN, server_context)
+    assert not receiver.run_ids
+
+    _emit(receiver, server_context, AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=0))
+    receiver.handle_event(EventType.END_RUN, server_context)
+    (run,) = receiver.get_mlflow_client("server").search_runs([receiver.experiment_id])
+    assert run.info.run_id == receiver.get_run_id("server")
+    assert run.data.metrics == {"loss": 0.5}
+
+
 @pytest.mark.parametrize("project, coordinator", [("coordinator", "coordinator"), ("site-1", "server")])
 @pytest.mark.parametrize("track_server", [False, True])
 def test_only_local_records_can_create_or_write_the_coordinator_run(server_context, project, coordinator, track_server):
