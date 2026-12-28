@@ -129,6 +129,50 @@ def test_invalid_last_site_leaves_earlier_monitoring_files_untouched(tmp_path):
     assert not (tmp_path / "site-1/local/resources.json").exists()
 
 
+@pytest.mark.parametrize("failure", ["permission", "write", "replace"])
+def test_monitoring_can_retry_after_last_file_fails(failure, tmp_path, monkeypatch):
+    configure = runpy.run_path(str(next(PART.glob("chapter-*/03.4_*/code/configure_metrics.py"))))["configure"]
+    for site in ("server", "site-1", "site-2"):
+        local = tmp_path / site / "local"
+        local.mkdir(parents=True)
+        filename = "resources.json.default" if site == "site-1" else "resources.json"
+        (local / filename).write_text('{"components": [{"id": "existing"}]}\n')
+
+    def files():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    original = files()
+    last = tmp_path / "site-2/local/resources.json"
+    write_text = Path.write_text
+    replace = Path.replace
+
+    def fail_last_write(path, contents, *args, **kwargs):
+        if last.parent in path.parents:
+            raise OSError("cannot write site-2")
+        return write_text(path, contents, *args, **kwargs)
+
+    def fail_last_replace(path, target):
+        if target == last:
+            raise OSError("cannot replace site-2")
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        if failure == "permission":
+            patch.setattr("os.access", lambda path, mode: path != last)
+        elif failure == "write":
+            patch.setattr(Path, "write_text", fail_last_write)
+        else:
+            patch.setattr(Path, "replace", fail_last_replace)
+        with pytest.raises(OSError, match="site-2"):
+            configure(tmp_path, "forward")
+
+    assert files() == original
+    configure(tmp_path, "forward")
+    for site in ("server", "site-1", "site-2"):
+        config = json.loads((tmp_path / site / "local/resources.json").read_text())
+        assert [c["id"] for c in config["components"]].count("sys_metrics_collector") == 1
+
+
 @pytest.mark.parametrize("mode", ["direct", "forward"])
 def test_monitoring_preserves_site_resources_and_routes_events_once(mode, tmp_path):
     configure = runpy.run_path(str(next(PART.glob("chapter-*/03.4_*/code/configure_metrics.py"))))["configure"]

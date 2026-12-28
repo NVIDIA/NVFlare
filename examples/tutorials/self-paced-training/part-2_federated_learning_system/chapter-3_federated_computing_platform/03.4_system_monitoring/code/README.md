@@ -49,6 +49,8 @@ The default summary shows three rounds, the saved model’s accuracy at each sit
 
 Use `--num-rounds 1` to compare a single round with the default three.
 
+If [monitoring setup](configure_metrics.py) fails to write a kit, correct the file or directory permissions and retry the reporting cell. The script stages all three configurations and restores earlier files if a later replacement fails.
+
 ## Export and Deploy
 
 Run `python job.py --export --export-dir ./exports` to create `exports/site-training` without submitting a job. Review its `meta.json` and packaged application before deployment.

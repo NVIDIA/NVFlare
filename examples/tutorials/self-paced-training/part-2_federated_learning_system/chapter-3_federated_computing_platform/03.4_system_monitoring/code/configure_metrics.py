@@ -16,7 +16,11 @@
 
 import argparse
 import json
+import os
+import shutil
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def components(site, mode):
@@ -61,8 +65,30 @@ def configure(kits, mode):
         config["components"].extend(additions)
         updates[target] = json.dumps(config, indent=2) + "\n"
 
-    for target, contents in updates.items():
-        target.write_text(contents)
+    # Stage beside each config so replacement stays on the same filesystem.
+    with ExitStack() as staging, ExitStack() as rollback:
+        pending = []
+        for target, contents in updates.items():
+            folder = Path(staging.enter_context(TemporaryDirectory(dir=target.parent)))
+            staged = folder / target.name
+            original = folder / "original"
+            if target.exists():
+                # A rename alone could overwrite a read-only file.
+                if not os.access(target, os.W_OK):
+                    raise PermissionError(f"Cannot update {target}")
+                shutil.copy2(target, original)
+            staged.write_text(contents)
+            if original.exists():
+                shutil.copymode(original, staged)
+            pending.append((target, staged, original))
+
+        for target, staged, original in pending:
+            staged.replace(target)
+            if original.exists():
+                rollback.callback(original.replace, target)
+            else:
+                rollback.callback(target.unlink)
+        rollback.pop_all()
 
 
 if __name__ == "__main__":
