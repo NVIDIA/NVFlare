@@ -18,15 +18,12 @@ each site frame with `df.iloc[positions]` or equivalent. Do not apply generic
 array chunking directly to a `DataFrame`; library versions can return chunks
 that no longer behave like data frames.
 
-Make every array passed to an in-place shuffle writable. For label-stratified
-partitioning, derive positional indices from the observed label column and copy
-them before shuffling:
-
-```python
-positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()
-rng.shuffle(positions)
-site_frame = frame.iloc[positions]
-```
+Make every array passed to an in-place shuffle writable. For a label-stratified
+NVFLARE training split, derive a writable array for each label with
+`positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()`.
+Shuffle it with the seeded generator (`rng.shuffle(positions)`), distribute
+the shuffled positions across the configured sites, and build each site's
+training frame with `frame.iloc[site_positions]` using its assigned positions.
 
 Do not shuffle a possibly read-only array returned by `Index.to_numpy()`, and do
 not pass positional indices to `DataFrame.loc`.
@@ -63,29 +60,21 @@ argument name and semantics:
 - When the source has no file or directory argument, generate no path-specific
   option, helper call, or Recipe argument.
 
-For example, if source inspection finds a local `dataset_path` argument, adapt
-the maintained Hugging Face `job.py` asset without renaming it:
-
-```python
-parser.add_argument("--dataset_path", type=Path, default=DEFAULT_DATASET_PATH)
-source_root = SOURCE_DIR  # Only when generated job.py is colocated with the source.
-dataset_path = resolve_source_local_path(args.dataset_path, source_root=source_root)
-
-recipe = build_recipe(
-    ...,
-    dataset_path=dataset_path,
-)
-```
+If source inspection finds a local `dataset_path` argument, add
+`--dataset_path` to the generated job, preserving whether it is required and
+any source default. Resolve the parsed value with `resolve_source_local_path()`
+from the [Hugging Face job template](../../nvflare-convert-huggingface/assets/job.py).
 
 For a read-only source root and a separate generated directory, expose or
 otherwise preserve the inspected absolute source root in `job.py` and pass it as
 `source_root`. Do not silently default it to the directory containing the
 generated `job.py`.
 
-Pass the resolved value through `train_args`; the client must consume it
-unchanged. Do not reinterpret it relative to packaged `client.py`, the export
-directory, or the simulator process working directory. Validate relative-path
-conversions from a fresh caller working directory outside the source project.
+Pass the resolved path in `train_args` under the source's argument name, such
+as `--dataset_path`. The client must consume it unchanged. Do not reinterpret
+it relative to packaged `client.py`, the export directory, or the simulator
+process working directory. Validate relative-path conversions from a fresh
+caller working directory outside the source project.
 
 When `per_site_config` supplies `train_args`, each site value completely
 replaces recipe-level `train_args`; it is not a fragment to merge. Compose the

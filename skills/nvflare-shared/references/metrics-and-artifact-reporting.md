@@ -30,6 +30,11 @@ the final server-aggregated model; do not report it as the final model's result.
 
 ## Simulation Metrics
 
+First determine whether metrics are expected under `validation-evidence.md`.
+For an explicitly metrics-free train-only job, report metrics as not applicable
+and use its terminal training and configured model-output evidence; an installed
+writer alone does not require metric files. Continue below for metric-bearing jobs.
+
 After successful simulation, inspect the server workspace and logs for metrics
 evidence. Standard NVFLARE aggregation recipes commonly write server-side
 metrics under:

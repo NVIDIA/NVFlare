@@ -361,7 +361,14 @@ def test_meta_props_min_clients_is_capped_and_restored(monkeypatch, tmp_path, va
 
 
 @pytest.mark.parametrize(
-    "value,error", [(1_000_001, "min_clients 1000001 must be less than"), ("x", "invalid min_clients 'x'")]
+    "value,error",
+    [
+        (1_000_001, "min_clients 1000001 must be less than"),
+        ("x", "invalid min_clients 'x'"),
+        (True, "invalid min_clients True"),
+        (False, "invalid min_clients False"),
+        (float("inf"), "invalid min_clients inf"),
+    ],
 )
 def test_invalid_meta_props_min_clients_is_rejected_before_launch(monkeypatch, tmp_path, value, error):
     recipe = _recipe(monkeypatch)
@@ -370,6 +377,16 @@ def test_invalid_meta_props_min_clients_is_rejected_before_launch(monkeypatch, t
         with pytest.raises(ValueError, match=error):
             recipe.run(_env(tmp_path, num_clients=2))
     launch.assert_not_called()
+
+
+def test_none_configured_min_clients_is_preserved_during_planned_run(monkeypatch, tmp_path):
+    recipe = _recipe(monkeypatch)
+    job_config = recipe.finalize().job
+    job_config.min_clients = None
+    seen = {}
+    _run(recipe, _env(tmp_path, num_clients=2), lambda job: seen.setdefault("min_clients", job.job.min_clients))
+    assert seen["min_clients"] is None
+    assert job_config.min_clients is None
 
 
 @pytest.mark.parametrize("fail", [False, True])

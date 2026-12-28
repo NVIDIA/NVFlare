@@ -23,6 +23,7 @@ from nvflare.app_common.statistics.json_stats_file_persistor import JsonStatsFil
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.min_max_cleanser import AddNoiseToMinMax
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
+from nvflare.job_config.api import has_add_to_job_method
 
 
 class StatsJob(FedJob):
@@ -37,6 +38,11 @@ class StatsJob(FedJob):
         max_noise_level=0.3,
         max_bins_percent=10,
     ):
+        # FedJob.to treats dictionaries as app settings and strings as external scripts.
+        if isinstance(stats_generator, type) or not (
+            isinstance(stats_generator, Statistics) or has_add_to_job_method(stats_generator)
+        ):
+            raise TypeError("stats_generator must be a Statistics instance. Pass an object such as MyStatistics(...).")
         super().__init__(name=name)
         self.writer_id = "stats_writer"
         self.stats_generator_id_prefix = "stats_generator"
@@ -63,9 +69,26 @@ class StatsJob(FedJob):
         # Add client site
         for site_id in sites:
             stats_generator_id = self.to(self.stats_generator, site_id, id=self.stats_generator_id_prefix)
+            if not isinstance(stats_generator_id, str):
+                raise ValueError(f"stats_generator must return a string component ID for {site_id}.")
             executor = StatisticsExecutor(generator_id=stats_generator_id)
             self.to(executor, site_id, tasks=["fed_stats_pre_run", "fed_stats"])
             self.add_privacy_result_filters(site_id)
+
+    def _set_all_apps(self):
+        # Hooks may return an ID before the caller registers the component with job.to().
+        # Both export and simulation finalize the apps here.
+        for site_id in self.clients:
+            config = self._deploy_map[site_id].app_config
+            for entry in config.executors:
+                executor = entry.executor
+                if isinstance(executor, StatisticsExecutor) and not isinstance(
+                    config.components.get(executor.generator_id), Statistics
+                ):
+                    raise ValueError(
+                        f"stats_generator ID {executor.generator_id!r} must resolve to Statistics for {site_id}."
+                    )
+        super()._set_all_apps()
 
     def get_stats_controller(self) -> StatisticsController:
         return StatisticsController(

@@ -59,18 +59,16 @@ class CustomSecurityHandler(FLComponent):
     def authorize(self, fl_ctx: FLContext) -> tuple[bool, str]:
         command = fl_ctx.get_prop(FLContextKey.COMMAND_NAME)
         if command in ["check_resources", "submit_job"]:
-            security_items = fl_ctx.get_prop(FLContextKey.SECURITY_ITEMS)
-            job_meta = security_items.get(FLContextKey.JOB_META)
-            auth_tokens = job_meta.get(JobMetaKey.CUSTOM_PROPS, {}).get("auth_tokens")
-            if not auth_tokens:
-                return False, f"Not authorized to execute command: {command}"
+            denial_reason = f"Not authorized to execute command: {command}"
+            site_token = fl_ctx.get_prop(FLContextKey.SECURITY_ITEMS)
+            for key in (FLContextKey.JOB_META, JobMetaKey.CUSTOM_PROPS, "auth_tokens", fl_ctx.get_identity_name()):
+                if not isinstance(site_token, dict):
+                    return False, denial_reason
+                site_token = site_token.get(key)
+            if not isinstance(site_token, str):
+                return False, denial_reason
 
-            site_name = fl_ctx.get_identity_name()
-            site_auth_token = auth_tokens.get(site_name).split(":")[1]
-
-            if not self._validate_token(site_auth_token, fl_ctx):
-                return False, f"Not authorized to execute command: {command}"
-            else:
-                return True, ""
-        else:
-            return True, ""
+            token = site_token.partition(":")[2]
+            if not token or not self._validate_token(token, fl_ctx):
+                return False, denial_reason
+        return True, ""

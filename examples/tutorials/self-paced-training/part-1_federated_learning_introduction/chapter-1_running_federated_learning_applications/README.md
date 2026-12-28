@@ -4,7 +4,20 @@ These lessons use the **Recipe API** and require **NVFlare 2.10**. Start with th
 
 > **Video notice:** All [linked videos](video.md) show the earlier Job API workflow and do not match these Recipe API notebooks. Follow the notebooks for setup, commands, and code; see the video page for the matching archived course.
 
-Other chapters are being migrated separately.
+## Lessons
+
+- [Running federated applications](01.0_introduction/introduction.ipynb)
+- [Environment setup](01.1_running_federated_learning_job/setup.ipynb)
+- [First federated job](01.1_running_federated_learning_job/running_pytorch_fl_job.ipynb)
+- [PyTorch conversion](01.2_convert_deep_learning_to_federated_learning/convert_dl_to_fl.ipynb)
+- [Server aggregation](01.3_server_side_customization/customize_server_logics.ipynb)
+- [Client training](01.4_client_side_customization/customize_client_training.ipynb)
+- [Experiment tracking](01.5_experiment_tracking/experiment_tracking.ipynb)
+- [TensorBoard](01.5_experiment_tracking/01.5.1_experiment_tracking_with_tensorboard/experiment_tracking_tensorboard.ipynb)
+- [MLflow](01.5_experiment_tracking/01.5.2_experiment_tracking_with_mlflow/experiment_tracking_mlflow.ipynb)
+- [Job structure and configuration](01.6_job_structure_and_configuration/understanding_fl_job.ipynb)
+- [Logging](01.7_logging/logging.ipynb)
+- [Running applications recap](01.8_recap/recap.ipynb)
 
 ## Environment: development and published editions
 
@@ -35,7 +48,7 @@ python -m pip install 'nvflare[pt]>=2.10.0,<2.11'
 Then install the notebook tools and select the matching kernel:
 
 ```bash
-python -m pip install jupyterlab ipykernel
+python -m pip install jupyterlab ipykernel ipywidgets
 python -m ipykernel install --user --name nvflare-chapter1 --display-name 'NVFlare Self-Paced Training'
 python -m jupyterlab
 ```

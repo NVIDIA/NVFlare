@@ -3,6 +3,10 @@
 
 """Hugging Face server-model template preserving the Trainer model keyspace.
 
+The NVFLARE job in ``assets/job.py`` passes the same local model path to this
+factory and the Trainer in ``assets/client_with_eval.py``. For Hub checkpoints,
+resolve that path with ``scripts/resolve_model_snapshot.py`` before loading the model.
+
 Adapt the import and ``load_model`` call to the source project's existing model
 factory. Returning that model directly avoids adding a wrapper prefix to its
 ``state_dict`` keys.

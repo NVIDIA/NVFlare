@@ -18,12 +18,14 @@ framework-neutral global-rank contract in
 initializes it from `trainer.global_rank`. If generated code needs Client API
 context before patching, call rankless `flare.init()`.
 
-Under DDP, only rank 0 communicates with the FL server, so all ranks must agree
+The client loop below runs federated rounds inside a single site. Under DDP,
+only rank 0 communicates with the FL server, so all ranks must agree
 on whether to continue. Broadcast `flare.is_running()` from rank 0 before each
 round, and let the patched trainer callback receive and broadcast the model
 during `validate`/`fit`:
 
 ```python
+# recipe_algorithm comes from recipe show; adapt both helpers from the client asset.
 flare.patch(trainer)
 
 while True:
@@ -32,12 +34,12 @@ while True:
     if not is_running:
         break
 
-    validate_global_model(trainer, model, datamodule=datamodule)
+    if should_evaluate_before_train(recipe_algorithm):
+        validate_global_model(trainer, model, datamodule=datamodule)
     trainer.fit(model, datamodule=datamodule)
-    trainer.test(ckpt_path="best", datamodule=datamodule)  # when test evidence is requested/available
 ```
 
-Adapt `validate_global_model` from `../assets/lightning_client.py` when server
+Adapt `should_evaluate_before_train` and `validate_global_model` from `../assets/lightning_client.py` when server
 metrics are required.
 
 Do not insert an unguarded `flare.receive()` on every rank for metadata. Outside
@@ -116,5 +118,5 @@ request, and the skill must not ask solely to enable an external effect.
   replacement for a standalone tracking server. State this limitation rather
   than promising parity with a dedicated tracking backend.
 
-Follow `../../nvflare-shared/references/metrics-and-artifact-reporting.md` for reporting metric
-and artifact paths and for missing-evidence reporting.
+Report metrics and artifact paths per the Lightning skill's reporting step.
+Use its Non-standard Cases guidance for missing or inconsistent metric artifacts.

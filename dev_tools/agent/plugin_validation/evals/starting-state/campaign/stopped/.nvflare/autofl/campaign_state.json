@@ -1,0 +1,22 @@
+{
+  "abandoned_candidates": 0,
+  "baseline_score": 0.75,
+  "best_candidate": "lower_threshold",
+  "best_score": 0.875,
+  "candidate_attempts": 2,
+  "candidate_cap": null,
+  "candidate_cap_source": "uncapped",
+  "exploration_batch": {
+    "completed": 2,
+    "completion_index": null,
+    "event_index": 1,
+    "literature_event_id": "lit-0001",
+    "required": 3
+  },
+  "final_response_allowed": true,
+  "improvement": 0.125,
+  "mode": "max",
+  "next_action": "final_report",
+  "reason": "manual_stop_file",
+  "results": "results.tsv"
+}

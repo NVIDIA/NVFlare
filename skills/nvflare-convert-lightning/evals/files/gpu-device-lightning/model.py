@@ -32,5 +32,9 @@ class LitNet(pl.LightningModule):
             raise ValueError("empty training batch; check per-site data partitioning")
         return F.cross_entropy(self(features), labels)
 
+    def validation_step(self, batch, batch_idx):
+        features, labels = batch
+        self.log("val_loss", F.cross_entropy(self(features), labels), on_epoch=True)
+
     def configure_optimizers(self):
         return torch.optim.SGD(self.parameters(), lr=0.01)

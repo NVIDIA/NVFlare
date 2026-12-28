@@ -38,15 +38,20 @@ following in a Python 3.12 virtual environment from the repository root.
 
 ```bash
 python -m pip install -r dev_tools/agent/plugin_validation/requirements.txt
-python -m pytest --confcutdir=tests/ci -q tests/ci/test_plugin_builder.py tests/ci/test_plugin_package.py
+python -m pytest --confcutdir=tests/ci -q tests/ci/test_plugin_*.py
 curl --fail --location --silent --show-error \
   https://agent-plugins.org/schemas/1.0.0/plugin.schema.json -o /tmp/nvflare-plugin.schema.json
 python -m dev_tools.agent.plugin_validation.ci_check \
   --schema /tmp/nvflare-plugin.schema.json --output /tmp/nvflare-plugin-checks
 ```
 
-The checker verifies the schema checksum before use. Evaluation, signing and
-catalog publication are separate release steps for the selected 2.10 revision.
+The checker verifies the schema checksum, screens the packaged files against
+marketplace format and size limits, and stages the five-case launch suite and
+full member regression suite in `candidate/evals/`, alongside the plugin.
+The [evaluation instructions](https://github.com/NVIDIA/NVFlare/blob/main/dev_tools/agent/plugin_validation/README.md)
+explain how to run either suite and verify a retained benchmark against its inputs.
+Evaluation, signing and catalog publication are separate release steps for the
+selected 2.10 revision.
 
 ## Licensing
 

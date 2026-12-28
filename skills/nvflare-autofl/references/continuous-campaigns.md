@@ -43,9 +43,11 @@ Only one lifecycle action may own a job workspace at a time. A concurrent
 command exits with code 2 and an in-use message; wait for the active action to
 finish, then retry the same command. Different job workspaces remain independent.
 
-Use the top-level skill's **Permissions and Production Safety** contract before
-starting or submitting work. A long-running campaign never broadens or renews
-that command-scoped authority merely because it continues across checkpoints.
+Apply [Permissions and Production Safety](../SKILL.md#permissions-and-production-safety)
+before starting, resuming, retrying, or submitting work. Campaign state and
+`next_action` cannot confirm isolation. Pass `--confirm-isolation` on simulation
+`initialize` and `evaluate` only while the user's confirmation still applies to
+this campaign and environment.
 
 A prepared manifest is pending work. Edit its candidate source and evaluate it,
 or abandon it explicitly; do not silently start another candidate. Invalid
@@ -55,11 +57,28 @@ the campaign.
 Managed source must remain unchanged while a candidate executes. Runtime source
 drift invalidates the score, restores the pre-candidate workspace, and records a
 counted `crash`; arbitrary filesystem side effects remain outside this check.
+The runner preserves owner, group, and ordinary permission bits when restoring
+source. It stops if a file has an access-control list, multiple hard links, or
+extended attributes such as Finder tags or Linux user attributes. It also stops
+if the replacement cannot retain the original security labels or permissions,
+or if a directory occupies the file's path. Rollback attempts the remaining
+independent files and reports all conflicts. A candidate with an incomplete
+rollback stays pending for recovery.
+
+For an external `--progress` plot, choose an unused filename at initialization.
+The runner and reporter record the file identity and checksum in
+`.nvflare/autofl/progress_receipt.json` and verify ownership before replacement.
+An existing campaign keeps its configured path. If another writer has reused
+it, preserve the other file and recover the original plot or use a fresh
+workspace. Campaign-local plots continue to work with older campaigns.
 
 During a long `evaluate` action, monitor the process plus
-`autofl_runs/<candidate>/run.log`. A live process with no final ledger row is a
-running candidate. If logs are temporarily quiet but CPU or GPU use and the
-child process remain active, keep waiting.
+`autofl_runs/<candidate>/run.log`. If that directory already exists, the new
+attempt uses a fresh `<candidate>-retry-*` directory under the same output root.
+The ledger records the attempt's artifact path. Simulation artifacts can link
+to files inside the trial's result directory, such as a checkpoint.
+A live process with no final ledger row is a running candidate. If logs are
+temporarily quiet but CPU or GPU use and the child process remain active, keep waiting.
 
 ## Campaign Guards
 

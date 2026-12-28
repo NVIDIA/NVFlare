@@ -1,0 +1,26 @@
+api_version: 3
+name: identity_lab
+description: Disposable training identities
+participants:
+  - name: server
+    type: server
+    org: example
+    fed_learn_port: 18126
+    admin_port: 18127
+  - name: site-1
+    type: client
+    org: example
+  - name: site-2
+    type: client
+    org: example
+  - name: admin@nvidia.com
+    type: admin
+    org: example
+    role: project_admin
+builders:
+  - path: nvflare.lighter.impl.workspace.WorkspaceBuilder
+  - path: nvflare.lighter.impl.static_file.StaticFileBuilder
+    args:
+      config_folder: config
+  - path: nvflare.lighter.impl.cert.CertBuilder
+  - path: nvflare.lighter.impl.signature.SignatureBuilder

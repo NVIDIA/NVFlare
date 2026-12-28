@@ -97,12 +97,23 @@ class ProfileTests(unittest.TestCase):
             patch.object(config, "validate_gpu_policy"),
         ):
             profile = config.profile("profile.yml")
-        self.assertEqual(profile["gpu_attestation_provenance"], "nvat_build.json")
-        read.assert_called_once_with(profile["reference_values"])
-        self.assertIs(profile["snp_single_socket"], False)
-        validate.assert_called_once_with({"snp_single_socket": False}, ["amd_sev_snp", "intel_tdx"], gpu=True)
-        self.assertEqual(linkage.call_count, 2)
-        gpu_inputs.assert_called_once()
+            self.assertEqual(profile["gpu_attestation_provenance"], "nvat_build.json")
+            read.assert_called_once_with(profile["reference_values"])
+            self.assertIs(profile["snp_single_socket"], False)
+            validate.assert_called_once_with({"snp_single_socket": False}, ["amd_sev_snp", "intel_tdx"], gpu=True)
+            self.assertEqual(linkage.call_count, 2)
+            gpu_inputs.assert_called_once()
+
+            settings["nras_claims_version"] = "3.0"
+            explicit = config.profile("profile.yml")
+            self.assertEqual(explicit.pop("nras_claims_version"), "3.0")
+            self.assertEqual(explicit, profile)
+            settings.update(nras_claims_version="4.0", gpu_attestation_url="https://nras.example.org/v4/attest/gpu")
+            with self.assertRaisesRegex(BuildError, "NRAS claims 4.0 requires Trustee v0.23.0"):
+                config.profile("profile.yml")
+            settings["nras_claims_version"] = "5.0"
+            with self.assertRaisesRegex(BuildError, "nras_claims_version must be"):
+                config.profile("profile.yml")
 
     def test_snp_profile_and_approved_reference_must_match(self):
         with (

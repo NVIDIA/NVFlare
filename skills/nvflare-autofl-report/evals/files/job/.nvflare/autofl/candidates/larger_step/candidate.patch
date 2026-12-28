@@ -1,0 +1,11 @@
+--- a/client.py
++++ b/client.py
+@@ -39,7 +39,7 @@
+         model = flare.receive()
+         weights = np.asarray(model.params[NPConstants.NUMPY_KEY])
+         probabilities = 1 / (1 + np.exp(-np.clip(train_x @ weights, -30, 30)))
+-        updated = weights - args.lr * (train_x.T @ (probabilities - train_y)) / len(train_x)
++        updated = weights - 15 * args.lr * (train_x.T @ (probabilities - train_y)) / len(train_x)
+         accuracy = float(np.mean((valid_x @ updated > 0) == valid_y))
+         flare.send(
+             flare.FLModel(

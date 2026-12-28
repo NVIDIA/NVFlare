@@ -20,6 +20,7 @@ import time
 import uuid
 from contextlib import suppress
 from typing import Optional
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
@@ -28,6 +29,7 @@ from nvflare.apis.client import Client, ClientPropKey
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
 from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.identity import get_cert_common_name, get_param, is_mtls_connection
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
@@ -47,6 +49,11 @@ from nvflare.private.fed.utils.identity_utils import get_org_from_cert, load_crt
 from nvflare.security.logging import secure_format_exception
 
 
+class _JobLogPolicy:
+    def __init__(self, allowed: bool):
+        self.allowed = allowed
+
+
 class ClientManager:
     def __init__(self, project_name=None, min_num_clients=2, max_num_clients=10):
         """Manages client adding and removing.
@@ -62,6 +69,9 @@ class ClientManager:
         self.max_num_clients = max_num_clients
         self.clients = dict()  # token => Client
         self.name_to_clients = dict()  # name => Client
+        # Keep shared policies while a registration or job holds the Client, outside its serialized state.
+        self._job_log_policies_by_site = WeakValueDictionary()
+        self._job_log_policies_by_client = WeakKeyDictionary()
         self.disabled_clients = set()
         self.disabled_clients_file = None
         self.cred_keeper = CredKeeper()
@@ -208,6 +218,15 @@ class ClientManager:
         # new client join
         with self.lock:
             if client_type == ClientType.REGULAR:
+                site_config = client.get_site_config() or {}
+                allowed = bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
+                policy = self._job_log_policies_by_site.get(client.name)
+                if policy is None:
+                    policy = _JobLogPolicy(allowed)
+                    self._job_log_policies_by_site[client.name] = policy
+                else:
+                    policy.allowed = allowed
+                self._job_log_policies_by_client[client] = policy
                 self.name_to_clients[client.name] = client
                 self.clients.update({client.token: client})
                 client_kind = "client"
@@ -222,6 +241,14 @@ class ClientManager:
                 )
             )
         return client
+
+    def is_job_log_streaming_allowed(self, participant: Client) -> bool:
+        with self.lock:
+            policy = self._job_log_policies_by_site.get(participant.name)
+            if policy is not None:
+                return policy.allowed
+        site_config = participant.get_site_config() or {}
+        return bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
 
     def remove_client(self, token):
         """Remove a registered client's active token entry.
@@ -454,6 +481,12 @@ class ClientManager:
 
                 client = Client(client_name, token)
                 self._set_client_props(client, client_fqcn, fl_ctx)
+                # A heartbeat can restore the registration but does not carry authenticated site policy.
+                policy = self._job_log_policies_by_site.get(client_name)
+                if policy is not None:
+                    site_config = client.get_site_config() or {}
+                    client.set_site_config({**site_config, ALLOW_LOG_STREAMING_VAR: policy.allowed})
+                    self._job_log_policies_by_client[client] = policy
                 client_org = self._get_direct_peer_org(request, client_name, client_fqcn)
                 if client_org is not None:
                     client.set_prop(ClientPropKey.ORG, client_org)

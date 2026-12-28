@@ -34,20 +34,26 @@ class RestoreState(Callback):
     def on_fit_start(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule"):
         if len(self.optimizer_states) > 0:
             trainer.strategy.load_optimizer_state_dict({"optimizer_states": self.optimizer_states})
+            self.optimizer_states.clear()
             self.logger.info("optimizer states restored.")
         else:
             return
 
         if len(self.scaler_states) > 0:
             trainer.scaler.load_state_dict(self.scaler_states[0])
+            self.scaler_states.clear()
             self.logger.info("scaler states restored.")
 
         if len(self.lr_scheduler_states) > 0:
             for config, lr_scheduler_state in zip(trainer.lr_scheduler_configs, self.lr_scheduler_states):
                 config.scheduler.load_state_dict(lr_scheduler_state)
+            self.lr_scheduler_states.clear()
             self.logger.info("LR scheduler states restored.")
 
     def on_fit_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule"):
+        self.optimizer_states.clear()
+        self.scaler_states.clear()
+        self.lr_scheduler_states.clear()
         self.optimizer_states = [deepcopy(opt.state_dict()) for opt in trainer.optimizers]
         if trainer.scaler:
             self.scaler_states = [deepcopy(trainer.scaler.state_dict())]

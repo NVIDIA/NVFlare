@@ -27,8 +27,10 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa,
 
 from ..common.contracts import CPU_ATTESTATION_TIMEOUT_SECONDS, GPU_ATTESTATION_TIMEOUT_SECONDS, resource_path
 from ..common.errors import BuildError, StartupPhaseError, require
+from ..common.gpu_claims import nras_claims_version
 from ..common.io import write_json
 from ..common.linux import memory_file, run
+from ..common.versions import TRUSTEE_NVREMOTE_COMMIT
 from .gpu_claims import validate_submods
 
 ATTESTATION_BUDGET_SECONDS = CPU_ATTESTATION_TIMEOUT_SECONDS
@@ -122,9 +124,24 @@ def validate_token(token, config, digest, *, now=None):
         require(type(nbf) in (int, float) and -float("inf") < nbf <= now + 5, "Appraisal is not yet valid")
         require(claims.get("iss") == config["token_issuer"], "Wrong appraisal issuer")
         cpu = claims["submods"]["cpu0"]
-        require(cpu["ear.appraisal-policy-id"] == config["attestation_policy_id"], "Wrong appraisal policy")
-        require(cpu["ear.status"] == "affirming", "CPU appraisal denied")
-        tv = cpu["ear.trustworthiness-vector"]
+        policy = config["attestation_policy_id"]
+        tee = "tdx" if config["platform"] == "intel_tdx" else "snp"
+        draft04 = config.get("trustee_commit") == TRUSTEE_NVREMOTE_COMMIT
+        if draft04:
+            require(cpu["ear_appraisal_policy_ids"] == [policy], "Wrong appraisal policy")
+            require(cpu["ear_status"] == "affirming", "CPU appraisal denied")
+            tv = cpu["ear_trustworthiness_vector"]
+            attester = cpu["ear_attester_claims"]
+            require(attester["tee"] == tee, "Wrong CPU appraisal type")
+            binding = attester["init_data"]
+            hardware = attester["claims"]
+        else:
+            require(cpu["ear.appraisal-policy-id"] == policy, "Wrong appraisal policy")
+            require(cpu["ear.status"] == "affirming", "CPU appraisal denied")
+            tv = cpu["ear.trustworthiness-vector"]
+            evidence = cpu["ear.veraison.annotated-evidence"]
+            binding = evidence["init_data"]
+            hardware = evidence[tee]
         require(
             all(
                 type(tv.get(k)) is int and tv[k] == v
@@ -132,19 +149,24 @@ def validate_token(token, config, digest, *, now=None):
             ),
             "CPU trust vector denied",
         )
-        evidence = cpu["ear.veraison.annotated-evidence"]
-        if config["platform"] == "intel_tdx":
-            require(evidence["init_data"] == (digest + bytes(16)).hex(), "Appraised TDX binding mismatch")
-            require(evidence["tdx"]["td_attributes"]["debug"] is False, "TDX debug is enabled")
+        if tee == "tdx":
+            require(binding == (digest + bytes(16)).hex(), "Appraised TDX binding mismatch")
+            require(hardware["td_attributes"]["debug"] is False, "TDX debug is enabled")
         else:
-            require(evidence["init_data"] == digest.hex(), "Appraised SNP binding mismatch")
+            require(binding == digest.hex(), "Appraised SNP binding mismatch")
             require(
-                evidence["snp"]["policy_debug_allowed"] is False and evidence["snp"]["policy_migrate_ma"] is False,
+                hardware["policy_debug_allowed"] is False and hardware["policy_migrate_ma"] is False,
                 "SNP debug or migration is enabled",
             )
         if config.get("gpu") == "nvidia_cc":
 
-            validate_submods(claims["submods"], config["gpu_count"], config["attestation_policy_id"])
+            validate_submods(
+                claims["submods"],
+                config["gpu_count"],
+                policy,
+                draft04=draft04,
+                claims_version=nras_claims_version(config),
+            )
         return claims
     except (ValueError, KeyError, TypeError, InvalidSignature, UnicodeError):
         raise BuildError("Invalid or unauthenticated KBS appraisal") from None

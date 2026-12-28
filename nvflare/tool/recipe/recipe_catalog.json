@@ -2137,7 +2137,8 @@
           "contribution_fairness"
         ],
         "notes": [
-          "Client scripts must return fedce_minus_val metadata; FedCE is not a passive FedAvg flag."
+          "Client scripts must return fedce_minus_val and use the applied weight for leave-one-out validation.",
+          "Set estimate_only=True to report contributions while using standard FedAvg aggregation."
         ]
       },
       "detail": {
@@ -2169,7 +2170,8 @@
         ],
         "privacy_compatible": [],
         "notes": [
-          "Client scripts must return fedce_minus_val metadata; FedCE is not a passive FedAvg flag."
+          "Client scripts must return fedce_minus_val and use the applied weight for leave-one-out validation.",
+          "Set estimate_only=True to report contributions while using standard FedAvg aggregation."
         ],
         "parameters": [
           {
@@ -2226,6 +2228,13 @@
             "type": "str",
             "required": false,
             "default": "plus",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "estimate_only",
+            "type": "bool",
+            "required": false,
+            "default": false,
             "kind": "keyword_only"
           },
           {

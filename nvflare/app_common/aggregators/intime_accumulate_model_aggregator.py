@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import ExitStack
 from threading import Lock
 from typing import Any, Dict, Union
 
@@ -181,8 +182,8 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             fl_ctx: context provided by workflow
 
         Returns:
-            Whether this shareable is accepted. Collection eligibility and exposed shapes are
-            checked for all present expected DXOs before any member is accumulated.
+            Whether this shareable is accepted. All present expected DXOs are prepared
+            before any member is accumulated.
         """
         try:
             dxo = from_shareable(shareable)
@@ -222,15 +223,26 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             self.log_warning(fl_ctx, f"Did not accept any DXOs from {contributor_name} in round {contribution_round}!")
             return False
 
-        # Keep the collection preflight and accumulation atomic with respect to other accepts and aggregation.
-        with self._lock:
-            if len(dxos) > 1:
-                for key, sub_dxo in dxos.items():
-                    if not self.dxo_aggregators[key].can_accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
-                        return False
+        with ExitStack() as notifications, self._lock, ExitStack() as stack:
+            weights = {}
             for key, sub_dxo in dxos.items():
-                if not self.dxo_aggregators[key].accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
+                weight = self.dxo_aggregators[key]._preflight_accept(
+                    stack, notifications, sub_dxo, contributor_name, contribution_round, fl_ctx
+                )
+                if weight is None:
                     return False
+                weights[key] = weight
+
+            commits = []
+            for key, sub_dxo in dxos.items():
+                commit = self.dxo_aggregators[key]._stage_accept(
+                    stack, notifications, sub_dxo, weights[key], contributor_name, contribution_round, fl_ctx
+                )
+                if commit is None:
+                    return False
+                commits.append(commit)
+            for commit in commits:
+                commit()
             return True
 
     def aggregate(self, fl_ctx: FLContext) -> Shareable:
@@ -254,13 +266,19 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             aggregated_dxo = self.dxo_aggregators[key].aggregate(fl_ctx)
             if key == self._single_dxo_key:  # return single DXO with aggregation results
                 self._publish_aggregation_stats(fl_ctx)
-                return aggregated_dxo.to_shareable()
+                shareable = aggregated_dxo.to_shareable()
+                if aggregated_dxo.get_meta_prop(AppConstants.ALL_ZERO_STEPS, False):
+                    shareable.set_header(AppConstants.ALL_ZERO_STEPS, True)
+                return shareable
             self.log_info(fl_ctx, f"Aggregated contributions matching key '{key}'.")
             result_dxo_dict.update({key: aggregated_dxo})
         # return collection of DXOs with aggregation results
         self._publish_aggregation_stats(fl_ctx)
         collection_dxo = DXO(data_kind=DataKind.COLLECTION, data=result_dxo_dict)
-        return collection_dxo.to_shareable()
+        shareable = collection_dxo.to_shareable()
+        if all(dxo.get_meta_prop(AppConstants.ALL_ZERO_STEPS, False) for dxo in result_dxo_dict.values()):
+            shareable.set_header(AppConstants.ALL_ZERO_STEPS, True)
+        return shareable
 
     def _publish_aggregation_stats(self, fl_ctx: FLContext):
         """Combine the per-DXO aggregation stats of this round and post them to the FLContext.

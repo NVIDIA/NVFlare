@@ -1,0 +1,48 @@
+{
+  "algorithm_family": "client-optimizer",
+  "artifacts": {
+    "patch": ".nvflare/autofl/candidates/learn_bias/candidate.patch",
+    "run": "autofl_runs/learn_bias/simulation"
+  },
+  "base_candidate": "baseline",
+  "base_source_sha256": "a8cecac8827ebfb15ee498793e5b8ec85fe9c27a466b1d17d2e06520ccd08ac0",
+  "candidate_id": "learn_bias",
+  "candidate_kind": "source_edit",
+  "candidate_source_sha256": "fddf426ccc83367c6cbd1a41e2b0f727c56b10a8674efb7433d7629d98e21845",
+  "changed_files": [
+    "client.py",
+    "job.py"
+  ],
+  "created_at": "2026-12-14T20:42:02Z",
+  "created_files": [],
+  "environment": "sim",
+  "execution_fingerprint": "db04eeba8e6b65ae31be044d4a5c9c80857975ea0f2ad0ebdb17257faf040dc4",
+  "fixed_budget_sha256": "1951f3c54ca3197033a2fabb7335956de65397fdf46c7ef15d8c12efe6ac9501",
+  "hypothesis": "Fit a bias alongside the weights for the fixed decision boundary.",
+  "literature_event_id": "lit-0001",
+  "name": "learn_bias",
+  "objective": {
+    "metric": "accuracy",
+    "mode": "max"
+  },
+  "patch_sha256": "25ec52883ff43f5be75269f484ddb7362c726033a5f1734035f0e9c229003b67",
+  "provenance": {
+    "autofl_yaml": "autofl.yaml",
+    "import_source_sha256": "64b528998ffb72ad505a6c408ae8223f9e1b1e0ac8aa9f3f7695b3402699dec7",
+    "job": "job.py"
+  },
+  "result": {
+    "failure_reason": "",
+    "metric_artifact": "autofl_runs/learn_bias/simulation/server/simulate_job/metrics/metrics_summary.json",
+    "metric_name": "accuracy",
+    "metric_source": "structured:metrics_summary.json",
+    "run_command": "python3 job.py --n_clients 2 --num_rounds 2 --name autofl_251999f77f28_learn_bias",
+    "runtime_seconds": 15.979372832924128,
+    "score": 0.9375
+  },
+  "run_args": [],
+  "schema_version": "nvflare.autofl.candidate.v1",
+  "status": "keep",
+  "updated_at": "2026-12-14T20:42:19Z",
+  "workspace_root": "."
+}

@@ -16,6 +16,7 @@ import copy
 import random
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Event, Lock, current_thread
 from types import SimpleNamespace
 
@@ -23,13 +24,16 @@ import numpy as np
 import pytest
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
+from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
 from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator
 from nvflare.app_common.aggregators.intime_accumulate_model_aggregator import InTimeAccumulateWeightedAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
-from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
+from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
 
 
 class TestInTimeAccumulateWeightedAggregator:
@@ -127,9 +131,137 @@ class TestInTimeAccumulateWeightedAggregator:
         assert aggregator.accept(first, "site-1", 0, fl_ctx)
         second = DXO(DataKind.WEIGHT_DIFF, {"early": np.ones(2), "late": FailingValue()})
 
-        # Arithmetic may fail after an earlier key was accumulated; it is not a safe rejection.
+        # Unexpected arithmetic errors still propagate, but staged values are discarded.
         with pytest.raises(ValueError, match="arithmetic failure"):
             aggregator.accept(second, "site-2", 0, fl_ctx)
+        helper = aggregator.aggregation_helper
+        np.testing.assert_array_equal(helper.total["early"], np.ones(2))
+        assert helper.counts == {"early": 1.0, "late": 1.0}
+        assert helper.get_len() == 1
+
+    @pytest.mark.parametrize(
+        ("steps", "site_weight"),
+        [
+            pytest.param(-10, 1.0, id="negative-steps-cancel-the-valid-denominator"),
+            pytest.param(-10, -1.0, id="two-negative-factors"),
+            pytest.param(float("nan"), 1.0, id="nan-steps"),
+            pytest.param(float("inf"), 1.0, id="infinite-steps"),
+            pytest.param("invalid", 1.0, id="malformed-steps"),
+            pytest.param("1e-99999999999999999999", 1.0, id="decimal-exponent-underflow"),
+            pytest.param(True, 1.0, id="boolean-steps"),
+            pytest.param([1, 2], 1.0, id="nonscalar-steps"),
+            pytest.param(10, float("nan"), id="nan-site-weight"),
+            pytest.param(0, float("inf"), id="infinite-site-weight-even-with-zero-steps"),
+            pytest.param(10, -1.0, id="negative-site-weight"),
+            pytest.param(2, 1.7e308, id="effective-weight-overflow"),
+            pytest.param(1e-200, 1e-200, id="effective-weight-underflow"),
+        ],
+    )
+    def test_invalid_weight_does_not_change_dxo_state(self, steps, site_weight):
+        aggregator = DXOAggregator(aggregation_weights={"bad": site_weight})
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        def update(value, n_iter):
+            return DXO(DataKind.WEIGHT_DIFF, {"w": np.array([value])}, {MetaKey.NUM_STEPS_CURRENT_ROUND: n_iter})
+
+        assert aggregator.accept(update(1.0, 10), "first", 0, fl_ctx)
+        rejected = update(1.0, steps)
+        rejected.set_meta_prop(MetaKey.PROCESSED_ALGORITHM, "rejected")
+        assert not aggregator.accept(rejected, "bad", 0, fl_ctx)
+        helper = aggregator.aggregation_helper
+        assert helper.get_len() == 1
+        assert helper.counts == {"w": 10.0}
+        np.testing.assert_array_equal(helper.total["w"], [10.0])
+        assert aggregator.processed_algorithm is None
+
+        assert aggregator.accept(update(3.0, 10), "second", 0, fl_ctx)
+        np.testing.assert_array_equal(aggregator.aggregate(fl_ctx).data["w"], [2.0])
+        assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
+
+    @pytest.mark.parametrize("large_weight_first", [False, True])
+    def test_fp16_large_weight_contribution_is_accepted_in_either_order(self, large_weight_first):
+        torch = pytest.importorskip("torch")
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        updates = [("first", 2.0, 1), ("second", 0.0001, 100_000)]
+        if large_weight_first:
+            updates.reverse()
+
+        for site, value, steps in updates:
+            dxo = DXO(
+                DataKind.WEIGHT_DIFF,
+                {"w": torch.tensor([value], dtype=torch.float16)},
+                {MetaKey.NUM_STEPS_CURRENT_ROUND: steps},
+            )
+            assert aggregator.accept(dxo, site, 0, fl_ctx)
+        result = aggregator.aggregate(fl_ctx)
+        assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
+        torch.testing.assert_close(result.data["w"], torch.tensor([12 / 100_001], dtype=torch.float16))
+
+    @pytest.mark.parametrize("bad_steps", [0, 10])
+    def test_collection_with_nonfinite_member_can_be_retried(self, bad_steps):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}
+        )
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        aggregator.handle_event(EventType.START_RUN, fl_ctx)
+
+        def update(site, value, loss, steps):
+            shareable = DXO(
+                DataKind.COLLECTION,
+                {
+                    "weights": DXO(DataKind.WEIGHTS, {"w": np.array([value])}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 10}),
+                    "metrics": DXO(DataKind.METRICS, {"loss": loss}, {MetaKey.NUM_STEPS_CURRENT_ROUND: steps}),
+                },
+            ).to_shareable()
+            shareable.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            return shareable
+
+        assert aggregator.accept(update("site-1", 1.0, 2.0, 10), fl_ctx)
+        assert not aggregator.accept(update("site-2", 100.0, float("nan"), bad_steps), fl_ctx)
+        for member in aggregator.dxo_aggregators.values():
+            assert member.aggregation_helper.get_len() == 1
+
+        assert aggregator.accept(update("site-2", 3.0, 4.0, 10), fl_ctx)
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_array_equal(result.data["weights"].data["w"], [2.0])
+        assert result.data["metrics"].data["loss"] == 3.0
+        assert fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)[AggregationStatsKey.ACCEPTED_CONTRIBUTIONS] == 2
+
+    def test_dxo_default_warnings_run_after_the_helper_unlocks(self, monkeypatch):
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        helper = aggregator.aggregation_helper
+        accepted_at_warning = []
+
+        def read_stats(context, message):
+            assert helper.lock.acquire(blocking=False)
+            helper.lock.release()
+            accepted_at_warning.append(helper.get_aggregation_stats()[AggregationStatsKey.ACCEPTED_CONTRIBUTIONS])
+
+        monkeypatch.setattr(aggregator, "log_warning", read_stats)
+        assert aggregator.accept(DXO(DataKind.WEIGHT_DIFF, {"w": 1.0}), "site-1", 0, fl_ctx)
+        assert accepted_at_warning == [1, 1]
+
+    def test_zero_step_dxo_does_not_materialize_lazy_values(self):
+        class LazyValue:
+            def materialize(self):
+                raise AssertionError("zero-step DXO read a lazy value")
+
+        aggregator = DXOAggregator()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        dxo = DXO(DataKind.WEIGHT_DIFF, {"w": LazyValue()}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+        assert aggregator.accept(dxo, "site-1", 0, fl_ctx)
+
+        result = aggregator.aggregate(fl_ctx)
+        assert result.data == {}
+        assert result.get_meta_prop(AppConstants.ALL_ZERO_STEPS) is True
 
     @pytest.mark.parametrize("operation", ["accept", "aggregate"])
     def test_collection_accumulation_cannot_be_interleaved(self, monkeypatch, operation):
@@ -155,15 +287,21 @@ class TestInTimeAccumulateWeightedAggregator:
 
         monkeypatch.setattr(aggregator, "_lock", ObservedLock())
         helper = aggregator.dxo_aggregators["first"].aggregation_helper
-        original_add = helper.add
+        original_prepare = helper.prepare_add
 
-        def pause_after_first_member(data, weight, contributor_name, contribution_round):
-            original_add(data, weight, contributor_name, contribution_round)
-            if contributor_name == "site-1":
-                first_added.set()
-                assert release.wait(5), "test did not release collection accumulation"
+        @contextmanager
+        def pause_after_first_member(data, weight, contributor_name, contribution_round, **kwargs):
+            with original_prepare(data, weight, contributor_name, contribution_round, **kwargs) as commit:
 
-        monkeypatch.setattr(helper, "add", pause_after_first_member)
+                def pause_after_commit():
+                    commit()
+                    if contributor_name == "site-1":
+                        first_added.set()
+                        assert release.wait(5), "test did not release collection accumulation"
+
+                yield pause_after_commit
+
+        monkeypatch.setattr(helper, "prepare_add", pause_after_first_member)
 
         def contribution(name, last_shape):
             members = {
@@ -418,6 +556,293 @@ class TestInTimeAccumulateWeightedAggregator:
 
         result = agg.aggregate(fl_ctx)
         np.testing.assert_allclose(result["DXO"]["data"]["var1"], expected["var1"])
+
+    @pytest.mark.parametrize(
+        ("steps", "expected_weighted_count", "expected_data"),
+        [
+            pytest.param([5, 0], 1, {"w": np.array([1.0])}, id="mixed-round-uses-trained-sites"),
+            pytest.param([0, 0], 0, {}, id="all-zero-round-keeps-the-global-model"),
+        ],
+    )
+    def test_zero_step_results_are_skipped(self, steps, expected_weighted_count, expected_data):
+        agg = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+        agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        accepted = []
+        for i, num_steps in enumerate(steps):
+            dxo = DXO(
+                DataKind.WEIGHTS, {"w": np.array([float(i + 1)])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}
+            )
+            s = Shareable()
+            s.set_peer_props({ReservedKey.IDENTITY_NAME: f"site-{i + 1}"})
+            s.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            accepted.append(agg.accept(dxo.update_shareable(s), fl_ctx))
+
+        result = agg.aggregate(fl_ctx)
+
+        assert accepted == [True, True]
+        data = from_shareable(result).data
+        assert data.keys() == expected_data.keys()
+        for key, value in expected_data.items():
+            np.testing.assert_allclose(data[key], value)
+        stats = fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)
+        assert stats[AggregationStatsKey.ACCEPTED_CONTRIBUTIONS] == expected_weighted_count
+
+        global_model = make_model_learnable({"w": np.array([9.0])}, {})
+        fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, global_model)
+        new_model = FullModelShareableGenerator().shareable_to_learnable(result, fl_ctx)
+        expected_weights = expected_data or {"w": np.array([9.0])}
+        np.testing.assert_allclose(new_model[ModelLearnableKey.WEIGHTS]["w"], expected_weights["w"])
+
+    @pytest.mark.parametrize("num_steps", [0, 0.0, "-0.0", np.int64(0)])
+    def test_zero_step_formats_are_skipped(self, num_steps):
+        agg = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+        agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        zero = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}
+        ).to_shareable()
+        zero.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(zero, fl_ctx) is True
+
+        result = agg.aggregate(fl_ctx)
+        assert from_shareable(result).data == {}
+        assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+
+    def test_zero_configured_aggregation_weight_is_skipped(self):
+        agg = InTimeAccumulateWeightedAggregator(
+            aggregation_weights={"site-1": 0.0, "site-2": 1.0}, expected_data_kind=DataKind.WEIGHT_DIFF
+        )
+        agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        s1 = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([99.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+        ).to_shareable()
+        s1.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        s1.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(s1, fl_ctx) is True
+
+        result = agg.aggregate(fl_ctx)
+        assert from_shareable(result).data == {}
+        assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+
+    def test_zero_weight_still_validates_shapes(self):
+        agg = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+        agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        s1 = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+        ).to_shareable()
+        s1.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        s1.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(s1, fl_ctx) is True
+
+        s2 = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0, 3.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        s2.set_peer_props({ReservedKey.IDENTITY_NAME: "site-2"})
+        s2.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(s2, fl_ctx) is False
+
+    def test_zero_step_contributor_cannot_resubmit_in_same_round(self):
+        agg = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+        agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        zero_reply = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        zero_reply.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        zero_reply.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(zero_reply, fl_ctx) is True
+
+        repeat_nonzero = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([5.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+        ).to_shareable()
+        repeat_nonzero.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        repeat_nonzero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(repeat_nonzero, fl_ctx) is False
+
+        result = agg.aggregate(fl_ctx)
+        assert from_shareable(result).data == {}
+        assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 1)
+        next_round = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([5.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+        ).to_shareable()
+        next_round.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        next_round.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
+        assert agg.accept(next_round, fl_ctx) is True
+        np.testing.assert_allclose(from_shareable(agg.aggregate(fl_ctx)).data["w"], [5.0])
+
+    def test_collection_zero_step_preflight_is_atomic(self):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}
+        )
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        invalid_collection = DXO(
+            DataKind.COLLECTION,
+            {
+                "weights": DXO(DataKind.WEIGHTS, {"w": np.array([10.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}),
+                "metrics": DXO(DataKind.WEIGHTS, {"loss": np.array([0.5])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}),
+            },
+        ).to_shareable()
+        invalid_collection.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        invalid_collection.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+
+        assert aggregator.accept(invalid_collection, fl_ctx) is False
+        assert aggregator.dxo_aggregators["weights"].aggregation_helper.get_len() == 0
+        assert aggregator.dxo_aggregators["metrics"].aggregation_helper.get_len() == 0
+
+    def test_collection_zero_step_member_keeps_other_valid_updates(self):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={"a": DataKind.WEIGHTS, "b": DataKind.WEIGHTS}
+        )
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        site1 = DXO(
+            DataKind.COLLECTION,
+            {
+                "a": DXO(DataKind.WEIGHTS, {"w": np.array([100.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}),
+                "b": DXO(DataKind.WEIGHTS, {"w": np.array([999.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}),
+            },
+        ).to_shareable()
+        site1.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        site1.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+
+        site2 = DXO(
+            DataKind.COLLECTION,
+            {
+                "a": DXO(DataKind.WEIGHTS, {"w": np.array([0.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}),
+                "b": DXO(DataKind.WEIGHTS, {"w": np.array([50.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}),
+            },
+        ).to_shareable()
+        site2.set_peer_props({ReservedKey.IDENTITY_NAME: "site-2"})
+        site2.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+
+        assert aggregator.accept(site1, fl_ctx) is True
+        assert aggregator.accept(site2, fl_ctx) is True
+
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_allclose(result.data["a"].data["w"], [50.0])
+        np.testing.assert_allclose(result.data["b"].data["w"], [50.0])
+
+    def test_all_rejected_nonzero_round_returns_empty_result(self):
+        aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        for site in ("site-1", "site-2"):
+            wrong_kind = DXO(
+                DataKind.METRICS, {"loss": np.array([0.5])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+            ).to_shareable()
+            wrong_kind.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+            wrong_kind.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            assert aggregator.accept(wrong_kind, fl_ctx) is False
+
+        result = aggregator.aggregate(fl_ctx)
+        assert from_shareable(result).data == {}
+        assert not result.get_header(AppConstants.ALL_ZERO_STEPS, False)
+
+    def test_all_zero_round_sets_all_zero_steps_header(self):
+        aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        for site in ("site-1", "site-2"):
+            zero = DXO(
+                DataKind.WEIGHT_DIFF, {"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+            ).to_shareable()
+            zero.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+            zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            assert aggregator.accept(zero, fl_ctx) is True
+
+        result = aggregator.aggregate(fl_ctx)
+        assert from_shareable(result).data == {}
+        assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+
+    def test_he_aggregator_preserves_all_zero_steps_header(self, monkeypatch):
+        import importlib.util
+        import sys
+
+        he_mod = "nvflare.app_opt.he.intime_accumulate_model_aggregator"
+        stubbed = he_mod not in sys.modules and importlib.util.find_spec("tenseal") is None
+        if stubbed:
+            monkeypatch.setitem(sys.modules, "tenseal", SimpleNamespace(CKKSVector=type("CKKSVector", (), {})))
+            monkeypatch.setitem(sys.modules, "nvflare.app_opt.he.decomposers", SimpleNamespace(register=lambda: None))
+        try:
+            from nvflare.app_opt.he.intime_accumulate_model_aggregator import HEInTimeAccumulateWeightedAggregator
+
+            aggregator = HEInTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+            aggregator._initialize(
+                aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind
+            )
+            fl_ctx = FLContext()
+            fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+            for site in ("site-1", "site-2"):
+                zero = DXO(
+                    DataKind.WEIGHT_DIFF, {"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+                ).to_shareable()
+                zero.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+                zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+                assert aggregator.accept(zero, fl_ctx) is True
+
+            result = aggregator.aggregate(fl_ctx)
+            assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+            assert from_shareable(result).get_meta_prop(MetaKey.PROCESSED_KEYS) == {}
+        finally:
+            if stubbed:
+                sys.modules.pop(he_mod, None)
+
+    def test_scaffold_positive_steps_keep_unweighted_control_delta_average(self):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={
+                AppConstants.MODEL_WEIGHTS: DataKind.WEIGHTS,
+                AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DataKind.WEIGHT_DIFF,
+            }
+        )
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        for site_name, steps, weight, ctrl_diff in [
+            ("site-1", 1, 10.0, 1.0),
+            ("site-2", 3, 20.0, 3.0),
+        ]:
+            shareable = DXO(
+                DataKind.COLLECTION,
+                {
+                    AppConstants.MODEL_WEIGHTS: DXO(
+                        DataKind.WEIGHTS, {"w": np.array([weight])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps}
+                    ),
+                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(DataKind.WEIGHT_DIFF, {"w": np.array([ctrl_diff])}),
+                },
+            ).to_shareable()
+            shareable.set_peer_props({ReservedKey.IDENTITY_NAME: site_name})
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            assert aggregator.accept(shareable, fl_ctx) is True
+
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_allclose(result.data[AppConstants.MODEL_WEIGHTS].data["w"], [17.5])
+        np.testing.assert_allclose(result.data[AlgorithmConstants.SCAFFOLD_CTRL_DIFF].data["w"], [2.0])
 
     def test_aggregate_publishes_aggregation_stats(self):
         agg = InTimeAccumulateWeightedAggregator(exclude_vars="bias")

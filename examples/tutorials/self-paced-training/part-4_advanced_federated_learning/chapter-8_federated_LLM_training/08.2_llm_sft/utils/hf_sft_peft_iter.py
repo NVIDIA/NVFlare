@@ -21,7 +21,7 @@ import random
 import datasets
 import numpy as np
 import torch
-from peft import LoraConfig, get_peft_model_state_dict, set_peft_model_state_dict, utils
+from peft import LoraConfig, get_peft_model_state_dict, set_peft_model_state_dict
 from transformers import AutoModelForCausalLM, trainer_utils
 from trl import SFTConfig, SFTTrainer
 
@@ -121,6 +121,7 @@ def main():
         optim="paged_adamw_32bit",
         logging_steps=logging_steps,
         save_strategy="epoch",
+        report_to="tensorboard",
         learning_rate=5e-4,
         bf16=True,
         max_grad_norm=0.3,
@@ -169,14 +170,8 @@ def main():
         else:
             # replace local resume weights with global weights
             resume_from_checkpoint_folder = trainer_utils.get_last_checkpoint(trainer.args.output_dir)
-            if train_mode:
-                # PEFT model small, directly save via torch.save
-                resume_model_file_path = os.path.join(resume_from_checkpoint_folder, utils.WEIGHTS_NAME)
-                torch.save(state_dict_replace, resume_model_file_path)
-            else:
-                # SFT model can be large, save via HF API
-                # Disable safetensor for now
-                trainer.model.save_pretrained(resume_from_checkpoint_folder, safe_serialization=False)
+            # Replace the Trainer's weights in its own checkpoint format, retaining optimizer state.
+            trainer.save_model(resume_from_checkpoint_folder)
             # increment num_train_epochs so that the trainer will continue training
             trainer.args.num_train_epochs += 1
             # continue training
