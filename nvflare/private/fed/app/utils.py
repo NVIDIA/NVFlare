@@ -44,6 +44,23 @@ _HIGHEST_UNSUPPORTED_PYTHON_VERSION = (_MIN_PYTHON_VERSION[0], _MIN_PYTHON_VERSI
 
 
 def _parent_process_alive(parent_pid, direct_parent):
+    """Check whether the expected launcher is still alive.
+
+    For a POSIX direct child, compare the current parent PID with the expected
+    launcher PID. The OS reparents the worker when the launcher exits, so this
+    needs no procfs access and cannot mistake a reused launcher PID for its parent.
+
+    An intermediate launcher, such as torchrun, can make the expected launcher
+    an ancestor rather than the immediate parent. In that case, POSIX signal 0
+    probes PID existence without delivering a signal or reading procfs. This
+    fallback retains PID-reuse and zombie-process limitations. Non-POSIX systems
+    retain the psutil existence check.
+
+    Args:
+        parent_pid: PID of the launcher to monitor, possibly an ancestor.
+        direct_parent: Whether that PID was the worker's immediate parent on
+            POSIX when monitoring started. Keep this decision fixed across polls.
+    """
     if direct_parent:
         # Reparenting also detects exit when the launcher's PID has been reused.
         return os.getppid() == parent_pid
@@ -65,8 +82,16 @@ def _parent_process_alive(parent_pid, direct_parent):
 
 
 def _wait_for_parent_exit(parent_pid, stop_event):
+    """Wait until the expected launcher disappears or a local stop is requested.
+
+    Both watchdogs share this polling policy but perform different shutdown
+    actions after it returns. A stop event already set on entry also returns
+    immediately, allowing the caller to perform its usual shutdown action.
+    """
     if stop_event.is_set():
         return
+    # Decide once: after reparenting, switching to a PID-existence check could
+    # mistake a reused PID for the original launcher and miss its exit.
     direct_parent = os.name == "posix" and os.getppid() == parent_pid
     if os.name == "posix" and not direct_parent:
         logging.getLogger(__name__).warning(
@@ -75,17 +100,34 @@ def _wait_for_parent_exit(parent_pid, stop_event):
             os.getppid(),
         )
     while not stop_event.is_set() and _parent_process_alive(parent_pid, direct_parent):
+        # Poll parent loss once per second; setting the event wakes us immediately.
         stop_event.wait(1)
 
 
 def monitor_parent_process(runner: Runner, parent_pid, stop_event: threading.Event):
-    """Stop the runner when its launcher exits or a local stop is requested."""
+    """Request runner shutdown when its launcher exits or a local stop is requested.
+
+    Used by client and server job processes. Parent monitoring follows the same
+    policy as simulator workers, but shutdown is delegated to runner.stop();
+    this watchdog does not directly kill the process or its process group.
+    """
     _wait_for_parent_exit(parent_pid, stop_event)
     runner.stop()
 
 
 def check_parent_alive(parent_pid, stop_event: threading.Event):
-    """Watch the simulator launcher, then clean up the worker without killing a shared group."""
+    """Watch the simulator launcher, then forcibly shut down the worker.
+
+    Parent loss and a local stop request both trigger descendant cleanup followed
+    by worker termination. Permission failures during cleanup are logged and
+    must not prevent the worker itself from terminating.
+
+    Simulator workers normally start in a new session and lead their own process
+    group. Signal the whole group only when the worker is its leader; otherwise
+    signal the worker alone to preserve unrelated processes in a shared group.
+    If inspection is denied, descendants outside a worker-led group may remain
+    unreachable, so the cleanup warning records that limitation.
+    """
     _wait_for_parent_exit(parent_pid, stop_event)
     pid = os.getpid()
     try:
@@ -99,7 +141,17 @@ def check_parent_alive(parent_pid, stop_event: threading.Event):
 
 
 def kill_child_processes(parent_pid):
-    """Kill observable descendants, continuing past exited or inaccessible children."""
+    """Send kill signals to observable descendants without waiting for their exit.
+
+    A parent disappearing during lookup or enumeration requires no further work.
+    Once descendants are enumerated, skip children that have already exited and
+    continue after permission failures so one inaccessible child cannot prevent
+    attempts on the rest. Re-raise the last permission failure after the loop
+    to let the caller report incomplete cleanup or apply its shutdown fallback.
+
+    If enumeration itself is denied, the error propagates immediately because
+    no descendant list is available. This helper does not kill the parent itself.
+    """
     try:
         children = psutil.Process(parent_pid).children(recursive=True)
     except psutil.NoSuchProcess:
