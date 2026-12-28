@@ -117,16 +117,16 @@ class Visualization:
             for index, buckets in enumerate(zip(*xs.values())):
                 # a site may widen only the outermost edges to an infinity; every other
                 # edge at the same position has to agree for the counts to share a row
-                lows = {b.low_value for b in buckets if not (index == 0 and b.low_value == _NEG_INF)}
-                highs = {b.high_value for b in buckets if not (index == num_bins - 1 and b.high_value == _POS_INF)}
+                lows = {b[0] for b in buckets if not (index == 0 and b[0] == _NEG_INF)}
+                highs = {b[1] for b in buckets if not (index == num_bins - 1 and b[1] == _POS_INF)}
                 if len(lows) > 1 or len(highs) > 1:
                     raise ValueError(f"{feature}: incompatible histogram grids")
                 # the first row carries -inf as its label whenever any site reports it
-                labels.append(min(b.low_value for b in buckets))
+                labels.append(min(b[0] for b in buckets))
 
             hists = {}
             for name, hist in xs.items():
-                counts = [b.sample_count for b in hist]
+                counts = [b[2] for b in hist]
                 if display_format == "percent":
                     total = sum(counts)
                     counts = [count / total if total else 0 for count in counts]

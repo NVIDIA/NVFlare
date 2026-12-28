@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+
 import pytest
 
 from nvflare.app_common.abstract.statistics_spec import Bin
@@ -131,3 +133,11 @@ def test_datasets_on_different_grids_are_rejected():
 
     with pytest.raises(ValueError, match="incompatible histogram grids"):
         Visualization().get_histogram_dataframes(data)
+
+def test_buckets_loaded_from_json_still_plot():
+    # reports are saved as JSON, where a Bin becomes a plain three-item list
+    data = {"f": {"histogram": {"A": {"train": _hist((0.0, 0.5, 1), (0.5, 1.0, 1))}}}}
+    frame = Visualization().get_histogram_dataframes(json.loads(json.dumps(data)))["f"]
+
+    assert list(frame.index) == [0.0, 0.5]
+    assert frame["A-train"].tolist() == [1, 1]
