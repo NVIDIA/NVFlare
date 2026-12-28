@@ -335,7 +335,7 @@ class DFKDReviver:
         ).to(device)
         self._loss_windows = {name: [] for name in ("feature", "one_hot", "adversarial", "kd")}
 
-    def _stabilize(self, loss: torch.Tensor, name: str) -> torch.Tensor:
+    def _stabilize(self, loss: torch.Tensor, name: str, step_losses: dict[str, float]) -> torch.Tensor:
         if not torch.isfinite(loss):
             # A zero gradient into an invalid graph can still become NaN upstream.
             logger.warning("Discarding non-finite FedRevive %s loss", name)
@@ -346,9 +346,14 @@ class DFKDReviver:
             mean = sum(values) / len(values)
             if mean > 0 and value > 3 * mean:
                 return loss * 0.0
-        values.append(value)
-        del values[:-20]
+        step_losses[name] = value
         return loss
+
+    def _record_losses(self, step_losses: dict[str, float]) -> None:
+        for name, value in step_losses.items():
+            values = self._loss_windows[name]
+            values.append(value)
+            del values[:-20]
 
     def _load_teachers(self, teachers: list[TeacherState]):
         models = []
@@ -406,13 +411,14 @@ class DFKDReviver:
                 features.append(feature)
             stacked_outputs = torch.stack(outputs)
 
+            step_losses = {}
             feature_loss = torch.zeros((), device=self.device)
             for index, teacher in enumerate(teachers):
                 feature_loss = feature_loss + sample_weights[:, index].sum() * _feature_loss(teacher, features[index])
-            feature_loss = self._stabilize(feature_loss / batch_size, "feature")
+            feature_loss = self._stabilize(feature_loss / batch_size, "feature", step_losses)
 
             ce_losses = torch.stack([F.cross_entropy(output, targets, reduction="none") for output in outputs])
-            one_hot_loss = self._stabilize((sample_weights * ce_losses.T).sum() / batch_size, "one_hot")
+            one_hot_loss = self._stabilize((sample_weights * ce_losses.T).sum() / batch_size, "one_hot", step_losses)
 
             adversarial_loss = torch.zeros((), device=self.device)
             # The generator has its own warmup, measured in synthesis calls.
@@ -425,15 +431,18 @@ class DFKDReviver:
                 adversarial_loss = self._stabilize(
                     (sample_weights * torch.stack(per_teacher).T).sum() / batch_size,
                     "adversarial",
+                    step_losses,
                 )
 
-            loss = (
-                self.config.feature_weight * feature_loss
-                + self.config.one_hot_weight * one_hot_loss
-                + self.config.adversarial_weight * adversarial_loss
+            weighted_terms = (
+                (self.config.feature_weight, feature_loss),
+                (self.config.one_hot_weight, one_hot_loss),
+                (self.config.adversarial_weight, adversarial_loss),
             )
+            loss = sum((weight * term for weight, term in weighted_terms if weight), inputs.new_zeros(()))
             if not _backward_and_step(loss, optimizer, "synthesis"):
                 continue
+            self._record_losses(step_losses)
             cost = loss.item()
             if cost < best_cost:
                 best_cost = cost
@@ -507,10 +516,12 @@ class DFKDReviver:
                         reduction="sum",
                     )
                     samples += images.size(0)
-                loss = self._stabilize(loss / samples, "kd")
+                step_losses = {}
+                loss = self._stabilize(loss / samples, "kd", step_losses)
                 if not _all_finite(buffers):
                     logger.warning("Skipping FedRevive KD optimizer step with non-finite student buffers")
                 elif _backward_and_step(loss, optimizer, "KD"):
+                    self._record_losses(step_losses)
                     losses.append(loss.item())
                     continue
                 # StatTracker updates running statistics during the forward pass.

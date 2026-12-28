@@ -17,6 +17,7 @@
 import importlib
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -48,6 +49,111 @@ def research(monkeypatch):
             sys.modules.pop(name, None)
             if previous is not None:
                 sys.modules[name] = previous
+
+
+@pytest.fixture
+def tiny_reviver(research, monkeypatch):
+    torch = pytest.importorskip("torch")
+    dfkd = research("dfkd")
+
+    class TinyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.tracker = dfkd.StatTracker(3)
+            self.head = torch.nn.Linear(3, 10)
+
+        def forward(self, images, return_features=False):
+            if return_features:
+                images, mean, variance = self.tracker(images, return_features=True)
+                return self.head(images.mean((2, 3))), [(mean, variance)]
+            return self.head(self.tracker(images).mean((2, 3)))
+
+    def identity(*args, **kwargs):
+        return torch.nn.Identity()
+
+    augmentation = SimpleNamespace(RandomCrop=identity, RandomHorizontalFlip=identity)
+    enhance = SimpleNamespace(Normalize=identity)
+    monkeypatch.setitem(sys.modules, "kornia", SimpleNamespace(augmentation=augmentation, enhance=enhance))
+    monkeypatch.setitem(sys.modules, "kornia.augmentation", augmentation)
+    monkeypatch.setitem(sys.modules, "kornia.enhance", enhance)
+    monkeypatch.setattr(dfkd, "create_model", TinyClassifier)
+    config = dfkd.DFKDConfig(
+        teacher_buffer_size=1,
+        synth_batch_size=2,
+        kd_batch_size=2,
+        generator_steps=1,
+        generator_features=2,
+        latent_size=4,
+        feature_weight=0.0,
+        generation_interval=2,
+        warmup_versions=10,
+        kd_iterations=4,
+    )
+    reviver = dfkd.DFKDReviver(torch.device("cpu"), config=config)
+    base = research("model").get_model_params(TinyClassifier())
+    teachers = [dfkd.TeacherState(base, torch.full((10,), 0.1), "client-0", 0)]
+    return dfkd, reviver, base, teachers
+
+
+def test_synthesis_rejects_discarded_losses_without_updating_pool_or_history(tiny_reviver, monkeypatch):
+    dfkd, reviver, base, teachers = tiny_reviver
+    cross_entropy = dfkd.F.cross_entropy
+
+    def invalid_loss(logits, *args, **kwargs):
+        loss = logits[:, 0] * float("inf")
+        loss.register_hook(lambda _: pytest.fail("Discarded loss reached backward"))
+        return loss
+
+    monkeypatch.setattr(dfkd.F, "cross_entropy", invalid_loss)
+    _, metrics = reviver.revive(base, teachers, current_version=0)
+    assert not metrics["synthesis_performed"]
+    assert not reviver.meta_optimizer.state and len(reviver.pool) == 0
+    assert not any(reviver._loss_windows.values())
+
+    monkeypatch.setattr(dfkd.F, "cross_entropy", cross_entropy)
+    _, metrics = reviver.revive(base, teachers, current_version=0)
+    assert metrics["synthesis_performed"] and len(reviver.pool) == 2
+
+    # The objective is finite, but sqrt at zero has an infinite derivative.
+    monkeypatch.setattr(dfkd.F, "cross_entropy", lambda logits, *args, **kwargs: 1 + (logits[:, 0] * 0).sqrt())
+    _, metrics = reviver.revive(base, teachers, current_version=0)
+    assert not metrics["synthesis_performed"] and len(reviver.pool) == 2
+    assert len(reviver._loss_windows["one_hot"]) == 1
+    assert all(state["step"].item() == 1 for state in reviver.meta_optimizer.state.values())
+
+
+def test_kd_rejection_preserves_accepted_steps_and_student_buffers(tiny_reviver, monkeypatch):
+    dfkd, reviver, base, teachers = tiny_reviver
+    torch = pytest.importorskip("torch")
+    reviver.pool.add(torch.ones(2, 3, 2, 2), torch.zeros(2, dtype=torch.long))
+
+    def stable_loss(logits, *args, **kwargs):
+        return logits.square().sum() + 1
+
+    # Put both failures between valid steps so Adam already has momentum.
+    faults = iter((None, "gradient", "loss", None))
+
+    def mixed_loss(logits, *args, **kwargs):
+        loss = stable_loss(logits, *args, **kwargs)
+        fault = next(faults)
+        if fault == "gradient":
+            return 1 + (loss * 0).sqrt()
+        if fault == "loss":
+            return loss * float("inf")
+        return loss
+
+    monkeypatch.setattr(dfkd, "kl_divergence", mixed_loss)
+    delta, metrics = reviver.revive(base, teachers, current_version=11)
+    assert delta is not None and len(reviver._loss_windows["kd"]) == 2
+
+    reviver.config = replace(reviver.config, kd_iterations=2)
+    reviver._loss_windows["kd"].clear()
+    monkeypatch.setattr(dfkd, "kl_divergence", stable_loss)
+    expected, expected_metrics = reviver.revive(base, teachers, current_version=11)
+    assert expected is not None and expected["tracker.running_mean"].count_nonzero() > 0
+    assert metrics["kd_loss"] == pytest.approx(expected_metrics["kd_loss"])
+    for name, value in delta.items():
+        torch.testing.assert_close(value, expected[name], rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -82,8 +188,8 @@ def test_synthetic_pool_plans_class_aware_kd_batches(research, label, eligible, 
 
 @pytest.mark.parametrize(
     ("version", "base_version", "student_delta", "processed_delta"),
-    [(49, 0, None, 2.0), (75, 0, None, 1.0), (125, 50, 8.0, 5.0)],
-    ids=("frozen", "synthesis-only", "distilled"),
+    [(49, 0, None, 2.0), (100, 25, None, 1.0), (125, 50, 8.0, 5.0), (150, 0, None, 2.0)],
+    ids=("frozen", "synthesis-only", "distilled", "rejected-distillation"),
 )
 def test_revival_uses_current_global_delta_and_refreshes_arriving_teacher(
     research, tmp_path, version, base_version, student_delta, processed_delta
@@ -95,7 +201,7 @@ def test_revival_uses_current_global_delta_and_refreshes_arriving_teacher(
     policy_module = research("update")
     policy = policy_module.FedReviveUpdate("unused")
     policy.run_dir = tmp_path
-    policy.config = SimpleNamespace(freeze_versions=50)
+    policy.config = SimpleNamespace(freeze_versions=50, warmup_versions=100)
     policy.teachers = research("fedrevive").TeacherBuffer(2)
     policy.estimator = SimpleNamespace(estimate=lambda name, model: torch.tensor([0.25, 0.75]))
     seen = []
@@ -121,7 +227,7 @@ def test_revival_uses_current_global_delta_and_refreshes_arriving_teacher(
     )
     result = policy(update)
     assert seen == ([(20.0, [2.0, 1.0], version)] if version >= 50 else [])
-    torch.testing.assert_close(result["w"], torch.tensor([processed_delta]))  # beta(75)=0.5 when eligible
+    torch.testing.assert_close(result["w"], torch.tensor([processed_delta]))
     assert update.current_model["w"].item() == 20 and update.delta["w"].item() == 2
     # An on-time upload still enters history but does not trigger revival.
     current = Assignment(8, "site-1", "client-0", version, update.current_model)
