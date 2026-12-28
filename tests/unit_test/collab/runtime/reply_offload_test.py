@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import errno
+import gc
 import importlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,7 @@ from threading import Event
 from time import sleep as real_sleep
 from types import SimpleNamespace
 from unittest.mock import Mock
+from weakref import ref
 
 import pytest
 import torch
@@ -330,6 +332,56 @@ def test_incompatible_group_is_rejected_before_first_dispatch(runtime):
         with pytest.raises(ValueError, match="final reply receiver"):
             train(ProxyList([remote])(enable_tensor_disk_offload=True))
     assert not cell.sent
+
+
+@pytest.mark.parametrize("offload_failure", [True, False], ids=["offloaded_error", "eager_error"])
+def test_caught_remote_error_does_not_retain_a_later_reply(runtime, tmp_path, offload_failure):
+    app, cell, proxy = runtime
+    remote = proxy("site-2")
+    checkpoint = Proxy(app, remote.name, remote.fqn, remote.backend, {"get_weights": []})
+    trainer = proxy("site-3")
+    original_reply = cell.reply
+
+    def respond(request):
+        if request.payload[ObjectCallKey.METHOD_NAME] == "get_weights":
+            return new_cell_message(
+                {MessageHeaderKey.RETURN_CODE: ReturnCode.PROCESS_EXCEPTION},
+                {CallReplyKey.ERROR: "stopped serving", CallReplyKey.ERROR_TYPE: "ValueError"},
+            )
+        return original_reply(request)
+
+    cell.reply = respond
+
+    def train_after_rejection():
+        with app.new_context("server", "site-1"):
+            try:
+                checkpoint(enable_tensor_disk_offload=offload_failure).get_weights()
+            except CollabCallError as error:
+                assert error.cause_type == "ValueError"
+                rejected = ref(error)
+            else:
+                pytest.fail("expected the retired checkpoint to reject the pull")
+            reply = train(trainer(enable_tensor_disk_offload=True))
+            weight = reply["weights"]["weight"]
+            assert weight.materialize().tolist() == [3.0, 4.0]
+            path = Path(weight.file_path)
+            assert path.is_file()
+            return rejected, ref(weight), path
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as inbound:
+            app._delivery_executor = inbound
+            delivery = app._delivery_for(app.obj)
+            call = delivery.submit(inbound, train_after_rejection)
+            rejected, weight, path = call.result(timeout=WAIT_TIMEOUT)
+        cell.outbound.shutdown(wait=True)
+        assert (rejected() is None, weight() is None, path.exists()) == (True, True, False)
+        assert not list(tmp_path.iterdir())
+    finally:
+        if gc_was_enabled:
+            gc.enable()
 
 
 def test_timeout_and_late_reply_do_not_touch_next_receipt(runtime, monkeypatch, tmp_path):

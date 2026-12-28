@@ -248,6 +248,10 @@ class Proxy:
             if call_error is ex:
                 raise
             raise call_error from ex
+        finally:
+            # Raised errors reference this frame through their traceback.
+            # Drop local aliases so a caught error cannot keep the caller alive.
+            result = call_error = None
 
     def __getattr__(self, func_name):
         """

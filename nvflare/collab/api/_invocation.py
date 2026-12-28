@@ -74,7 +74,9 @@ class _InvocationDispatcher(ABC):
 
         waiter.wait_for_responses(self.abort_signal)
         if waiter.results.failures:
-            return next(iter(waiter.results.failures.values()))
+            # Transfer the single failure out of this private waiter. An eager
+            # error's traceback can reference the worker that owns the waiter.
+            return waiter.results.failures.popitem()[1]
         _, result = next(iter(waiter.results))
         return result
 
