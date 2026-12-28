@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FedEventHeader, FLContextKey, ProcessType, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
@@ -23,6 +24,7 @@ from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
 from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner
 from nvflare.private.defs import InternalFLContextKey
 from nvflare.widgets.fed_event import ClientFedEventRunner, FedEventRunner, ServerFedEventRunner
+from tests.timing_utils import ManualClock
 
 
 def _make_incoming_event(timestamp, event_id=None, peer_name="site-1"):
@@ -85,6 +87,46 @@ def test_server_rejects_unbound_sender_before_queueing_or_deduplication(sender, 
         assert sender in warning
     if isinstance(peer, str):
         assert peer not in warning
+
+
+@pytest.mark.parametrize("end_event", [EventType.END_RUN, EventType.SYSTEM_END])
+def test_server_counts_rejected_events_per_reason_and_verified_client(end_event, monkeypatch, caplog):
+    clock = ManualClock(now=0)
+    monkeypatch.setattr("nvflare.widgets.fed_event.time", clock)
+    receiver = ServerFedEventRunner()
+    receiver.poster = MagicMock()
+
+    def reject(sender, peer):
+        ctx = FLContext()
+        ctx.put(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME, sender, private=True, sticky=False)
+        event = _make_incoming_event(1.0, peer_name=peer)
+        expected = ReturnCode.BAD_PEER_CONTEXT if peer else ReturnCode.MISSING_PEER_CONTEXT
+        assert receiver._receive(receiver.topic, event, ctx).get_return_code() == expected
+
+    reject("site-1", "forged")
+    reject("site-2", "forged")
+    reject("site-1", None)
+    reject(None, "forged")
+    assert len(caplog.messages) == 4
+
+    clock.advance(59)
+    reject("site-1", "another-forged-name")
+    reject("site-1", None)
+    reject(None, "another-forged-name")
+    assert len(caplog.messages) == 4
+    clock.advance(1)
+    reject("site-1", "forged")
+    assert len(caplog.messages) == 5
+    assert "suppressed=1" in caplog.messages[-1] and "peer name mismatch" in caplog.messages[-1]
+
+    # Flush only the two counts that have not already been reported.
+    receiver.handle_event(end_event, FLContext())
+    receiver.handle_event(end_event, FLContext())
+    assert len(caplog.messages) == 7
+    assert all("suppressed=1" in msg for msg in caplog.messages[-2:])
+    assert "forged" not in caplog.text
+    assert receiver.in_events == []
+    assert receiver.received_event_ids == {}
 
 
 @pytest.mark.parametrize("event_id", [None, "event-1"])
