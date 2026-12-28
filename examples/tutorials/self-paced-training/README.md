@@ -100,14 +100,14 @@ Federated Learning (FL) enables decentralized model training while preserving da
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
-This section explores advanced topics and techniques in federated learning using NVIDIA FLARE. You will learn about cutting-edge algorithms, workflows, large language model (LLM) training, secure XGBoost, and the distinction between high-level and low-level APIs.
+Explore training algorithms and language models, then build custom workflows and train federated XGBoost models. The [setup and lesson guide](./part-4_advanced_federated_learning/README.md) covers hardware, environments and the original course recordings.
 
 #### What You'll Learn
 
 - Advanced federated learning algorithms: FedOpt, FedProx, and more
 - Workflows: cyclic, split learning, swarm learning
 - Training and fine-tuning large language models (LLMs) with NVIDIA FLARE
-- Secure federated XGBoost
+- Federated XGBoost with tree and histogram exchange, including homomorphic encryption
 - High-level vs. low-level APIs in NVIDIA FLARE
 
 #### Federated Learning Algorithms and Workflows [[Open notebooks](./part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb)]
@@ -117,10 +117,10 @@ This section explores advanced topics and techniques in federated learning using
 - Learn how to train and fine-tune large language models in a federated setting with NVIDIA FLARE
 
 #### NVIDIA FLARE Low-level APIs [[Open notebooks](./part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb)]
-- Discover the power and flexibility of NVIDIA FLARE's low-level APIs
+- Build controllers and executors, exchange tasks and data, then implement a synchronous peer-to-peer algorithm
 
 #### Federated XGBoost [[Open notebooks](./part-4_advanced_federated_learning/chapter-10_federated_XGBoost/10.0_introduction/introduction.ipynb)]
-- Step-by-step guide to secure federated XGBoost with NVIDIA FLARE
+- Compare horizontal and vertical training, run bagging and cyclic jobs and examine how homomorphic encryption protects intermediate results
 
 ### [Federated Learning Applications in Industries](./part-5_federated_learning_applications_in_industries/part-5_introduction.ipynb)
 This section demonstrates how NVIDIA FLARE is applied in real-world industry settings, focusing on healthcare, life sciences, and financial services. Learn how federated learning enables collaboration, privacy, and innovation across organizations.
