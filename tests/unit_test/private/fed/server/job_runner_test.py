@@ -2316,14 +2316,18 @@ def test_scheduler_loop_survives_startup_storage_fault(monkeypatch, fault):
 
     assert len(scans) == 2
     engine.cancel_client_resources.assert_called_once()
-    runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_ABORTED, job.job_id, ctx)
     assert not runner._starting_jobs
-    assert job.job_id in runner._pending_failed_jobs
     if fault == "status_read":
         runner._deploy_job.assert_not_called()
+        runner._fire_job_lifecycle_event.assert_not_called()
+        assert not runner._pending_failed_jobs
+        manager.set_status.assert_not_called()
+        runner.log_exception.assert_called_once()
     else:
         runner._deploy_job.assert_called_once()
-    assert runner.log_exception.call_count == 2
+        runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_ABORTED, job.job_id, ctx)
+        assert job.job_id in runner._pending_failed_jobs
+        assert runner.log_exception.call_count == 2
 
 
 def test_full_pass_guard_keeps_traceback_and_continues(monkeypatch, tmp_path):
@@ -2481,11 +2485,11 @@ def test_failed_write_recovery_preserves_deletion_and_operator_abort(storage_fau
         assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FINISHED_ABORTED
 
 
-def test_unreadable_failed_job_is_not_mistaken_for_deleted_job(tmp_path):
+def test_unreadable_present_job_is_not_mistaken_for_deleted_job(tmp_path):
     runner = JobRunner(str(tmp_path))
     manager = MagicMock()
     manager.get_job.return_value = None
-    manager.job_exists.side_effect = NotImplementedError("optional presence check")
+    manager.job_exists.return_value = True
     runner._pending_failed_jobs["job-1"] = (RunStatus.FAILED_TO_RUN, None)
     runner._retry_failed_job_updates(manager, MagicMock())
     assert "job-1" in runner._pending_failed_jobs
@@ -2506,15 +2510,20 @@ def test_real_storage_corruption_after_admission_releases_reservation(tmp_path, 
     runner._run_scheduling_pass(engine, manager, ctx)
     engine.cancel_client_resources.assert_called_once()
     runner._deploy_job.assert_not_called()
-    assert bad in runner._pending_failed_jobs
+    assert not runner._pending_failed_jobs
     assert not runner._starting_jobs
+    runner._fire_job_lifecycle_event.assert_not_called()
 
     flags["denied"] = False
     meta_file.write_bytes(original_meta)
+    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.SUBMITTED
+    scheduler._try_job.side_effect = None
+    runner._deploy_job.side_effect = None
+    runner._deploy_job.return_value = (bad, [])
     runner._run_scheduling_pass(engine, manager, ctx)
     assert not runner._pending_failed_jobs
-    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
-    runner._deploy_job.assert_not_called()
+    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+    runner._deploy_job.assert_called_once()
 
 
 def test_post_deployment_read_failure_does_not_repeat_deployment(storage_fault_scheduler, monkeypatch):
@@ -2548,3 +2557,74 @@ def test_post_deployment_read_failure_does_not_repeat_deployment(storage_fault_s
     assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
     runner._deploy_job.assert_called_once()
     runner._start_run.assert_not_called()
+
+
+def test_transient_read_before_deployment_keeps_job_submitted(storage_fault_scheduler, monkeypatch):
+    runner, manager, store, engine, ctx, scheduler, job_id, flags = storage_fault_scheduler
+    flags["denied"] = False
+    get_meta = store.get_meta
+    reads_to_fail = []
+    admitted = scheduler._try_job.return_value
+
+    def admit(job, context):
+        reads_to_fail.append(True)
+        return admitted
+
+    def read(uri):
+        if reads_to_fail and uri.endswith(job_id):
+            reads_to_fail.pop()
+            raise StorageException("one transient status read failure")
+        return get_meta(uri)
+
+    scheduler._try_job.side_effect = admit
+    monkeypatch.setattr(store, "get_meta", read)
+    runner._run_scheduling_pass(engine, manager, ctx)
+
+    assert manager.get_job(job_id, ctx).meta[JobMetaKey.STATUS] == RunStatus.SUBMITTED
+    assert not runner._pending_failed_jobs
+    assert not runner._starting_jobs
+    runner._deploy_job.assert_not_called()
+    runner._fire_job_lifecycle_event.assert_not_called()
+    engine.cancel_client_resources.assert_called_once()
+
+    scheduler._try_job.side_effect = None
+    runner._deploy_job.side_effect = None
+    runner._deploy_job.return_value = (job_id, [])
+    runner._run_scheduling_pass(engine, manager, ctx)
+    runner._deploy_job.assert_called_once()
+    assert manager.get_job(job_id, ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+
+
+def test_deleted_pending_job_clears_retry_without_optional_presence_api(storage_fault_scheduler, monkeypatch):
+    from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
+
+    runner, manager, store, engine, ctx, _, job_id, _ = storage_fault_scheduler
+    monkeypatch.setattr(manager, "job_exists", JobDefManagerSpec.job_exists.__get__(manager))
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert job_id in runner._pending_failed_jobs
+    store.delete_object(f"jobs/{job_id}")
+
+    for _ in range(3):
+        runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    runner._deploy_job.assert_called_once()
+
+
+def test_deleted_after_deployment_does_not_create_retry_without_optional_presence_api(
+    storage_fault_scheduler, monkeypatch
+):
+    from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
+
+    runner, manager, store, engine, ctx, _, job_id, _ = storage_fault_scheduler
+    monkeypatch.setattr(manager, "job_exists", JobDefManagerSpec.job_exists.__get__(manager))
+
+    def deploy(job, sites, context):
+        store.delete_object(f"jobs/{job.job_id}")
+        return job.job_id, []
+
+    runner._deploy_job.side_effect = deploy
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    assert not runner._starting_jobs
+    runner._start_run.assert_not_called()
+    engine.cancel_client_resources.assert_called_once()
