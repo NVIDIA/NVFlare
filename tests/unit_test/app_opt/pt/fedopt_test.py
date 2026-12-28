@@ -67,22 +67,25 @@ def test_fedopt_shareable_generator_preserves_torch_weights_when_base_model_uses
 
 
 @pytest.mark.filterwarnings("ignore:To copy construct from a tensor:UserWarning")
-def test_fedopt_buffer_update_keeps_integral_dtype():
+@pytest.mark.parametrize("as_numpy", [False, True])
+def test_fedopt_buffer_update_keeps_integral_dtype(as_numpy):
     model = torch.nn.BatchNorm1d(1)
     generator = _make_generator(model)
     base_weights = {name: value.detach().clone() for name, value in model.state_dict().items()}
     base_weights["num_batches_tracked"].fill_(70001)
+    if as_numpy:
+        base_weights = {name: value.numpy() for name, value in base_weights.items()}
     fl_ctx = FLContext()
     fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base_weights, {}), private=True, sticky=True)
     fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0, private=True, sticky=False)
-    # Aggregation returns the counter difference in FP32.
-    model_diff = {name: torch.zeros_like(value) for name, value in base_weights.items()}
-    model_diff["num_batches_tracked"] = torch.tensor(4.0)
+    # Aggregation returns the counter difference in floating point.
+    model_diff = {name: value * 0 for name, value in base_weights.items()}
+    model_diff["num_batches_tracked"] = np.float64(4.0) if as_numpy else torch.tensor(4.0)
     shareable = DXO(data_kind=DataKind.WEIGHT_DIFF, data=model_diff).to_shareable()
 
     counter = generator.shareable_to_learnable(shareable, fl_ctx)[ModelLearnableKey.WEIGHTS]["num_batches_tracked"]
 
-    assert counter.dtype == torch.int64
+    assert counter.dtype == (np.int64 if as_numpy else torch.int64)
     assert counter.item() == 70005
 
 

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import numpy as np
 import pytest
 import torch
 
@@ -24,6 +25,7 @@ from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_lear
 from nvflare.app_common.aggregators import InTimeAccumulateWeightedAggregator
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.ccwf.comps.simple_model_shareable_generator import SimpleModelShareableGenerator
+from nvflare.app_common.decomposers import numpy_decomposers
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.app_common.workflows.base_fedavg import BaseFedAvg
@@ -120,3 +122,39 @@ def test_batch_norm_counter_survives_aggregation(server_round, quantization_type
     expected(batch)
     for name, value in expected.state_dict().items():
         assert torch.equal(actual.state_dict()[name], value), name
+
+
+@pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
+@pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])
+@pytest.mark.parametrize("quantization_type", ["float16", "adaquant", "int4"])
+@pytest.mark.parametrize("server_round", [_fedavg_round, _scatter_and_gather_round, _swarm_round])
+def test_numpy_batch_norm_counter_advances_in_each_round(server_round, quantization_type, native, params_type):
+    """Test a client that trains one batch in each round while the server aggregates NumPy arrays."""
+    numpy_decomposers.register()
+    batch = torch.tensor([[900.0], [1100.0]])
+    # This model trains the same batches without a server.
+    expected = _batch_norm()
+    expected.num_batches_tracked.fill_(60)
+    global_params = {name: value.numpy().copy() for name, value in expected.state_dict().items()}
+
+    for count in (60, 61, 62, 63):
+        received = _send(FLModel(params=global_params), quantization_type, native).params
+        assert received[COUNTER].dtype == np.int64
+        assert received[COUNTER] == count
+
+        client = _batch_norm()
+        client.load_state_dict({name: torch.as_tensor(value) for name, value in received.items()})
+        client(batch)
+        expected(batch)
+        # Quantization changes the statistics by less than 0.1%, and a counter that is one batch behind by 0.8%.
+        assert client.running_mean.item() == pytest.approx(expected.running_mean.item(), rel=5e-3)
+        assert client.running_var.item() == pytest.approx(expected.running_var.item(), rel=5e-3)
+
+        local = {name: value.numpy() for name, value in client.state_dict().items()}
+        if params_type == ParamsType.DIFF:
+            local = {name: value - received[name] for name, value in local.items()}
+        # The NumPy average of 61 with this weight is 60.99999999999999.
+        meta = {FLMetaKey.NUM_STEPS_CURRENT_ROUND: 49.0, "client_name": "site-0"}
+        reply = _send(FLModel(params=local, params_type=params_type, meta=meta), quantization_type, native)
+        reply.current_round = 0
+        global_params = server_round(dict(global_params), [reply])

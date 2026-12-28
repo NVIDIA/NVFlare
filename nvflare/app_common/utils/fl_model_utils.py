@@ -16,6 +16,8 @@
 import sys
 from typing import Any, Optional
 
+import numpy as np
+
 from nvflare.apis.dxo import DXO, DataKind, from_shareable, get_fl_model_parameter_kind
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
@@ -37,26 +39,41 @@ data_kind_to_params_type = {v: k for k, v in params_type_to_data_kind.items()}
 def restore_batch_count(name, global_value, value, difference=None):
     """Return the updated value of a BatchNorm num_batches_tracked counter in the integral dtype of the global model.
 
-    PyTorch aggregation averages this counter in floating point. Without this step, the next model message can quantize
-    the counter like a weight and change it.
+    Aggregation averages this counter in floating point. Without this step, the next model message can quantize the
+    counter like a weight and change it, and a client that loads the model truncates it.
 
     The value is rounded to the nearest integer, because the average of equal counters can be slightly smaller than the
-    counter and a cast truncates. A value that is not a tensor, not finite or not in the range of the integral dtype is
-    returned unchanged, and so is the value of every other parameter.
+    counter and a cast truncates. A value that is not finite, not in the range of the integral dtype or not of the same
+    kind (tensor or NumPy) as the global value is returned unchanged. The same is true for every other parameter and for
+    a value with one or more dimensions, because the counter of BatchNorm is 0-d.
 
     Args:
         name: parameter name.
         global_value: value in the global model before the update.
         value: value after the update.
-        difference: the aggregated difference, if value is the sum of global_value and a difference. The integral sum is
-            then calculated again from it, because the floating-point sum can lose a unit of a large counter.
+        difference: the aggregated difference, if value is the sum of global_value and a difference. For tensors, the
+            integral sum is then calculated again from it, because the FP32 sum can lose a unit of a large counter.
     """
     if not isinstance(name, str) or name.rpartition(".")[2] != "num_batches_tracked":
         return value
+    numpy_types = (np.ndarray, np.generic)
+    if isinstance(value, numpy_types) and isinstance(global_value, numpy_types):
+        dtype = global_value.dtype
+        if value.ndim or global_value.ndim:
+            return value
+        if not np.issubdtype(dtype, np.integer) or not np.issubdtype(value.dtype, np.floating):
+            return value
+        limits = np.iinfo(dtype)
+        rounded = np.round(np.asarray(value, dtype=np.float64))
+        if not limits.min <= rounded < float(limits.max) + 1:
+            return value
+        return np.asarray(rounded, dtype=dtype)
     # A tensor already requires PyTorch to be loaded. Keep it optional here.
     torch = sys.modules.get("torch")
     tensor_type = getattr(torch, "Tensor", None)
     if tensor_type is None or not isinstance(value, tensor_type) or not isinstance(global_value, tensor_type):
+        return value
+    if value.ndim or global_value.ndim:
         return value
     dtype = global_value.dtype
     if dtype not in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8) or not value.is_floating_point():
@@ -69,7 +86,10 @@ def restore_batch_count(name, global_value, value, difference=None):
         return value
     if difference is None:
         return rounded.to(dtype)
-    return global_value + torch.as_tensor(difference).round().to(dtype)
+    # An average can end in .5, which rounds to the even number. Round the difference from an even counter, so that the
+    # result is the same as for the full counter.
+    parity = global_value % 2
+    return global_value - parity + (torch.as_tensor(difference) + parity).round().to(dtype)
 
 
 def restore_batch_counts(global_params, params):

@@ -71,6 +71,31 @@ def test_counter_keeps_integral_dtype(update, name, params_type, value):
     assert params[name].item() == value
 
 
+def test_numpy_counter_keeps_integral_dtype(update):
+    # The FP64 average of one counter of 61 with the weight 49. A client that loads it truncates it to 60.
+    average = np.float64(61 * 49.0 * (1 / 49.0))
+    assert average < 61
+
+    full = update({COUNTER: np.array(60)}, {COUNTER: average}, ParamsType.FULL)[COUNTER]
+    difference = update({COUNTER: np.array(60)}, {COUNTER: average - 60}, ParamsType.DIFF)[COUNTER]
+
+    assert full.dtype == difference.dtype == np.int64
+    assert full == difference == 61
+
+
+@pytest.mark.parametrize("to_value", [torch.tensor, np.array], ids=["torch", "numpy"])
+@pytest.mark.parametrize(
+    "start, difference, expected",
+    [(70001, 0.5, 70002), (70001, 3.5, 70004), (70002, 3.5, 70006), (70001, 2.5, 70004), (70002, 2.5, 70004)],
+)
+def test_tie_is_rounded_equally_for_full_and_difference(update, to_value, start, difference, expected):
+    full = update({COUNTER: to_value(start)}, {COUNTER: to_value(start + difference)}, ParamsType.FULL)
+    diff = update({COUNTER: to_value(start)}, {COUNTER: to_value(difference)}, ParamsType.DIFF)
+
+    assert full[COUNTER].item() == expected
+    assert diff[COUNTER].item() == expected
+
+
 def test_average_below_the_counter_is_rounded_not_truncated(update):
     # The FP32 average of two counters of 65505 with the weights 1 and 1001.
     average = torch.tensor(65505.0).mul(1).add_(torch.tensor(65505), alpha=1001).div(1002)
@@ -95,9 +120,22 @@ def test_difference_is_added_without_fp32(update):
         ("my_num_batches_tracked", torch.tensor(1), torch.tensor(1.5), 1.5),
         ("mask", torch.tensor([True, False]), torch.tensor([0.75, 0.25]), [0.75, 0.25]),
         (COUNTER, torch.tensor(1.0), torch.tensor(1.5), 1.5),
-        (COUNTER, np.array([1]), np.array([1.5]), [1.5]),
+        (COUNTER, torch.tensor([1, 2]), torch.tensor([1.5, 2.5]), [1.5, 2.5]),
+        (COUNTER, np.array([1, 2]), np.array([1.5, 2.5]), [1.5, 2.5]),
+        ("w", np.array(1), np.array(1.5), 1.5),
+        ("mask", np.array([True, False]), np.array([0.75, 0.25]), [0.75, 0.25]),
+        (COUNTER, np.array(1.0), np.array(1.5), 1.5),
     ],
-    ids=["similar_name", "bool_mask", "float_counter", "numpy_counter"],
+    ids=[
+        "similar_name",
+        "bool_mask",
+        "float_counter",
+        "vector",
+        "numpy_vector",
+        "numpy_weight",
+        "numpy_bool_mask",
+        "numpy_float_counter",
+    ],
 )
 @pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
 def test_other_values_stay_floating_point(update, name, start, change, expected, params_type):
@@ -122,3 +160,8 @@ def test_value_that_the_integral_dtype_cannot_hold_is_unchanged(update, value, p
 
     assert updated[COUNTER].dtype == torch.float32
     assert torch.equal(updated[COUNTER].nan_to_num(), torch.tensor(value).nan_to_num())
+
+    updated = update({COUNTER: np.array(1)}, {COUNTER: np.array(value)}, params_type)
+
+    assert updated[COUNTER].dtype == np.float64
+    np.testing.assert_equal(updated[COUNTER].item(), value)
