@@ -640,7 +640,9 @@ def test_initial_checkpoint_is_not_advertised_when_training_overwrites_it(tmp_pa
     persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(source), load_device="cpu")
     persistor.handle_event(EventType.START_RUN, ctx)
 
-    assert persistor.get_model_inventory(ctx) == {}
+    inventory = persistor.get_model_inventory(ctx)
+    assert list(inventory) == ["FL_global_model.pt"]
+    assert not (inventory["FL_global_model.pt"].props or {}).get("source")
 
     torch.save({"weight": torch.tensor([7.0])}, source)
     inventory = persistor.get_model_inventory(ctx)
