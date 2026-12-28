@@ -368,6 +368,20 @@ def running_receiver(context, monkeypatch):
     return receiver, queues, processes
 
 
+def test_worker_queue_keeps_parameters_as_logged(context, running_receiver):
+    receiver, _, _ = running_receiver
+    params = {"layers": [16, 8]}
+    for record in (
+        AnalyticsData("layers", params["layers"], AnalyticsDataType.PARAMETER),
+        AnalyticsData("params", params, AnalyticsDataType.PARAMETERS),
+    ):
+        receiver.save(context, record.to_dxo().to_shareable(), "server")
+    params["layers"].append(4)
+    params["extra"] = True
+    _, single, bulk = receiver.get_task_queue("server").put.call_args_list
+    assert single.args[0].task_data == bulk.args[0].task_data == {"layers": [16, 8]}
+
+
 @pytest.mark.parametrize("origin", ["site-1", "server"])
 def test_worker_exit_disables_only_its_own_queue(context, running_receiver, origin, caplog):
     receiver, queues, processes = running_receiver

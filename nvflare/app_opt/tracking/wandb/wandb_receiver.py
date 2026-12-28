@@ -387,6 +387,9 @@ class WandBReceiver(AnalyticsReceiver):
                 fl_ctx, f"W&B worker for {record_origin} exited with code {process.exitcode}.", fire_event=False
             )
             return
+        # The queue serializes later, after callers may have changed their parameters.
+        if data.data_type in (AnalyticsDataType.PARAMETER, AnalyticsDataType.PARAMETERS):
+            log_data = deepcopy(log_data)
         task = WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step)
         try:
             # Saves share a lock across sites. Never wait for a slow worker here.
