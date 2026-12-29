@@ -30,7 +30,7 @@ A site's per-Study configuration is two files in `local/`:
 | File | Read by | Holds | Since |
 | --- | --- | --- | --- |
 | `study_runtime.yaml` | The launcher | How each Study's jobs are run: image, mounts, environment, secret sources, launcher settings | FLARE 2.9 (process mode: 2.10) |
-| `datasets.yaml` | Components, through this API | What each Study's datasets are and how components may use them | FLARE 2.10 (this design) |
+| `datasets.yaml` | Components, through this API | What each Study's datasets are and how components may use them | FLARE 2.11 (this design) |
 
 `study_data.yaml`, the 2.8 mount-only file that `study_runtime.yaml` replaces, was removed in 2.10. Sites use `study_runtime.yaml` for mounts and credential delivery.
 
@@ -285,7 +285,7 @@ class DatasetConfig:
                                             # {} when omitted
 
     def usage_rules(self, component: str) -> Mapping[str, Any] | None:
-        """This dataset's rules for one component, e.g. "catalog"; None when it has none."""
+        """This dataset's rules for one component, e.g. "training"; None when it has none."""
 
 
 class StudyDatasetConfig(ABC):
@@ -392,7 +392,7 @@ In every case the job reads `local/datasets.yaml` from its own workspace. What d
 
 Process and Docker do not support task-scoped execution.
 
-**Kubernetes.** A job pod does not see the parent's workspace. The parent sends the job its workspace (`local/` and the job folder) through the workspace transfer, which already leaves out the site files the job must not have, `study_runtime.yaml` and `study_data.yaml`. For `datasets.yaml` the transfer sends the job's part instead of the whole file: the parent loads the site file, validates all of it, and writes a `local/datasets.yaml` with the job's Study entry and the site-wide `usage` settings. For a task-scoped job the transferred `local/` sits on the jobs PVC, and task worker pods mount it read-only, so they read the same part. The shared file carries dataset descriptions to task workers. The Study volume mounts and secret environment variables in the job-scoped Section 2.4 example are applied to the job pod; task workers need their own access to use those sources.
+**Kubernetes.** A job pod does not see the parent's workspace. The parent sends the job its workspace (`local/` and the job folder) through the workspace transfer, which already leaves out the site files the job must not have, `study_runtime.yaml` and `study_data.yaml`. For `datasets.yaml` the transfer sends the job's part instead of the whole file: the parent loads the site file, validates all of it, and writes a `local/datasets.yaml` with the job's Study entry and the site-wide `usage` settings. For a task-scoped job the transferred `local/` sits on the jobs PVC, and task worker pods mount it read-only, so they read the same part. The shared file carries dataset descriptions to task workers. The Study volume mounts and secret environment variables from `study_runtime.yaml` go to the pod that runs the job's code: the job pod for a job-scoped job, as in the Section 2.4 example, and the task worker pods for a task-scoped job, whose job pod gets none of them.
 
 - The transfer skips a ConfigMap's or Secret's hidden backing folders (`..<timestamp>/`, `..data`) and sends only the visible files, so a site file mounted from a ConfigMap cannot reach the job through its backing copy.
 - No site file: the transfer sends none, and the job sees no datasets.
