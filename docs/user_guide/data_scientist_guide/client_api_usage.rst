@@ -207,8 +207,7 @@ mode, also check that ``max_steps`` and ``max_epochs`` allow another round. A sk
 result, so retrying it unchanged inside ``while flare.is_running()`` cannot advance the round.
 
 In step mode, NVFlare lifts any ``max_steps`` or ``max_epochs`` limit the trainer has already
-reached at ``on_fit_start``. This includes a zero limit and an empty first epoch that used up
-``max_epochs=1`` without taking a step.
+reached at ``on_fit_start``. This includes zero limits and limits reached in an earlier fit.
 
 .. note::
 
@@ -218,9 +217,15 @@ reached at ``on_fit_start``. This includes a zero limit and an empty first epoch
    before exchanging a model. Set ``max_steps`` and ``max_epochs`` above the corresponding
    saved counts, or use ``max_steps=-1, max_epochs=-1`` to disable both limits.
 
-If an iterable loader has no known length and an empty epoch would repeat indefinitely, training
-stops after that epoch. This also applies when ``training_step`` fetches its own batches from
-``dataloader_iter``. Correct the loader before retrying.
+If an iterable loader has no known length and there is no epoch limit, an empty epoch causes
+``fit()`` to raise after cleanup. With ``reload_dataloaders_every_n_epochs=N`` set to a positive
+value, NVFlare first allows up to ``N`` more epochs for a scheduled reload to supply data.
+For example, with ``N=1``, a second loader that supplies batches lets the same round continue.
+If it is also empty, the fit fails without sending an update for the pending round. This applies
+even when ``training_step`` fetches its own batches from ``dataloader_iter``.
+
+For a retry after an empty attempt, NVFlare restores Lightning's epoch counters so the attempt
+does not shift an epoch-based learning-rate schedule. Correct the loader before retrying.
 
 * **Fit per round** allows a retry if the current round completed no batches and took no optimizer
   steps. The default ``restore_state=True`` preserves optimizer and scheduler state from prior rounds.

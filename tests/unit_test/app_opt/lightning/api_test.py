@@ -1299,7 +1299,7 @@ def test_validation_before_fit_reuses_pending_training_model():
     callback._algorithm_handler_manager.start_round = MagicMock()
     callback._is_training = True
     module = SimpleNet()
-    trainer = SimpleNamespace(global_step=0, state=SimpleNamespace(fn=TrainerFn.VALIDATING))
+    trainer = SimpleNamespace(global_step=0, state=SimpleNamespace(fn=TrainerFn.VALIDATING), fit_loop=MagicMock())
 
     callback.on_validation_start(trainer, module)
     callback._algorithm_handler_manager.start_round.assert_not_called()
@@ -1324,7 +1324,7 @@ def test_validation_before_fit_reapplies_pending_model_to_a_different_module():
     callback._is_training = True
     validation_module = SimpleNet()
     training_module = SimpleNet()
-    trainer = SimpleNamespace(global_step=0, state=SimpleNamespace(fn=TrainerFn.VALIDATING))
+    trainer = SimpleNamespace(global_step=0, state=SimpleNamespace(fn=TrainerFn.VALIDATING), fit_loop=MagicMock())
 
     callback.on_validation_start(trainer, validation_module)
     callback.on_train_start(trainer, training_module)
@@ -1343,7 +1343,7 @@ def test_validation_before_fit_reapplies_pending_model_to_same_module_after_muta
     input_model = FLModel(params=global_params)
     callback._receive_and_update_model = MagicMock(return_value=input_model)
     callback._is_training = True
-    trainer = SimpleNamespace(global_step=0, state=SimpleNamespace(fn=TrainerFn.VALIDATING))
+    trainer = SimpleNamespace(global_step=0, state=SimpleNamespace(fn=TrainerFn.VALIDATING), fit_loop=MagicMock())
 
     callback.on_validation_start(trainer, module)
     with torch.no_grad():
@@ -1957,13 +1957,50 @@ class _EmptyStream(torch.utils.data.IterableDataset):
 
 
 class _EpochGuard(pl.Callback):
+    def __init__(self, max_epochs=1):
+        self.max_epochs = max_epochs
+
     def on_fit_start(self, trainer, pl_module):
-        self.entered = False
+        self.epochs = 0
 
     def on_train_epoch_start(self, trainer, pl_module):
-        if self.entered:
-            pytest.fail("Trainer started a second epoch in a single-epoch test")
-        self.entered = True
+        self.epochs += 1
+        if self.epochs > self.max_epochs:
+            pytest.fail("Trainer exceeded the expected number of epochs")
+
+
+@pytest.mark.parametrize("sync_interval", [None, 2])
+@pytest.mark.parametrize("reload_interval", [1, 2])
+@pytest.mark.parametrize("reload_result", ["data", "unsized-empty", "sized-empty"])
+def test_empty_stream_allows_one_scheduled_reload(sync_interval, reload_interval, reload_result):
+    class ReloadingData(pl.LightningDataModule):
+        calls = 0
+
+        def train_dataloader(self):
+            self.calls += 1
+            if self.calls == 2 and reload_result != "unsized-empty":
+                return _loader(2 if reload_result == "data" else 0)
+            return DataLoader(_EmptyStream())
+
+    data = ReloadingData()
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(
+            max_steps=2,
+            reload_dataloaders_every_n_epochs=reload_interval,
+            callbacks=[_EpochGuard(reload_interval + 1)],
+        )
+        lightning_patch(trainer, sync_every_n_steps=sync_interval)
+        if reload_result == "data":
+            trainer.fit(TinyLightningNet(), datamodule=data)
+        else:
+            with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):
+                trainer.fit(TinyLightningNet(), datamodule=data)
+            assert trainer.current_epoch == 0
+
+    assert data.calls == 2
+    assert len(fake.received) == 1
+    assert fake.steps() == ([2] if reload_result == "data" else [])
 
 
 class _IteratorNet(TinyLightningNet):
@@ -1981,7 +2018,7 @@ def test_step_sync_can_retry_after_an_empty_first_epoch(limits):
         module = RecordingNet()
         with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):
             trainer.fit(module, train_dataloaders=DataLoader(_EmptyStream()))
-        assert trainer.current_epoch == 1
+        assert trainer.current_epoch == 0
         assert trainer.global_step == 0
         assert fake.events == ["receive"]
         trainer.fit(module, train_dataloaders=_loader(4))
@@ -2102,18 +2139,23 @@ def test_skipped_fit_finishes_cleanup_before_raising_and_can_retry(sync_interval
     assert fake.steps() == [2]
 
 
-@pytest.mark.parametrize("failure", ["sized", "unsized", "early-stopping"])
+@pytest.mark.parametrize("failure", ["sized", "unsized", "early-stopping", "monitor-before-reload"])
 def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(failure):
     def run(skip):
         fake = _FakeFlare(_train_tasks(2))
         with _flare(fake):
-            trainer = _pl_trainer(max_steps=2, callbacks=[_EpochGuard()])
+            trainer = _pl_trainer(
+                max_steps=2,
+                callbacks=[_EpochGuard()],
+                reload_dataloaders_every_n_epochs=1 if failure == "monitor-before-reload" else 0,
+            )
             lightning_patch(trainer)
             module = RecordingNet()
             trainer.fit(module, train_dataloaders=_loader(2))
             if skip:
+                progress = trainer.fit_loop.epoch_progress.state_dict()
                 loader = _loader(0) if failure == "sized" else DataLoader(_EmptyStream())
-                if failure == "early-stopping":
+                if failure in ("early-stopping", "monitor-before-reload"):
                     stop = EarlyStopping(monitor="train_loss", check_on_train_epoch_end=True)
                     trainer.callbacks.append(stop)
                     with pytest.raises(RuntimeError, match="train_loss.*not available"):
@@ -2123,6 +2165,7 @@ def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(
                     with pytest.raises(RuntimeError, match="DataLoader"):
                         trainer.fit(module, train_dataloaders=loader)
                 assert fake.steps() == [2]
+                assert trainer.fit_loop.epoch_progress.state_dict() == progress
             trainer.fit(module, train_dataloaders=_loader(2))
 
         assert fake.steps() == [2, 2]
@@ -2134,6 +2177,34 @@ def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(
     actual = run(skip=True)
     for name, value in expected.items():
         assert torch.equal(actual[name], value)
+
+
+def test_empty_retry_preserves_epoch_scheduler_frequency():
+    class EpochNet(RecordingNet):
+        def configure_optimizers(self):
+            config = super().configure_optimizers()
+            config["lr_scheduler"].update(interval="epoch", frequency=2)
+            return config
+
+    def run(retry):
+        fake = _FakeFlare(_train_tasks(2))
+        with _flare(fake):
+            trainer = _pl_trainer(max_steps=4, callbacks=[_EpochGuard(2)])
+            lightning_patch(trainer)
+            module = EpochNet()
+            trainer.fit(module, train_dataloaders=_loader(2))
+            if retry:
+                with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):
+                    trainer.fit(module, train_dataloaders=DataLoader(_EmptyStream()))
+            trainer.fit(module, train_dataloaders=_loader(2))
+        assert fake.steps() == [4, 4]
+        return fake.sent_snapshots[1], [batch.epoch for batch in module.seen]
+
+    expected, epochs = run(retry=False)
+    actual, retry_epochs = run(retry=True)
+    for name, value in expected.items():
+        assert torch.equal(actual[name], value)
+    assert retry_epochs == epochs == [0, 0, 1, 1, 2, 2, 3, 3]
 
 
 @pytest.mark.parametrize(
