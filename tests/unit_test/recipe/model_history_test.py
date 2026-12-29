@@ -110,6 +110,7 @@ def test_history_without_a_persistor_is_rejected_before_export(tmp_path):
 
 
 def test_history_passes_default_policy_when_server_app_is_not_byoc(tmp_path):
+    from nvflare.apis.workspace import Workspace
     from nvflare.app_common.widgets.component_path_authorizer import ComponentPathAuthorizer
 
     script = tmp_path / "train.py"
@@ -124,6 +125,12 @@ def test_history_passes_default_policy_when_server_app_is_not_byoc(tmp_path):
     assert not (path.parent.parent / "custom").exists()
     config = json.loads(path.read_text())
     assert "model_history_policy" in [c["id"] for c in config["components"]]
+    # A site without its own allow list uses the default, whatever resources this process loaded before.
+    site = tmp_path / "site"
+    (site / "startup").mkdir(parents=True)
+    (site / "local").mkdir()
+    (site / "local" / "resources.json").write_text("{}")
+    workspace = Workspace(str(site), site_name="server")
     authorizer = ComponentPathAuthorizer()
     for component in config["components"] + config["workflows"]:
-        authorizer.authorize_component_config(component)  # Raises if the policy rejects it.
+        authorizer.authorize_component_config(component, workspace=workspace)  # Raises if the policy rejects it.
