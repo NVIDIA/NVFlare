@@ -291,7 +291,7 @@ workspace. No Spark server or client is needed for this metadata-only path.
 | A job ends with `FAILED_TO_RUN` | The server refused to start it. Run `docker compose logs nvflare-server \| grep -E "ERROR\|WARNING"` for the reason. |
 | `job.py` cannot connect | The server is still starting. Wait a few seconds, or check `nvflare system status`. |
 | A site reports `NO_RESULT` | The site did not answer in time or is not registered. Check `nvflare system status` and `docker compose logs nvflare-site-1` (or `-site-2`). |
-| A site reports `FAILED` with `CONFIG_UNAVAILABLE` | Its `config/<site>/datasets.yaml` is invalid. The site's log names the problem. |
+| A site reports `FAILED` with `CONFIG_UNAVAILABLE` | Check every Study and the `usage.catalog` limits in `config/<site>/datasets.yaml` at the site. Job logs omit validation details because they can name another Study’s datasets. |
 | A dataset is listed as unavailable | The site could not read its source; for site-2, check `docker compose logs postgres`. |
 | Start over with fresh demo data | `docker compose down --volumes --remove-orphans`, then `docker compose up -d --build --wait`. This deletes this project's current demo data and job results. |
 | PostgreSQL is unhealthy, or site-2’s seeder fails | Check `docker compose logs postgres site-2-seed`. Existing volumes retain their initialized database and password; changing `POSTGRES_DB` or `POSTGRES_PASSWORD` does not update them. For disposable demo data, use the clean reset above. |
