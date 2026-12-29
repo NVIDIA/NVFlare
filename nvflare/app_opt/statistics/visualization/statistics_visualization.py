@@ -16,6 +16,9 @@ from typing import Dict
 
 from nvflare.fuel.utils.import_utils import optional_import
 
+_NEG_INF = float("-inf")
+_POS_INF = float("inf")
+
 
 def convert_data(feature_metrics) -> dict:
     converted = {}
@@ -61,13 +64,24 @@ class Visualization:
     def show_dataframe_plots(self, feature_dfs, plot_type="both"):
         for feature in feature_dfs:
             df = feature_dfs[feature]
+            # a numeric index holding -inf leaves the first point off the axis, so plot by position
+            positional = _NEG_INF in df.index
+
+            def plot(subplots=False):
+                plot_df = df.reset_index(drop=True) if positional else df
+                axes = plot_df.plot.line(rot=40, title=feature, subplots=subplots)
+                if positional:
+                    for ax in axes.flat if subplots else [axes]:
+                        ax.set_xticks(range(len(df)), labels=df.index.astype(str), rotation=40)
+                return axes
+
             if plot_type == "both":
-                axes = df.plot.line(rot=40, title=feature)
-                axes = df.plot.line(rot=40, subplots=True, title=feature)
+                plot()
+                plot(subplots=True)
             elif plot_type == "main":
-                axes = df.plot.line(rot=40, title=feature)
+                plot()
             elif plot_type == "subplot":
-                axes = df.plot.line(rot=40, subplots=True, title=feature)
+                plot(subplots=True)
             else:
                 print(f"not supported plot type: '{plot_type}'")
 
@@ -99,23 +113,38 @@ class Visualization:
 
         for feature in target_features:
             converted = convert_data(data[feature])
-            xs = converted["histogram"]
-            hists = {}
-            feature_edges[feature] = []
-            for i, ds in enumerate(xs):
-                ds_hist = xs[ds]
-                ds_bucket_counts = []
+            xs = {name: hist for name, hist in converted["histogram"].items() if hist}
+            if not xs:
+                feature_hists[feature] = {}
+                feature_edges[feature] = []
+                continue
 
-                for bucket in ds_hist:
-                    if i == 0:
-                        feature_edges[feature].append(bucket[0])
-                    if display_format == "percent":
-                        sum_value = self.sum_counts_in_histogram(ds_hist)
-                        ds_bucket_counts.append(bucket[2] / sum_value)
-                    else:
-                        ds_bucket_counts.append(bucket[2])
-                    hists[ds] = ds_bucket_counts
+            # counts stay aligned by bin position on the grid every site was asked for
+            num_bins = len(next(iter(xs.values())))
+            if any(len(hist) != num_bins for hist in xs.values()):
+                raise ValueError(f"{feature}: incompatible histogram grids")
+
+            labels = []
+            for index, buckets in enumerate(zip(*xs.values())):
+                # a site may widen only the outermost edges to an infinity; every other
+                # edge at the same position has to agree for the counts to share a row
+                lows = {b[0] for b in buckets if not (index == 0 and b[0] == _NEG_INF)}
+                highs = {b[1] for b in buckets if not (index == num_bins - 1 and b[1] == _POS_INF)}
+                if len(lows) > 1 or len(highs) > 1:
+                    raise ValueError(f"{feature}: incompatible histogram grids")
+                # the first row carries -inf as its label whenever any site reports it
+                labels.append(min(b[0] for b in buckets))
+
+            hists = {}
+            for name, hist in xs.items():
+                counts = [b[2] for b in hist]
+                if display_format == "percent":
+                    total = sum(counts)
+                    counts = [count / total if total else 0 for count in counts]
+                hists[name] = counts
+
             feature_hists[feature] = hists
+            feature_edges[feature] = labels
 
         return feature_hists, feature_edges
 
@@ -128,7 +157,6 @@ class Visualization:
     def _get_target_features(self, all_features, white_list_features=None):
         if white_list_features is None:
             white_list_features = []
-
         target_features = white_list_features
         if not white_list_features:
             target_features = all_features
