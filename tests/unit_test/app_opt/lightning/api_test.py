@@ -1927,6 +1927,69 @@ def _fit_with_step_sync(fake, module, loader, sync_every_n_steps, val_loader=Non
     return trainer
 
 
+@pytest.mark.parametrize(
+    ("sync_interval", "samples", "limits"),
+    [
+        pytest.param(None, 0, {}, id="fit-empty"),
+        pytest.param(None, 4, {"limit_train_batches": 0}, id="fit-disabled"),
+        pytest.param(None, 4, {"max_steps": 0}, id="fit-zero-steps"),
+        pytest.param(2, 0, {}, id="step-empty"),
+        pytest.param(2, 4, {"limit_train_batches": 0}, id="step-disabled"),
+        pytest.param(2, 0, {"max_steps": 0}, id="step-empty-zero-steps"),
+    ],
+)
+def test_skipped_fit_fails_before_returning_to_client_loop(sync_interval, samples, limits):
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(min_epochs=0, max_epochs=1, **limits)
+        original = _trainer_limits(trainer)
+        lightning_patch(trainer, sync_every_n_steps=sync_interval)
+        with pytest.raises(RuntimeError, match="Lightning skipped training.*limit_train_batches"):
+            trainer.fit(TinyLightningNet(), train_dataloaders=_loader(samples))
+
+    assert fake.events == []
+    assert _trainer_limits(trainer) == original
+
+
+def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry():
+    fake = _FakeFlare(_train_tasks(2))
+    with _flare(fake):
+        trainer = _pl_trainer(max_epochs=1)
+        lightning_patch(trainer)
+        module = RecordingNet()
+        trainer.fit(module, train_dataloaders=_loader(2))
+        with pytest.raises(RuntimeError, match="Lightning skipped training"):
+            trainer.fit(module, train_dataloaders=_loader(0))
+        assert fake.events == ["receive", "send"]
+        trainer.fit(module, train_dataloaders=_loader(2))
+
+    assert fake.steps() == [2, 2]
+    assert module.seen[2].momentum is not None
+    assert module.seen[2].last_epoch == 2
+
+
+@pytest.mark.parametrize("sync_interval,max_steps", [(None, 2), (2, 0)])
+def test_empty_iterable_cannot_repeat_empty_epochs_without_an_epoch_limit(sync_interval, max_steps):
+    class EmptyStream(torch.utils.data.IterableDataset):
+        def __iter__(self):
+            return iter(())
+
+    class Guard(pl.Callback):
+        def on_train_epoch_start(self, trainer, pl_module):
+            if trainer.current_epoch > 0:
+                pytest.fail("Trainer started a second empty epoch")
+
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(max_steps=max_steps, callbacks=[Guard()])
+        lightning_patch(trainer, sync_every_n_steps=sync_interval)
+        with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):
+            trainer.fit(TinyLightningNet(), train_dataloaders=DataLoader(EmptyStream()))
+
+    assert fake.events == ["receive"]
+    assert trainer.max_steps == max_steps
+
+
 def test_step_sync_sends_every_n_steps_within_one_fit():
     fake = _FakeFlare(_train_tasks(4))
 
@@ -2006,6 +2069,8 @@ def test_step_sync_keeps_optimizer_scheduler_and_data_order_across_syncs():
         pytest.param(3, 2, 3, {"max_epochs": 1}, 2, id="round-crosses-an-epoch"),
         pytest.param(2, 4, 2, {"max_epochs": 1}, 4, id="epochs-shorter-than-n"),
         pytest.param(8, 2, 4, {"max_steps": 5}, 1, id="beyond-max-steps"),
+        pytest.param(4, 2, 2, {"max_epochs": 1, "max_steps": 0}, 1, id="zero-max-steps"),
+        pytest.param(4, 2, 2, {"max_epochs": 0}, 1, id="zero-max-epochs"),
     ],
 )
 def test_step_sync_server_decides_how_many_rounds_run(
@@ -2022,6 +2087,8 @@ def test_step_sync_server_decides_how_many_rounds_run(
     assert fake.events[-1] == "receive:none"
     assert trainer.global_step == sync_every_n_steps * num_rounds
     assert len({record.epoch for record in module.seen}) == expected_epochs
+    for limit, value in trainer_kwargs.items():
+        assert getattr(trainer, limit) == value
 
 
 class StopAtStep(pl.Callback):
