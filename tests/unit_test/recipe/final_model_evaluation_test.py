@@ -61,3 +61,22 @@ def test_final_evaluation_rejects_invalid_timeout(timeout):
 
     with pytest.raises(ValueError, match="positive integer"):
         FedAvg(evaluate_final_model=True, final_evaluation_timeout=timeout)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_numpy_final_evaluation_is_answered_by_the_client_script(tmp_path, enabled):
+    from nvflare.recipe.utils import add_cross_site_evaluation
+
+    script = tmp_path / "train.py"
+    script.write_text("# training script\n")
+    recipe = NumpyFedAvgRecipe(
+        name="final_eval", model=[[1.0]], min_clients=2, train_script=str(script), evaluate_final_model=enabled
+    )
+    add_cross_site_evaluation(recipe)
+    recipe.export(str(tmp_path / "export"))
+    path = next((tmp_path / "export").rglob("config_fed_client.json"))
+    executors = json.loads(path.read_text())["executors"]
+    # An exact "validate" registration takes precedence over the script's wildcard.
+    validators = [e for e in executors if "validate" in e["tasks"]]
+    assert len(validators) == (0 if enabled else 1)
+    assert any(e["tasks"] == ["*"] for e in executors)

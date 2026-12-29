@@ -29,6 +29,8 @@ def evaluate_final_global_model(controller, model: FLModel, clients, timeout: in
 
     Replies use a dedicated callback rather than the training-result pipeline.
     Only complete, metrics-only replies are published for best-model selection.
+    An incomplete evaluation is logged and skipped: training has already finished
+    and its checkpoints are saved, so it must not fail the job.
     The training round counter is unchanged; model_round identifies the number
     of completed training updates represented by the final evaluation broadcast.
     """
@@ -98,11 +100,13 @@ def evaluate_final_global_model(controller, model: FLModel, clients, timeout: in
     if controller.abort_signal.triggered:
         return
     if failures or len(replies) != len(targets):
-        raise RuntimeError(
-            f"Final model evaluation did not receive valid metrics from all clients "
-            f"({len(replies)}/{len(targets)} valid replies); retaining the existing best checkpoint. "
-            "Clients must handle flare.is_evaluate() and return metrics only."
+        problems = ", ".join(f"{name}: {failures.get(name, 'no reply')}" for name in targets if name not in replies)
+        controller.warning(
+            f"Final model evaluation skipped: {len(replies)}/{len(targets)} clients returned valid metrics "
+            f"({problems}). The final model is not considered for best-model selection; saved checkpoints are "
+            "unchanged. Clients must handle flare.is_evaluate() and return metrics only."
         )
+        return
     payload = {"model_round": model_round, "sites": [replies[name] for name in targets]}
     controller.fl_ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, payload, private=True, sticky=False)
     controller.event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED)

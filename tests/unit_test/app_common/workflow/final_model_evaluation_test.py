@@ -72,9 +72,15 @@ def test_final_broadcast_uses_last_weights_without_training_or_changing_round_co
 def test_failed_final_evaluation_does_not_publish_results(kind):
     ctx = FLContext()
     events = []
+    warnings = []
     retained = []
     controller = SimpleNamespace(
-        current_round=0, fl_ctx=ctx, abort_signal=Signal(), info=lambda *args: None, event=events.append
+        current_round=0,
+        fl_ctx=ctx,
+        abort_signal=Signal(),
+        info=lambda *args: None,
+        warning=warnings.append,
+        event=events.append,
     )
 
     def broadcast(**kwargs):
@@ -92,8 +98,10 @@ def test_failed_final_evaluation_does_not_publish_results(kind):
         task.result_received_cb(client_task, ctx)
 
     controller.broadcast_and_wait = broadcast
-    with pytest.raises(RuntimeError, match="Final model evaluation"):
-        evaluate_final_global_model(controller, FLModel(params={"weight": [1.0]}), ["site-1"], 60)
+    evaluate_final_global_model(controller, FLModel(params={"weight": [1.0]}), ["site-1"], 60)
+    assert len(warnings) == 1
+    assert "0/1 clients" in warnings[0]
+    assert "site-1" in warnings[0]
     assert events == []
     assert ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION) is None
     # A late result cannot publish a partial score after the evaluation has closed.
@@ -289,3 +297,37 @@ def test_final_phase_runs_after_early_stop_but_not_when_all_updates_are_skipped(
         controller._get_aggregated_result = lambda: _make_unchanged_model_result(controller.current_round)
     controller.run()
     assert tasks == (["train"] * 3 if all_skipped else ["train", "validate"])
+
+
+def test_client_lost_during_final_evaluation_does_not_fail_completed_training():
+    from nvflare.app_common.workflows.fedavg import FedAvg
+
+    controller = FedAvg(num_clients=2, num_rounds=1, model={"w": 0.0}, evaluate_final_model=True)
+    controller.engine = SimpleNamespace()
+    events = []
+    saved = []
+    panics = []
+    controller.event = events.append
+    controller.fire_event = lambda *args, **kwargs: None
+    controller.sample_clients = lambda count: ["site-1", "site-2"]
+    controller.get_num_standing_tasks = lambda: 0
+    controller.save_model = lambda model: saved.append(model.params["w"])
+    controller.panic = panics.append
+
+    def train(**kwargs):
+        for name in ["site-1", "site-2"]:
+            kwargs["callback"](FLModel(params={"w": 1.0}, metrics={"accuracy": 0.2}, meta={"client_name": name}))
+
+    def evaluate(**kwargs):
+        # site-2 never replies.
+        task = kwargs["task"]
+        reply = ClientTask(Client("site-1", "token"), task)
+        reply.result = DXO(DataKind.METRICS, {"accuracy": 0.9}).to_shareable()
+        task.result_received_cb(reply, controller.fl_ctx)
+
+    controller.send_model = train
+    controller.broadcast_and_wait = evaluate
+    controller.control_flow(Signal(), FLContext())
+    assert saved == [1.0]
+    assert panics == []
+    assert AppEventType.FINAL_MODEL_EVALUATION_COMPLETED not in events

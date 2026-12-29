@@ -220,7 +220,14 @@ class NumpyFedAvgRecipe(UnifiedFedAvgRecipe):
 
         ``add_cross_site_evaluation()`` invokes this hook only after its
         idempotency check, so each successful CSE augmentation adds one validator.
+
+        With ``evaluate_final_model=True`` the client script must already handle validation
+        tasks. NPValidator is not added then: it would take over the ``validate`` task and
+        answer the final evaluation with synthetic scores instead of the script's metrics.
         """
+        if self.evaluate_final_model:
+            return
+
         from nvflare.app_common.app_constant import AppConstants
         from nvflare.app_common.np.np_validator import NPValidator
 

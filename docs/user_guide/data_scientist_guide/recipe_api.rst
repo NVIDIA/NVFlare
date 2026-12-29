@@ -112,8 +112,10 @@ The final evaluation does not overwrite the final model with client weights.
 
 ``final_evaluation_timeout`` is a positive number of seconds (default 6000).
 Aborted, missing, failed, stale, or weight-bearing validation replies cannot
-promote the final model. An incomplete or invalid reply set fails the final
-phase while retaining the checkpoints already saved during training.
+promote the final model. If any targeted client does not return valid metrics,
+the server logs a warning that names those clients and skips best-model selection
+for the final model. The job still completes, and the checkpoints saved during
+training are unchanged.
 
 The job still has N training rounds. The evaluation request uses
 ``current_round=N`` for a run starting at zero, while ``total_rounds`` remains N;
@@ -126,7 +128,9 @@ metrics, which may evaluate an earlier incoming model.
 This shared option is exposed by the PyTorch, TensorFlow, NumPy, and scikit-learn
 FedAvg recipes, including the FedProx and FedCE variants. Explicit cross-site
 evaluation helpers remain separate workflows and may perform additional model
-evaluations when also configured.
+evaluations when also configured. With ``NumpyFedAvgRecipe``, enabling
+``evaluate_final_model`` makes the client script answer cross-site validation
+tasks too; the synthetic ``NPValidator`` is not added.
 
 Recipe Execution
 ----------------

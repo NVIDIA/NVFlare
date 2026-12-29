@@ -993,6 +993,20 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -1423,6 +1437,20 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -1707,6 +1735,20 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -1881,6 +1923,20 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],
@@ -2112,6 +2168,20 @@
             "type": "int",
             "required": false,
             "default": 0,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],
@@ -2354,6 +2424,20 @@
             "type": "bool",
             "required": false,
             "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],
@@ -3139,6 +3223,20 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3393,6 +3491,20 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],
@@ -3960,6 +4072,20 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],
