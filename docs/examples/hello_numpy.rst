@@ -6,42 +6,17 @@ Hello NumPy
 This example demonstrates how to use NVIDIA FLARE with NumPy to train a simple model using federated averaging (FedAvg). The complete example code can be found in the :github_nvflare_link:`hello-numpy directory <examples/hello-world/hello-numpy>`.
 It is recommended to create a virtual environment and run everything within a virtualenv.
 
-Get NVFlare and the Example
----------------------------
-For the complete installation instructions, see :doc:`../installation`
+Install
+-------
 
-Install a released NVFlare package:
+With NVFlare 2.10 or later, run ``nvflare examples get hello-numpy`` and
+enter ``hello-numpy``. If you already have the source, start in the example
+directory. In a virtual environment, install NVFlare and the example dependencies.
 
-.. code-block:: text
+.. code-block:: bash
 
-    # Stable
-    python -m pip install nvflare
+   python -m pip install -r requirements.txt
 
-Then download the matching example revision:
-
-.. code-block:: text
-
-    nvflare examples get hello-numpy
-    cd hello-numpy
-
-For a source checkout, install that checkout before entering the example directory:
-
-.. code-block:: text
-
-    git clone https://github.com/NVIDIA/NVFlare.git
-    cd NVFlare
-    git switch <release branch>
-    python -m pip install -e .
-    cd examples/hello-world/hello-numpy
-
-Then install the remaining example dependencies:
-
-.. code-block:: text
-
-    python -m pip install -r requirements.txt
-
-The requirements file intentionally does not install NVFlare. This preserves
-the release, local wheel, or editable installation that selected the example revision.
 
 
 Code Structure

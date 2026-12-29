@@ -1,32 +1,5 @@
+# Set up a federated system videos
 
-# Videos: Set Up a Federated System
+The original videos follow the NVFlare 2.6 course. For the current Recipe API, provisioning steps and deployment examples, use the [updated notebooks](../README.md).
 
-## [Introduction](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.0-intro.mp4)
-
-## [Provision](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.0-intro_provision.mp4)
-
-## [Provision CLI](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.1-provision_cli.mp4)
-
-## [Provision via NVIDIA FLARE Dashboard](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.2-provision_dashboard.mp4)
-
-## [Preflight Check](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.3-preflight_check.mp4)
-
-## [Deploy with Docker](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.4-deploy_docker.mp4)
-
-## [Deploy with AWS ](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.5-deploy_aws.mp4)
-
-## [Deploy with Azure](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.6-deploy_azure.mp4)
-
-## [Chapter Recap](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter4/part2-chapter4-04.8-recap.mp4)
-
-
-
-
-
-
-
-
-
-
-
-
+[Watch the archived lessons](https://github.com/NVIDIA/NVFlare/blob/2.9.0/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/video.md) · [Open the matching course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training)
