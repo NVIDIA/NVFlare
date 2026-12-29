@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import partial
+
 import numpy as np
 import pytest
 
@@ -19,9 +21,11 @@ torch = pytest.importorskip("torch")
 
 from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_opt.pt.fedopt import PTFedOptModelShareableGenerator
+from nvflare.app_opt.pt.fedopt_ctl import FedOpt
 
 
 class SimpleModel(torch.nn.Module):
@@ -116,6 +120,46 @@ def test_fedopt_numpy_buffer_update_falls_back_to_model_state_when_base_weights_
 
     assert isinstance(weights["offset"], np.ndarray)
     assert np.allclose(weights["offset"], model_state["offset"].numpy() + model_diff["offset"])
+
+
+def _run_generator_round(generator, weights, model_diff, current_round):
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(weights, {}), private=True, sticky=True)
+    fl_ctx.set_prop(AppConstants.CURRENT_ROUND, current_round, private=True, sticky=False)
+    shareable = DXO(data_kind=DataKind.WEIGHT_DIFF, data=model_diff).to_shareable()
+    return generator.shareable_to_learnable(shareable, fl_ctx)[ModelLearnableKey.WEIGHTS]
+
+
+def _run_controller_round(controller, weights, model_diff, current_round):
+    controller.current_round = current_round
+    global_model = FLModel(params=weights, params_type=ParamsType.FULL)
+    aggr_result = FLModel(params=model_diff, params_type=ParamsType.DIFF)
+    return controller.update_model(global_model, aggr_result).params
+
+
+@pytest.mark.parametrize("use_controller", [False, True])
+def test_fedopt_starts_from_global_weights_and_keeps_momentum(use_controller):
+    """The global weights, such as a loaded checkpoint, differ from the server model's initial weights."""
+    model = SimpleModel()
+    optimizer = torch.optim.SGD(model.parameters(), lr=1.0, momentum=0.5)
+    if use_controller:
+        controller = FedOpt(source_model=model, device="cpu")
+        controller.torch_model = model
+        controller.optimizer = optimizer
+        run_round = partial(_run_controller_round, controller)
+    else:
+        generator = _make_generator(model)
+        generator.optimizer = optimizer
+        run_round = partial(_run_generator_round, generator)
+
+    weights = {name: np.full(tuple(value.shape), 5.0, np.float32) for name, value in model.state_dict().items()}
+    model_diff = {name: np.ones_like(value) for name, value in weights.items() if name != "offset"}
+
+    # The momentum of the first update adds 0.5 to the second one.
+    for current_round, expected in enumerate((6.0, 7.5)):
+        weights = run_round(weights, model_diff, current_round)
+        for name, value in weights.items():
+            np.testing.assert_allclose(value, 5.0 if name == "offset" else expected, err_msg=name)
 
 
 def test_fedopt_default_optimizer_args_use_dict_config_type():

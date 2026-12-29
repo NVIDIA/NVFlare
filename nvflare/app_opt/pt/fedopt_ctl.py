@@ -112,6 +112,14 @@ class FedOpt(FedAvg):
 
         super().run()
 
+    def _load_global_weights(self, weights):
+        """Copy the current global weights into the server model.
+
+        They can differ from the server model, for example when training starts from a checkpoint.
+        The copy is in place, so the optimizer keeps its parameter references and state.
+        """
+        self.torch_model.load_state_dict({k: torch.as_tensor(v) for k, v in weights.items()}, strict=False)
+
     def optimizer_update(self, model_diff):
         """Updates the global model using the specified optimizer.
 
@@ -143,6 +151,7 @@ class FedOpt(FedAvg):
         model_diff = aggr_result.params
 
         start = time.time()
+        self._load_global_weights(global_model.params or {})
         weights, updated_params = self.optimizer_update(model_diff)
         secs = time.time() - start
 

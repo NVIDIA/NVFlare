@@ -154,6 +154,14 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
                     )
                     return
 
+    def _load_global_weights(self, weights):
+        """Copy the current global weights into the server model.
+
+        They can differ from the server model, for example when training starts from a checkpoint.
+        The copy is in place, so the optimizer keeps its parameter references and state.
+        """
+        self.model.load_state_dict({k: torch.as_tensor(v) for k, v in weights.items()}, strict=False)
+
     def server_update(self, model_diff):
         """Updates the global model using the specified optimizer.
 
@@ -224,6 +232,7 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
             preserve_torch_weights = any(isinstance(value, torch.Tensor) for value in model_diff.values())
 
         start = time.time()
+        self._load_global_weights(base_model_weights)
         weights, updated_params = self.server_update(model_diff)
         secs = time.time() - start
 

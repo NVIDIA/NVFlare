@@ -79,6 +79,7 @@ def test_pt_fedopt_update_model_preserves_aggregated_metrics(monkeypatch):
         controller.optimizer = _FakeOptimizer()
         controller.lr_scheduler = _FakeLRScheduler()
         controller.info = MagicMock()
+        controller._load_global_weights = MagicMock()
         controller.optimizer_update = MagicMock(
             side_effect=lambda model_diff: ({"trainable": _FakeTorchWeight(1.5)}, ["trainable"])
         )
