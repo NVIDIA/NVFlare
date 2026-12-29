@@ -60,7 +60,7 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
         self.min_schedule_interval = min_schedule_interval
         self.max_schedule_interval = max_schedule_interval
         self.scheduled_jobs = []
-        self._schedule_warnings = set()
+        self._previous_schedule_messages = set()
         self.lock = threading.Lock()
 
     def _check_client_resources(
@@ -319,28 +319,34 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
     def schedule_job(
         self, job_manager: JobDefManagerSpec, job_candidates: List[Job], fl_ctx: FLContext
     ) -> (Optional[Job], Optional[Dict[str, DispatchInfo]]):
-        failed_jobs = []
+        self._schedule_messages = set()
+        metadata_updates = []
         blocked_jobs = []
         try:
-            ready_job, dispatch_info = self._do_schedule_job(job_candidates, fl_ctx, failed_jobs, blocked_jobs)
+            ready_job, dispatch_info = self._do_schedule_job(job_candidates, fl_ctx, metadata_updates, blocked_jobs)
         except Exception:
             self.log_exception(fl_ctx, "error scheduling job")
             ready_job, dispatch_info = None, None
 
-        # process failed and blocked jobs
-        try:
-            if failed_jobs:
-                # set the try count
-                for job in failed_jobs:
-                    job_manager.refresh_meta(job, self._get_update_meta_keys(), fl_ctx)
-
-            if blocked_jobs:
-                for job in blocked_jobs:
-                    job_manager.refresh_meta(job, self._get_update_meta_keys(), fl_ctx)
-                    job_manager.set_status(job.job_id, RunStatus.FINISHED_CANT_SCHEDULE, fl_ctx)
-        except Exception:
-            self.log_exception(fl_ctx, "error updating scheduling info in job store")
+        # A failed history write must not prevent terminal status updates or other jobs' writes.
+        for job in metadata_updates:
+            try:
+                job_manager.refresh_meta(job, self._get_update_meta_keys(), fl_ctx)
+            except Exception:
+                self._log_once(self.log_exception, fl_ctx, f"failed to save scheduling metadata for job {job.job_id}")
+        for job in blocked_jobs:
+            try:
+                job_manager.set_status(job.job_id, RunStatus.FINISHED_CANT_SCHEDULE, fl_ctx)
+            except Exception:
+                self._log_once(self.log_exception, fl_ctx, f"failed to mark job {job.job_id} as unschedulable")
+        self._previous_schedule_messages = self._schedule_messages
         return ready_job, dispatch_info
+
+    def _log_once(self, log, fl_ctx: FLContext, message: str):
+        """Report a job's failure once while it persists across consecutive scheduling passes."""
+        if message not in self._previous_schedule_messages and message not in self._schedule_messages:
+            log(fl_ctx, message)
+        self._schedule_messages.add(message)
 
     def _get_update_meta_keys(self):
         return [
@@ -380,21 +386,16 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
     def _valid_candidates(self, job_candidates: List[Job], fl_ctx: FLContext) -> List[Job]:
         """Skip damaged records until repaired, warning once per consecutive failure."""
         valid = []
-        warnings = set()
         for job in job_candidates:
             field = self._invalid_schedule_field(job.meta)
             if field is None:
                 valid.append(job)
                 continue
-            warning = f"Skipping job {job.job_id} with invalid {field}"
-            if warning not in self._schedule_warnings:
-                self.log_warning(fl_ctx, warning)
-            warnings.add(warning)
-        self._schedule_warnings = warnings
+            self._log_once(self.log_warning, fl_ctx, f"Skipping job {job.job_id} with invalid {field}")
         return valid
 
     def _do_schedule_job(
-        self, job_candidates: List[Job], fl_ctx: FLContext, failed_jobs: list, blocked_jobs: list
+        self, job_candidates: List[Job], fl_ctx: FLContext, metadata_updates: list, blocked_jobs: list
     ) -> (Optional[Job], Optional[Dict[str, DispatchInfo]]):
         self.log_debug(fl_ctx, f"Current scheduled_jobs is {self.scheduled_jobs}")
         if self._exceed_max_jobs(fl_ctx=fl_ctx):
@@ -412,7 +413,14 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
                     fl_ctx, f"skipped job {job.job_id} since it exceeded max schedule count {self.max_schedule_count}"
                 )
                 blocked_jobs.append(job)
-                self._update_schedule_history(job, f"exceeded max schedule count {self.max_schedule_count}", fl_ctx)
+                try:
+                    self._update_schedule_history(job, f"exceeded max schedule count {self.max_schedule_count}", fl_ctx)
+                except Exception:
+                    self._log_once(
+                        self.log_exception, fl_ctx, f"failed to record schedule history for job {job.job_id}"
+                    )
+                else:
+                    metadata_updates.append(job)
                 continue
 
             last_schedule_time = job.meta.get(JobMetaKey.LAST_SCHEDULE_TIME.value, 0.0)
@@ -444,7 +452,7 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
                         except Exception:
                             self.log_exception(ctx, f"failed to cancel resources after admitting job {job.job_id}")
 
-                    failed_jobs.append(job)
+                    metadata_updates.append(job)
                     result = f"unexpected admission error: {secure_format_exception(e)}"
                     if job.meta.get(JobMetaKey.SCHEDULE_COUNT.value, 0) == schedule_count:
                         try:
@@ -458,9 +466,8 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
                     continue
                 if rc == SCHEDULE_RESULT_OK:
                     return job, sites_dispatch_info
-                elif rc == SCHEDULE_RESULT_NO_RESOURCE:
-                    failed_jobs.append(job)
-                else:
+                metadata_updates.append(job)
+                if rc != SCHEDULE_RESULT_NO_RESOURCE:
                     blocked_jobs.append(job)
 
         self.log_debug(fl_ctx, "No job is scheduled.")

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import Optional
 from unittest.mock import ANY, Mock
 
@@ -22,6 +23,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import ALL_SITES, Job, JobMetaKey, RunStatus
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
 from nvflare.apis.job_scheduler_spec import DispatchInfo
@@ -30,6 +32,7 @@ from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
 from nvflare.app_common.resource_managers.list_resource_manager import ListResourceManager
+from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
 from tests.timing_utils import ManualClock
 
 
@@ -1139,6 +1142,64 @@ class TestDefaultJobScheduler:
             _, _ = scheduler.schedule_job(job_manager=job_manager, job_candidates=[candidate], fl_ctx=fl_ctx)
         assert candidate.meta[JobMetaKey.SCHEDULE_COUNT.value] == 1
         assert "connected sites (3) < min_sites (4)" in candidate.meta[JobMetaKey.SCHEDULE_HISTORY.value][0]
+
+    @pytest.mark.parametrize(
+        "history, deny_writes, expected_status",
+        [
+            ("bad", False, RunStatus.FINISHED_CANT_SCHEDULE),
+            ("bad", True, RunStatus.SUBMITTED),
+            (b"bad", False, RunStatus.SUBMITTED),
+            (["previous attempt"], True, RunStatus.SUBMITTED),
+        ],
+    )
+    def test_exhausted_job_history_failure_is_isolated(
+        self, setup_and_teardown, tmp_path, monkeypatch, history, deny_writes, expected_status
+    ):
+        servers, scheduler, _, _ = setup_and_teardown
+        scheduler.log_exception = Mock()
+        store = FilesystemStorage(root_dir=str(tmp_path), uri_root="/")
+        manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
+        manager.uri_root = "jobs"
+        monkeypatch.setattr(manager, "_get_job_store", lambda ctx: store)
+        for order, jid in enumerate(("damaged", "exhausted", "healthy")):
+            meta = {"job_id": jid, "status": RunStatus.SUBMITTED.value, "submit_time": order}
+            if jid == "healthy":
+                meta["deploy_map"] = {"app": [ALL_SITES]}
+            else:
+                meta["schedule_count"] = scheduler.max_schedule_count
+                meta["schedule_history"] = ["previous attempt"]
+            store.create_object(f"jobs/{jid}", b"data", meta)
+
+        if isinstance(history, bytes):
+            # Legacy metadata can decode to bytes that cannot be written back as JSON.
+            meta = store.get_meta("jobs/damaged")
+            meta["schedule_history"] = history
+            (tmp_path / "jobs" / "damaged" / "meta").write_text(json.dumps(repr(meta)))
+        else:
+            store.update_meta("jobs/damaged", {"schedule_history": history}, replace=False)
+        if deny_writes:
+            update = store.update_meta
+
+            def deny_damaged_write(uri, meta, replace):
+                if uri == "jobs/damaged":
+                    raise PermissionError("read-only job")
+                return update(uri, meta, replace)
+
+            monkeypatch.setattr(store, "update_meta", deny_damaged_write)
+
+        with servers[0].new_context() as ctx:
+            for _ in range(3):
+                job, _ = scheduler.schedule_job(manager, manager.get_jobs_to_schedule(ctx), ctx)
+                assert job is not None and job.job_id == "healthy"
+                exhausted = store.get_meta("jobs/exhausted")
+                assert exhausted["status"] == RunStatus.FINISHED_CANT_SCHEDULE.value
+                assert "exceeded max schedule count" in exhausted["schedule_history"][-1]
+
+        damaged = store.get_meta("jobs/damaged")
+        assert damaged["status"] == expected_status.value
+        assert damaged["schedule_history"] == history
+        messages = [call.args[1] for call in scheduler.log_exception.call_args_list]
+        assert messages and len(messages) == len(set(messages))
 
     def test_job_cannot_scheduled(self, setup_and_teardown):
         servers, scheduler, num_sites, job_manager = setup_and_teardown
