@@ -59,23 +59,27 @@ class ModelPersistor(LearnablePersistor, ABC):
                     learnable = _filter.process_pre_save(learnable=learnable, fl_ctx=fl_ctx)
 
             audit.call("implementation", self.save_model, learnable, fl_ctx)
-            interval = fl_ctx.get_prop(AppConstants.MODEL_HISTORY_INTERVAL, 0)
-            current_round = fl_ctx.get_prop(
-                AppConstants.MODEL_HISTORY_ROUND, fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
-            )
-            if (
-                type(interval) is int
-                and interval > 0
-                and type(current_round) is int
-                and current_round >= 0
-                and (current_round + 1) % interval == 0
-            ):
-                audit.call("history", self.save_model_history, learnable, fl_ctx)
-
-            if self.filter_id:
-                with audit.stage("post_save_filter"):
-                    _filter.process_post_save(learnable=learnable, fl_ctx=fl_ctx)
+            try:
+                if self._is_history_round(fl_ctx):
+                    audit.call("history", self.save_model_history, learnable, fl_ctx)
+            finally:
+                # The latest model is saved: undo in-place pre-save filtering even if history fails.
+                if self.filter_id:
+                    with audit.stage("post_save_filter"):
+                        _filter.process_post_save(learnable=learnable, fl_ctx=fl_ctx)
             audit.returned()
+
+    @staticmethod
+    def _is_history_round(fl_ctx: FLContext) -> bool:
+        interval = fl_ctx.get_prop(AppConstants.MODEL_HISTORY_INTERVAL, 0)
+        current_round = fl_ctx.get_prop(AppConstants.MODEL_HISTORY_ROUND, fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+        return (
+            type(interval) is int
+            and interval > 0
+            and type(current_round) is int
+            and current_round >= 0
+            and (current_round + 1) % interval == 0
+        )
 
     def get(self, model_file: str, fl_ctx: FLContext) -> object:
         with model_audit.operation("retrieve", fl_ctx, owner=self) as audit:

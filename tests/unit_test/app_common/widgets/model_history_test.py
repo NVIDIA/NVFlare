@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -206,3 +207,36 @@ def test_swarm_history_round_is_restored_on_save_failure(context):
         ClientSideController.record_last_result(controller, context, 4, make_model_learnable({"weight": 5}, {}))
     assert context.get_prop(AppConstants.CURRENT_ROUND) == 0
     assert context.get_prop_detail(AppConstants.MODEL_HISTORY_ROUND) is None
+
+
+@pytest.mark.parametrize("history_fails", [False, True])
+def test_in_place_filter_is_undone_when_history_write_fails(context, monkeypatch, history_fails):
+    from nvflare.app_common.abstract.persistor_filter import PersistorFilter
+
+    class DoublingFilter(PersistorFilter):
+        def process_pre_save(self, learnable, fl_ctx):
+            learnable["weights"][NPConstants.NUMPY_KEY] *= 2
+            return learnable
+
+        def process_post_save(self, learnable, fl_ctx):
+            learnable["weights"][NPConstants.NUMPY_KEY] /= 2
+            return learnable
+
+    persistor = NPModelPersistor()
+    persistor.filter_id = "doubling"
+    engine = context.get_engine()
+    engine.get_component = {"doubling": DoublingFilter()}.get
+    if history_fails:
+
+        def fail(*args):
+            raise OSError("history storage is full")
+
+        monkeypatch.setattr(persistor, "save_model_history", fail)
+    ModelHistory().handle_event(EventType.START_RUN, context)
+    context.set_prop(AppConstants.CURRENT_ROUND, 0, private=True, sticky=False)
+    model = make_model_learnable({NPConstants.NUMPY_KEY: np.array([3.0])}, {})
+    with pytest.raises(OSError, match="history storage is full") if history_fails else nullcontext():
+        persistor.save(model, context)
+    saved = Path(context.get_workspace().get_result_root("job")) / "models" / "server.npy"
+    assert np.load(saved).item() == 6
+    assert model["weights"][NPConstants.NUMPY_KEY].item() == 3
