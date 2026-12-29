@@ -23,13 +23,16 @@ from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Feature, Histogram, HistogramType, StatisticConfig, Statistics
 from nvflare.app_common.abstract.task_handler import TaskHandler
 from nvflare.app_common.app_constant import StatisticsConstants as StC
-from nvflare.app_common.statistics.numeric_stats import filter_numeric_features, native_scalar
+from nvflare.app_common.statistics.numeric_stats import filter_numeric_features
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
 from nvflare.app_common.statistics.statistics_config_utils import (
+    DEFAULT_PRECISION,
     get_feature_bin_range,
     get_feature_num_bins,
     get_histogram_edges,
     get_target_quantiles,
+    native_scalar,
+    round_statistic,
 )
 from nvflare.fuel.utils import fobs
 from nvflare.security.logging import secure_format_exception
@@ -57,7 +60,7 @@ class StatisticsTaskHandler(TaskHandler):
 
     """
 
-    def __init__(self, generator_id: str, precision: int = 4):
+    def __init__(self, generator_id: str, precision: int = DEFAULT_PRECISION):
         super().__init__(generator_id, Statistics)
         self.stats_generator: Optional[Statistics] = None
         self.precision = precision
@@ -200,12 +203,10 @@ class StatisticsTaskHandler(TaskHandler):
         count = self.stats_generator.count(dataset_name, feature_name)
         sum_value = self.stats_generator.sum(dataset_name, feature_name)
         if count is not None and sum_value is not None:
-            return round(sum_value / count, self.precision)
+            mean = sum_value / count
         else:
-            # user did not implement count and/or sum, call means directly.
-            mean = round(self.stats_generator.mean(dataset_name, feature_name), self.precision)
-            # self._check_result(mean, statistic_configs.name)
-            return mean
+            mean = self.stats_generator.mean(dataset_name, feature_name)
+        return round_statistic(mean, self.precision)
 
     def get_stddev(
         self,
@@ -216,8 +217,8 @@ class StatisticsTaskHandler(TaskHandler):
         fl_ctx: FLContext,
     ) -> float:
 
-        result = round(self.stats_generator.stddev(dataset_name, feature_name), self.precision)
-        return result
+        # Hierarchical variance uses the square of this value. Round only in the final report.
+        return native_scalar(self.stats_generator.stddev(dataset_name, feature_name))
 
     def get_variance_with_mean(
         self,
@@ -326,6 +327,10 @@ class StatisticsTaskHandler(TaskHandler):
         percentile_config = statistic_configs.config
         target_percents = get_target_quantiles(percentile_config, feature_name)
         result = self.stats_generator.quantiles(dataset_name, feature_name, target_percents)
+        if result and StC.STATS_QUANTILE in result:
+            # The server merges the original digest, independently of the displayed site quantiles.
+            quantiles = {p: round_statistic(v, self.precision) for p, v in result[StC.STATS_QUANTILE].items()}
+            return {**result, StC.STATS_QUANTILE: quantiles}
         return result
 
     def _get_global_value_from_input(self, statistic_key: str, dataset_name: str, feature_name: str, inputs):

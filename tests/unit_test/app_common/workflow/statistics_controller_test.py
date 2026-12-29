@@ -397,7 +397,7 @@ def test_combined_histogram_rounds_the_global_edges_like_the_site_edges(upper, n
 
 def test_histogram_precision_is_shared_across_sites_and_datasets_when_an_outer_bin_extends_to_infinity():
     config = {SC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.00012]}}}
-    controller = StatisticsController(config, writer_id="writer", precision=4)
+    controller = StatisticsController(config, writer_id="writer")
     finite = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00006, 1), Bin(0.00006, 0.00012, 2)])
     extended = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00006, 3), Bin(0.00006, np.inf, 4)])
     sites = {
@@ -482,6 +482,12 @@ def test_mixed_dtypes_share_the_estimated_histogram_range():
     histograms = _run_both_rounds(sites, precision=4)[SC.STATS_HISTOGRAM]
     assert histograms["A"]["train"] == histograms["B"]["train"]
     assert [b.sample_count for b in histograms[SC.GLOBAL]["train"]] == [104, 102, 102, 104]
+
+
+def test_site_and_global_means_use_python_rounding(isolated_fobs):
+    # Dividing a Python sum by a NumPy count can produce a NumPy mean that rounds to 0.02.
+    report = _run_both_rounds({"A": [0.0, 0.03]}, precision=2)
+    assert report[SC.STATS_MEAN]["A"]["train"] == report[SC.STATS_MEAN][SC.GLOBAL]["train"] == 0.01
 
 
 @pytest.mark.parametrize("scale", [1e-3, 1e-2, 1.0, 1e3])

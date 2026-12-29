@@ -29,6 +29,7 @@ from nvflare.app_common.abstract.statistics_writer import StatisticsWriter
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.numeric_stats import get_global_stats, native_bin_edges
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
+from nvflare.app_common.statistics.statistics_config_utils import DEFAULT_PRECISION, round_statistic
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.log_utils import log_progress
 
@@ -40,7 +41,7 @@ class StatisticsController(Controller):
         writer_id: str,
         wait_time_after_min_received: int = 1,
         result_wait_timeout: int = 10,
-        precision=4,
+        precision: int = DEFAULT_PRECISION,
         min_clients: Optional[int] = None,
         enable_pre_run_task: bool = True,
     ):
@@ -54,7 +55,7 @@ class StatisticsController(Controller):
             result_wait_timeout: numbers of seconds to wait until we received all results.
                Notice this is after the min_clients have arrived, and we wait for result process
                callback, this becomes important if the data size to be processed is large
-            precision:  number of precision digits
+            precision: decimal places for reported statistics
             min_clients: if specified, min number of clients we have to wait before process.
 
         For statistic_configs, the key is one of statistics' names sum, count, mean, stddev, histogram, and
@@ -468,12 +469,11 @@ class StatisticsController(Controller):
                             histograms.setdefault(feature_name, {})[client, ds] = hist.bins
                         elif statistic == StC.STATS_QUANTILE:
                             quantiles = self.client_statistics[statistic][client][ds][feature_name][StC.STATS_QUANTILE]
-                            formatted_quantiles = {}
-                            for p in quantiles:
-                                formatted_quantiles[p] = round(quantiles.get(p), self.precision)
-                            result[feature_name][statistic][client][ds] = formatted_quantiles
+                            result[feature_name][statistic][client][ds] = {
+                                p: round_statistic(v, self.precision) for p, v in quantiles.items()
+                            }
                         else:
-                            result[feature_name][statistic][client][ds] = round(
+                            result[feature_name][statistic][client][ds] = round_statistic(
                                 self.client_statistics[statistic][client][ds][feature_name], self.precision
                             )
 
@@ -490,8 +490,8 @@ class StatisticsController(Controller):
                         quantiles = self.global_statistics[statistic][ds][feature_name]
                         result[feature_name][statistic][StC.GLOBAL][ds] = quantiles
                     else:
-                        result[feature_name][statistic][StC.GLOBAL].update(
-                            {ds: round(self.global_statistics[statistic][ds][feature_name], self.precision)}
+                        result[feature_name][statistic][StC.GLOBAL][ds] = round_statistic(
+                            self.global_statistics[statistic][ds][feature_name], self.precision
                         )
 
         # Infinity can hide a rounding collision in one dataset or site. Decide once per feature.

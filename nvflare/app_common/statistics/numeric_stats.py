@@ -15,14 +15,14 @@
 from math import isfinite, isnan, sqrt
 from typing import Dict, List, Optional, Set, TypeVar
 
-import numpy as np
-
 from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType, Feature, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.statistics_config_utils import (
+    DEFAULT_PRECISION,
     get_feature_bin_range,
     get_feature_num_bins,
     get_histogram_edges,
+    native_scalar,
 )
 from nvflare.app_opt.statistics.quantile_stats import get_quantiles
 from nvflare.fuel.utils.log_utils import get_module_logger
@@ -55,7 +55,7 @@ def get_global_stats(
     client_metrics: dict,
     metric_task: str,
     statistic_configs: Dict[str, dict],
-    precision: int = 4,
+    precision: int = DEFAULT_PRECISION,
     withheld_features: Optional[Dict[str, Dict[str, Set[str]]]] = None,
 ) -> dict:
     """Combine the client statistics into global statistics.
@@ -163,11 +163,6 @@ def _sum_by_position(ds_name: str, feature_name: str, site_hists: List[tuple], e
 
     bins = [Bin(output_edges[i], output_edges[i + 1], count) for i, count in enumerate(counts)]
     return Histogram(HistogramType.STANDARD, bins)
-
-
-def native_scalar(value):
-    """Keep NumPy scalar bounds serializable without converting integer edges to floats."""
-    return value.item() if isinstance(value, np.generic) else value
 
 
 def native_bin_edges(bucket: Bin) -> tuple[float, float]:

@@ -18,6 +18,18 @@ import numpy as np
 
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 
+DEFAULT_PRECISION = 4
+
+
+def native_scalar(value):
+    """Convert NumPy scalars to Python values without casting integer counts or edges to floats."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def round_statistic(value, precision: int):
+    """Use Python rounding for both NumPy and native scalars at the requested report precision."""
+    return round(native_scalar(value), precision)
+
 
 def get_histogram_edges(num_bins: int, bin_range: Sequence[float]) -> np.ndarray:
     """Derive the same grid on the server and executor regardless of the site's sample dtype."""

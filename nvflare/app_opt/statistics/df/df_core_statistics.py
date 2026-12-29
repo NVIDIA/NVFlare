@@ -130,11 +130,7 @@ class DFStatisticsCore(Statistics, ABC):
         digest = TDigest(data)
         digest.compress(max_bin)
 
-        p_results = {}
-        for p in percents:
-            v = round(digest.quantile(p), 4)
-            p_results[p] = v
-        results[StatisticsConstants.STATS_QUANTILE] = p_results
+        results[StatisticsConstants.STATS_QUANTILE] = {p: digest.quantile(p) for p in percents}
 
         # Extract the Q-Digest into a dictionary
         results[StatisticsConstants.STATS_DIGEST_COORD] = digest.to_dict()

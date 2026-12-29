@@ -12,12 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pandas as pd
 import pytest
 
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
+from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
 from nvflare.app_common.statistics.hierarchical_numeric_stats import get_global_stats
 from nvflare.app_common.workflows.hierarchical_statistics_controller import HierarchicalStatisticsController
+from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
 from nvflare.fuel.utils import fobs
 
 
@@ -53,6 +58,26 @@ class TestHierarchicalStatisticsController:
         statistic_configs = {"count": {}, "sum": {}, "mean": {}, "var": {}}
         assert StC.STATS_STDDEV not in _target_names(statistic_configs, StC.STATS_1st_STATISTICS)
         assert StC.STATS_STDDEV not in _target_names({"count": {}, "sum": {}}, StC.STATS_2nd_STATISTICS)
+
+    def test_variance_uses_unrounded_site_stddev(self, isolated_fobs):
+        config = {"count": {}, "sum": {}, "mean": {}, "var": {}, "stddev": {}}
+        controller = HierarchicalStatisticsController(config, writer_id="writer", precision=1)
+        handler = StatisticsTaskHandler("generator", precision=1)
+        handler.stats_generator = DFStatisticsCore()
+        handler.stats_generator.data = {"train": pd.DataFrame({"x": [0.0, 4.0]})}
+        for task in (StC.STATS_1st_STATISTICS, StC.STATS_2nd_STATISTICS):
+            result = handler.execute_task(StC.FED_STATS_TASK, controller._prepare_inputs(task), FLContext(), Signal())
+            for name, values in fobs.loads(result[task]).items():
+                controller.client_statistics[name] = {"A": values}
+            controller.global_statistics = get_global_stats(
+                controller.global_statistics, controller.client_statistics, task, {"Devices": ["A"]}
+            )
+
+        # Squaring the displayed 2.8 would give 7.84 instead of the sample variance of 8.
+        report = controller._combine_all_statistics()
+        for level in (report["Devices"][0][StC.LOCAL], report[StC.GLOBAL]):
+            assert level["var"]["train"]["x"] == 8.0
+            assert level["stddev"]["train"]["x"] == 2.8
 
     def test_local_and_global_histograms_share_precision_across_levels_and_datasets(self):
         controller = HierarchicalStatisticsController(

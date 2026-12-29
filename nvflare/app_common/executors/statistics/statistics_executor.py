@@ -16,6 +16,7 @@ from nvflare.apis.dxo import DataKind
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.executors.error_handling_executor import ErrorHandlingExecutor
 from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
+from nvflare.app_common.statistics.statistics_config_utils import DEFAULT_PRECISION
 
 """
     StatisticsExecutor is client-side executor that perform local statistics generation and communication to
@@ -28,13 +29,13 @@ class StatisticsExecutor(ErrorHandlingExecutor):
     def __init__(
         self,
         generator_id: str,
-        precision=4,
+        precision: int = DEFAULT_PRECISION,
     ):
         """
 
         Args:
             generator_id: id of the statistics component
-            precision: number of precision digits
+            precision: decimal places for site means and quantiles. Aggregation inputs retain full precision.
         """
         super().__init__()
         self.generator_id = generator_id

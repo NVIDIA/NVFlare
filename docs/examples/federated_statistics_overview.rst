@@ -28,6 +28,21 @@ Assume that clients will provide the following:
 
     Count is always required as we use count to enforce data privacy policy. We only support numerical features, not categorical features. The client can return all types of features but the non-numerical features will be removed.
 
+Report precision
+----------------
+
+Set ``precision`` once on ``FedStatsRecipe`` or ``StatsJob`` to configure the server
+controller and every client executor. The default is four decimal places.
+For example, ``precision=2`` reports a mean of ``1.23456`` as ``1.23``.
+Use ``precision=0`` for whole numbers. If you write job JSON by hand, set
+the same ``precision`` in the controller and executor ``args``.
+
+Clients round site means and quantiles. The server calculates global means
+from sums and counts and global quantiles from the original digests.
+Clients send standard deviations at full precision because hierarchical
+variance uses their squares. The server rounds these values in the report.
+Use site privacy filters to control which statistics leave a site.
+
 Histogram edges
 ---------------
 
