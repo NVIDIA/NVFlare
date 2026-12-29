@@ -39,7 +39,7 @@ class _ScaffoldValidator(BaseModel):
     train_args: str
     launch_external_process: bool = False
     command: str = "python3 -u"
-    server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY
+    server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH
     params_transfer_type: TransferType = TransferType.FULL
     server_memory_gc_rounds: int = 0
     client_memory_gc_rounds: int = 0
@@ -123,7 +123,7 @@ class ScaffoldRecipe(Recipe):
         train_args: str = "",
         launch_external_process: bool = False,
         command: str = "python3 -u",
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         params_transfer_type: TransferType = TransferType.FULL,
         server_memory_gc_rounds: int = 0,
         client_memory_gc_rounds: int = 0,

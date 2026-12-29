@@ -236,13 +236,11 @@ component to the job. It is in the default component allow list. Sites with an
 explicit ``class_allow_list``, including startup kits provisioned by an earlier
 release, must add it before running non-BYOC jobs with history enabled.
 
-PyTorch persistor conversion
-----------------------------
+PyTorch model exchange
+----------------------
 
-``PTFileModelPersistor`` defaults to ``allow_numpy_conversion=False``. It keeps
-PyTorch tensors, including their dtype, without requiring a conversion flag.
-The PyTorch ``FedAvgRecipe`` selects PyTorch exchange by default for its built-in
-persistor and for a supplied tensor-preserving ``PTFileModelPersistor``::
+PyTorch recipes exchange PyTorch tensors by default and preserve their dtype. No
+format setting is needed, including with a supplied persistor::
 
    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
    from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
@@ -257,31 +255,16 @@ persistor and for a supplied tensor-preserving ``PTFileModelPersistor``::
        model_persistor=persistor,
    )
 
-To request NumPy conversion, explicitly pass ``allow_numpy_conversion=True`` to
-the persistor. When the recipe exchange format is omitted, that choice also
-selects NumPy exchange. An explicit ``server_expected_format`` takes precedence
-for client exchange; it does not rewrite a supplied persistor's conversion
-policy. The recipe leaves supplied persistors unchanged, including when they
-are reused by another recipe. For a recipe-created persistor, an explicit NumPy
-exchange format also configures NumPy conversion.
+To use NumPy exchange instead, pass
+``server_expected_format=ExchangeFormat.NUMPY``, or supply a persistor with
+``allow_numpy_conversion=True``. The training script still receives tensors. The
+recipe does not change a supplied persistor's settings. All sites must use the
+same exchange format.
 
-The server sends weights in each site's declared exchange format. For example,
-a site can request NumPy exchange while its PyTorch training script continues
-to receive tensors. The server converts updates back to the model's format
-before aggregation. When a custom aggregator returns NumPy arrays, PyTorch
-sites receive tensors again in the next round. The server applies the same
-per-site exchange settings when sending checkpoints for validation.
-
-The Job API adds the ``nvflare.app_opt.pt.model_exchange.PTModelExchange``
-server filter for format mismatches and custom aggregation with
-``PTFileModelPersistor``. The default component allow list includes this filter.
-Sites with an explicit allow list must include it for non-BYOC jobs that use it.
-
-Other custom persistor types retain their existing NumPy exchange fallback
-unless an exchange format is supplied. Disk aggregation continues to require
-PyTorch exchange and uses its own persistor. Standalone ``PTFileModelPersistor``
-use also preserves tensors by default. This changes the previous NumPy default;
-see the migration guide for callers that require NumPy arrays.
+Custom aggregators receive tensors and can return tensors or NumPy arrays.
+Other custom persistor types use NumPy exchange unless a format is supplied.
+Disk aggregation requires PyTorch exchange and uses its own persistor. See the
+:ref:`migration guide <migration_guide>` for details about the changed default.
 
 Recipe Execution
 ----------------

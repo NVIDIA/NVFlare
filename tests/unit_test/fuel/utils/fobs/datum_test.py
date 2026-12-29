@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -139,3 +140,14 @@ class TestDatum:
 
         assert list(receiver.iterdir()) == [first_path]
         assert first_path.read_bytes() == source.read_bytes()
+
+
+def test_tensor_handler_loads_when_first_needed():
+    pytest.importorskip("torch")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.fuel.utils.fobs import dots
+
+    with patch.dict(fobs_impl._dot_handlers, clear=True), patch.dict(fobs_impl._decomposers):
+        fobs_impl._decomposers.pop("torch.Tensor", None)
+        assert isinstance(fobs_impl.get_dot_handler(dots.TENSOR_DOWNLOAD), TensorDecomposer)
+        assert fobs_impl.get_dot_handler(-1) is None

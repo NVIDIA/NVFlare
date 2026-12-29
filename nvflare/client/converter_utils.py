@@ -133,6 +133,12 @@ def convert_params(
     source = normalize_exchange_format(source_format, "source_format")
     target = normalize_exchange_format(target_format, "target_format")
     validate_format_pair(source, target)
+    if source == target == ExchangeFormat.PYTORCH and isinstance(params, dict):
+        # A custom aggregator can return NumPy arrays; PyTorch clients still receive tensors.
+        np = _load_dependency("numpy", "", ExchangeFormat.PYTORCH)
+        if any(isinstance(v, np.ndarray) for v in params.values()):
+            torch = _load_dependency("torch", "", ExchangeFormat.PYTORCH)
+            return {k: torch.as_tensor(v) if isinstance(v, np.ndarray) else v for k, v in params.items()}
     if source == target or ExchangeFormat.RAW in (source, target):
         return params
 

@@ -36,7 +36,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
 from nvflare.app_common.utils.task_result_utils import requires_materialized_task_result
 from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
-from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
+from nvflare.client.config import ExchangeFormat, TransferType, default_server_format, normalize_exchange_format
 from nvflare.client.converter_utils import validate_format_pair
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
@@ -85,7 +85,7 @@ class ClientAPIExecutor(Executor):
         submit_model_task_name: str = AppConstants.TASK_SUBMIT_MODEL,
         train_with_evaluation: bool = False,
         params_exchange_format: ExchangeFormat = ExchangeFormat.RAW,
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: Optional[ExchangeFormat] = None,
         params_transfer_type: TransferType = TransferType.FULL,
         memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
@@ -156,7 +156,8 @@ class ClientAPIExecutor(Executor):
                 is transported to the trainer in ``TASK_EXCHANGE``; the executor does not perform
                 conversion. ``RAW`` explicitly disables representation adaptation.
             server_expected_format (ExchangeFormat): Parameter representation expected by the
-                server. The declaration is transported to the trainer in ``TASK_EXCHANGE``.
+                server. Defaults to PyTorch when ``params_exchange_format`` is PyTorch, otherwise NumPy.
+                The declaration is transported to the trainer in ``TASK_EXCHANGE``.
             params_transfer_type (TransferType): Whether training results contain full parameters
                 or a difference from the received parameters. This is applied by the trainer-side
                 model state and is independent of framework representation conversion.
@@ -299,6 +300,8 @@ class ClientAPIExecutor(Executor):
         self._submit_model_task_name = submit_model_task_name
         self._train_with_evaluation = train_with_evaluation
         self._params_exchange_format = normalize_exchange_format(params_exchange_format, "params_exchange_format")
+        if server_expected_format is None:
+            server_expected_format = default_server_format(self._params_exchange_format)
         self._server_expected_format = normalize_exchange_format(server_expected_format, "server_expected_format")
         validate_format_pair(self._params_exchange_format, self._server_expected_format)
         try:

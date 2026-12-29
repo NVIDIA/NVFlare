@@ -326,7 +326,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -2745,7 +2745,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -2899,7 +2899,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -4076,7 +4076,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -4708,7 +4708,7 @@
             "name": "aggregation_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "positional_or_keyword"
           },
           {

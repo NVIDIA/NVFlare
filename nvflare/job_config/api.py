@@ -709,15 +709,6 @@ class FedJob:
         ):
             raise ValueError("site-specific execution lifetime cannot be combined with an @ALL client app")
         if not self._deployed:
-            server = self._deploy_map.get(SERVER_SITE_NAME)
-            if server:
-                # Resolve exchange formats only once all sites and their executors are known.
-                clients = {
-                    target: app.app_config for target, app in self._deploy_map.items() if isinstance(app, ClientApp)
-                }
-                for cid, component in server.app_config.components.items():
-                    if callable(getattr(type(component), "configure_model_exchange", None)):
-                        component.configure_model_exchange(cid, server.app_config, clients)
             if ALL_SITES in self._deploy_map:
                 if SERVER_SITE_NAME not in self._deploy_map:
                     raise ValueError('Missing server components! Deploy using `to(obj, "server") or `to_server(obj)`')

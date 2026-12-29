@@ -189,8 +189,8 @@ class SwarmLearningRecipe(BaseSwarmLearningRecipe):
             selector, other custom components, or quorum settings.
             This dictionary is stored in the job definition and must not contain secrets.
         aggregation_format: Parameter representation used by the CCWF controllers and aggregator.
-            Use ``ExchangeFormat.PYTORCH`` to keep tensors on the streaming path. Defaults to
-            ``ExchangeFormat.NUMPY`` for backward compatibility.
+            Defaults to ``ExchangeFormat.PYTORCH``, which keeps tensors on the streaming path.
+            Use ``ExchangeFormat.NUMPY`` when the workflow requires NumPy arrays.
         enable_tensor_disk_offload: Download incoming streamed PyTorch tensors to temporary disk
             files on aggregation clients and materialize them lazily during aggregation. The
             trainer's source tensors remain in memory. This requires
@@ -257,7 +257,7 @@ class SwarmLearningRecipe(BaseSwarmLearningRecipe):
         final_result_ack_timeout: Optional[float] = None,
         server_config_overrides: Optional[Dict[str, Any]] = None,
         client_config_overrides: Optional[Dict[str, Any]] = None,
-        aggregation_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        aggregation_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         enable_tensor_disk_offload: bool = False,
         key_metric: Optional[str] = "accuracy",
         key_metric_mode: Literal["min", "max"] = "max",

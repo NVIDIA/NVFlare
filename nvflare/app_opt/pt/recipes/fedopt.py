@@ -45,7 +45,7 @@ class _FedOptValidator(BaseModel):
     aggregator: Optional[Aggregator]
     launch_external_process: bool = False
     command: str = "python3 -u"
-    server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY
+    server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH
     device: Optional[str] = None
     server_memory_gc_rounds: int = 1
     client_memory_gc_rounds: int = 0
@@ -90,6 +90,7 @@ class FedOptRecipe(Recipe):
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3".
         server_expected_format (str): What format to exchange the parameters between server and client.
+            Defaults to PyTorch.
         source_model (str): ID of the source model component. Defaults to "model".
         optimizer_args (dict): Configuration for server-side optimizer with keys:
             - path: Fully qualified optimizer class (e.g., "torch.optim.SGD"). "class_path" is also accepted.
@@ -148,7 +149,7 @@ class FedOptRecipe(Recipe):
         aggregator: Optional[Aggregator] = None,
         launch_external_process: bool = False,
         command: str = "python3 -u",
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         device: Optional[str] = None,
         source_model: str = "model",
         optimizer_args: Optional[dict] = None,

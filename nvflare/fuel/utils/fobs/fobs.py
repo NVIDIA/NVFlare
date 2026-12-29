@@ -23,6 +23,7 @@ from typing import Any, BinaryIO, Dict, Type, TypeVar, Union
 import msgpack
 
 from nvflare.fuel.utils.class_loader import get_class_name, load_class
+from nvflare.fuel.utils.fobs import dots
 from nvflare.fuel.utils.fobs.builtin_decomposers import BUILTIN_DECOMPOSERS, BUILTIN_TYPES
 from nvflare.fuel.utils.fobs.datum import Datum, DatumManager, DatumType
 from nvflare.fuel.utils.fobs.decomposer import (
@@ -49,6 +50,7 @@ __all__ = [
     "add_type_name_whitelist",
 ]
 
+from nvflare.fuel.utils.import_utils import optional_import
 from nvflare.security.logging import secure_format_exception
 
 FOBS_TYPE = "__fobs_type__"
@@ -62,6 +64,7 @@ T = TypeVar("T")
 log = logging.getLogger(__name__)
 _decomposers: Dict[str, Decomposer] = {}
 _dot_handlers: Dict[int, Decomposer] = {}  # decomposers that handle Datum Object Types (DOT)
+_TENSOR_DOTS = (dots.TENSOR_BYTES, dots.TENSOR_FILE, dots.TENSOR_DOWNLOAD)
 _decomposers_registered = False
 # If this is enabled, FOBS will try to register generic decomposers automatically
 _enum_auto_registration = True
@@ -459,7 +462,14 @@ def deserialize_stream(stream: BinaryIO, manager: DatumManager = None, **kwargs)
 
 def get_dot_handler(dot: int):
     global _dot_handlers
-    return _dot_handlers.get(dot)
+    handler = _dot_handlers.get(dot)
+    if handler is None and dot in _TENSOR_DOTS:
+        # A receiver can get tensors without declaring a tensor format. Load PyTorch only when that happens.
+        decomposer, ok = optional_import(module="nvflare.app_opt.pt.decomposers", name="TensorDecomposer")
+        if ok:
+            register(decomposer)
+            handler = _dot_handlers.get(dot)
+    return handler
 
 
 def reset():

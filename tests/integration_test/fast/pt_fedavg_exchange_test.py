@@ -48,7 +48,8 @@ while flare.is_running():
 """
 
 
-def test_numpy_site_and_median_aggregate_reach_both_pytorch_trainers(tmp_path, monkeypatch, single_threaded_torch):
+@pytest.mark.parametrize("exchange_format", [ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY])
+def test_numpy_aggregate_reaches_pytorch_trainers(tmp_path, monkeypatch, single_threaded_torch, exchange_format):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(ROOT), os.environ.get("PYTHONPATH", ""))))
@@ -68,12 +69,12 @@ def test_numpy_site_and_median_aggregate_reach_both_pytorch_trainers(tmp_path, m
         min_clients=2,
         num_rounds=2,
         aggregator=module.MedianAggregator(),
+        server_expected_format=exchange_format,
     )
     set_per_site_config(
         recipe,
         {
             "site-1": {
-                "server_expected_format": ExchangeFormat.NUMPY,
                 "launch_external_process": True,
                 "command": [sys.executable, "-u"],
             },

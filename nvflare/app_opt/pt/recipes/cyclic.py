@@ -51,7 +51,7 @@ class CyclicRecipe(BaseCyclicRecipe):
         launch_external_process: Whether to run training in a separate process. Defaults to False.
         command: Shell command to execute the training script. Defaults to "python3 -u".
         framework: ML framework type for compatibility. Defaults to FrameworkType.PYTORCH.
-        server_expected_format: Data exchange format between server and clients.
+        server_expected_format: Data exchange format between server and clients. Defaults to PyTorch.
         params_transfer_type: Method for transferring model parameters.
         server_memory_gc_rounds: Run memory cleanup every N rounds on server. Defaults to 1.
         task_assignment_timeout: Seconds to wait for the assigned client to request its task.
@@ -73,7 +73,7 @@ class CyclicRecipe(BaseCyclicRecipe):
         launch_external_process: bool = False,
         command: str = "python3 -u",
         framework: FrameworkType = FrameworkType.PYTORCH,
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         params_transfer_type: TransferType = TransferType.FULL,
         server_memory_gc_rounds: int = 1,
         client_memory_gc_rounds: int = 0,

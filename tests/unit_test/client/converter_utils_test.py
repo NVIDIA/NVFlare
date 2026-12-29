@@ -118,3 +118,19 @@ def test_keras_layer_weight_round_trip():
     assert list(restored) == ["dense"]
     np.testing.assert_array_equal(restored["dense"][0], native["dense"][0])
     np.testing.assert_array_equal(restored["dense"][1], native["dense"][1])
+
+
+def test_pytorch_exchange_converts_numpy_values_from_custom_aggregators():
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+    tensor = torch.tensor([1.0], dtype=torch.bfloat16)
+
+    params = convert_params(
+        {"array": np.array([2.0], dtype=np.float32), "tensor": tensor},
+        ExchangeFormat.PYTORCH,
+        ExchangeFormat.PYTORCH,
+        {},
+    )
+
+    torch.testing.assert_close(params["array"], torch.tensor([2.0]))
+    assert params["tensor"] is tensor

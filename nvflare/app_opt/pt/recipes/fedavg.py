@@ -71,9 +71,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         server_expected_format (str): Parameter exchange format. Defaults to PyTorch for built-in
             PyTorch persistence. A supplied PTFileModelPersistor with allow_numpy_conversion=True
             selects NumPy when the format is omitted. Other custom persistors retain the NumPy
-            fallback. An explicit format takes precedence. With PTFileModelPersistor, the
-            server adapts weights to each site's exchange format and converts updates back
-            to the server model's representation. Disk aggregation requires PyTorch.
+            fallback. An explicit format takes precedence. All sites must use the same format.
+            Disk aggregation requires PyTorch.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
@@ -288,6 +287,15 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         if persistor_id and hasattr(job, "comp_ids"):
             job.comp_ids.setdefault("persistor_id", persistor_id)
         return persistor_id
+
+    def _apply_per_site_config(self, config):
+        formats = {self._site_value(c, "server_expected_format", self.server_expected_format) for c in config.values()}
+        if {ExchangeFormat.NUMPY, ExchangeFormat.PYTORCH} <= formats:
+            raise ValueError(
+                "All sites must use the same server_expected_format so the server can average their updates; "
+                "got both numpy and pytorch. Set it on the recipe instead."
+            )
+        super()._apply_per_site_config(config)
 
     def _create_client_runner(self, site_config):
         if self.enable_disk_aggregation:

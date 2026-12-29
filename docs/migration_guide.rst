@@ -9,29 +9,39 @@ This guide covers API and configuration changes when upgrading between FLARE rel
 Unreleased changes
 ==================
 
-PyTorch-native persistence and FedAvg exchange
----------------------------------------------
+PyTorch-native model exchange
+-----------------------------
 
-``PTFileModelPersistor`` now defaults to ``allow_numpy_conversion=False`` and
-returns ordinary model weights as CPU tensors, preserving dtypes such as
-``bfloat16``. The checkpoint can still be loaded on a GPU. CPU weights match
-the device of client updates when applying parameter differences.
+PyTorch jobs now exchange PyTorch tensors by default, on both the server and
+the client. Other frameworks continue to exchange NumPy arrays. The new default
+applies to:
 
-Callers that require NumPy weights must pass ``allow_numpy_conversion=True``.
-The PyTorch ``FedAvgRecipe`` infers NumPy exchange from that explicit persistor
-setting when ``server_expected_format`` is omitted. Otherwise, its built-in
-PyTorch persistor now uses PyTorch exchange by default. To retain the previous
-NumPy recipe-created persistence and exchange, pass
-``server_expected_format=ExchangeFormat.NUMPY``. With a supplied persistor,
-explicit exchange settings do not change that persistor's conversion policy.
-Other custom persistor types retain the existing exchange fallback.
+* ``PTFileModelPersistor`` and ``PTModel``: ``allow_numpy_conversion=False``.
+* ``ScriptRunner`` and ``ClientAPIExecutor``: ``server_expected_format`` follows
+  the training framework when it is omitted.
+* PyTorch ``FedAvgRecipe``, ``FedProxRecipe``, ``FedOptRecipe``,
+  ``ScaffoldRecipe``, ``CyclicRecipe`` and ``FedEvalRecipe``:
+  ``server_expected_format=ExchangeFormat.PYTORCH``.
+* ``SwarmLearningRecipe``: ``aggregation_format=ExchangeFormat.PYTORCH``.
 
-Re-export jobs built with the Job API or recipes to include the server-side
-format conversion when needed. For example, a client requesting NumPy exchange
-can receive arrays even when the server loads tensors. For non-BYOC jobs with
-an explicit component allow list, allow
-``nvflare.app_opt.pt.model_exchange.PTModelExchange`` if the exported server
-configuration uses that filter.
+Weights keep their dtype, such as ``bfloat16``, and are held on the CPU after a
+checkpoint is loaded. ``FedAvgRecipeWithHE`` still uses NumPy because its
+encryption filters require arrays.
+
+Existing job files that omit these settings use the new defaults. Job files that
+explicitly select NumPy on a PyTorch client continue to work.
+
+Custom aggregators and filters now receive tensors. Aggregators can still return
+NumPy arrays; PyTorch clients receive them as tensors. To keep NumPy exchange for
+a recipe, pass ``server_expected_format=ExchangeFormat.NUMPY`` (or
+``aggregation_format`` for Swarm). For a job built from components, set
+``allow_numpy_conversion=True`` on the persistor and
+``server_expected_format=ExchangeFormat.NUMPY`` on each ``ScriptRunner``. Use
+these settings for custom executors or homomorphic encryption filters that
+require NumPy, or when a client's job process does not have PyTorch installed.
+
+All sites in a PyTorch ``FedAvgRecipe`` must use the same exchange format. Setting
+a different ``server_expected_format`` for one site raises an error.
 
 Upgrading from 2.9 to 2.10
 ==========================

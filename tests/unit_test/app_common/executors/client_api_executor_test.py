@@ -918,7 +918,7 @@ class TestSurfaceFreeze:
             "submit_model_task_name": AppConstants.TASK_SUBMIT_MODEL,
             "train_with_evaluation": False,
             "params_exchange_format": ExchangeFormat.RAW,
-            "server_expected_format": ExchangeFormat.NUMPY,
+            "server_expected_format": None,
             "params_transfer_type": TransferType.FULL,
             "memory_gc_rounds": 0,
             "cuda_empty_cache": False,
