@@ -1310,6 +1310,24 @@ class TestOneElementMetricScalars:
         assert filter_aggregatable_metrics({"m": value}, warn_skipped=lambda k, t: skipped.append((k, t))) == {}
         assert skipped == [("m", "ndarray")]
 
+    def test_one_element_sparse_tensors_are_averaged_as_before(self):
+        """A sparse COO tensor has a working .item() but cannot be reshaped, so it is not converted."""
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for value in (0.5, 1.0):
+            metric = torch.sparse_coo_tensor([[0]], [value], (1,))
+            helper.add(filter_aggregatable_metrics({"m": metric}), 1.0, "site", 0)
+        assert helper.get_result()["m"].to_dense().tolist() == [0.75]
+
+    @pytest.mark.parametrize("masked", [np.ma.masked, np.ma.array([999.0], mask=[True])], ids=["constant", "array"])
+    @pytest.mark.parametrize("masked_first", [True, False])
+    def test_masked_one_element_value_is_not_averaged_as_a_number(self, masked, masked_first):
+        """The value hidden by a mask is not used: the aggregate stays masked, as before."""
+        values = [masked, np.ma.array(0.5) if masked is np.ma.masked else np.ma.array([0.5])]
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for value in values if masked_first else values[::-1]:
+            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, "site", 0)
+        assert np.ma.getmaskarray(helper.get_result()["m"]).all()
+
     def test_tensor_whose_item_fails_is_not_converted(self):
         value = torch.empty(1, device="meta")
         assert _one_element_scalar(value) is value
@@ -1388,6 +1406,42 @@ class TestOneElementMetricScalars:
         assert results[0][0] is expected_type
         assert results[0][2] == expected
         assert results[0][3] == pytest.approx(complex(expected))
+
+    @pytest.mark.parametrize(
+        "first, second, expected_dtype",
+        [
+            (torch.tensor(0.1), torch.tensor([0.3], dtype=torch.float64), torch.float64),
+            (torch.tensor([0.1]), np.array([0.3]), np.float64),
+            (torch.tensor(3), np.array([0.3]), np.float64),
+            (torch.tensor([0.1 + 1j]), np.array(0.3), np.complex128),
+        ],
+        ids=["float32-float64-tensors", "float32-numpy", "int64-numpy", "complex64-numpy"],
+    )
+    @pytest.mark.parametrize("weigh_by_local_iter", [True, False])
+    def test_unequal_weights_combine_the_same_in_either_order(self, first, second, expected_dtype, weigh_by_local_iter):
+        """Each value keeps its own weight, and the result keeps its type, whichever client replies first."""
+        results = []
+        for contributions in (((first, 3.0), (second, 7.0)), ((second, 7.0), (first, 3.0))):
+            helper = WeightedAggregationHelper(aggregate_metrics=True, weigh_by_local_iter=weigh_by_local_iter)
+            for value, weight in contributions:
+                helper.add(filter_aggregatable_metrics({"m": value}), weight, "site", 0)
+            results.append(helper.get_result()["m"])
+        factors = (3.0, 7.0) if weigh_by_local_iter else (1.0, 1.0)
+        expected = (first.item() * factors[0] + second.item() * factors[1]) / 10.0
+        assert type(results[0]) is type(results[1])
+        assert [result.dtype for result in results] == [expected_dtype] * 2
+        # float32 rounding: a tensor's weighted value may be computed in either dtype.
+        assert [result.item() for result in results] == [pytest.approx(expected, rel=1e-6)] * 2
+
+    @pytest.mark.parametrize(
+        "aggregate_metrics, shape", [(True, (2,)), (False, ())], ids=["multi-element-metric", "0d-parameter"]
+    )
+    def test_other_tensors_keep_the_accumulator_dtype(self, aggregate_metrics, shape):
+        """Only one-element metrics are promoted; larger metrics and all model parameters are not."""
+        helper = WeightedAggregationHelper(aggregate_metrics=aggregate_metrics)
+        helper.add({"m": torch.ones(shape)}, 1.0, "site-1", 0)
+        helper.add({"m": torch.ones(shape, dtype=torch.float64)}, 1.0, "site-2", 0)
+        assert helper.get_result()["m"].dtype == torch.float32
 
     @pytest.mark.parametrize(
         "dtype",

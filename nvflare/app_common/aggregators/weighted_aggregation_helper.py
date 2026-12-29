@@ -36,9 +36,9 @@ def _one_element_item(v: Any) -> Any:
     precision is kept. Numbers, values with any other element count, values whose element count or
     .item() fails (nested/jagged, sparse CSR or meta tensors raise NotImplementedError or RuntimeError;
     other objects may raise TypeError, ValueError or AttributeError), and one-element arrays of
-    non-numbers (str or object dtype) are returned unchanged.
+    non-numbers (str or object dtype) are returned unchanged. So are masked arrays, whose .item() ignores the mask.
     """
-    if isinstance(v, numbers.Number) or not callable(getattr(v, "item", None)):
+    if isinstance(v, (numbers.Number, np.ma.MaskedArray)) or not callable(getattr(v, "item", None)):
         return v
     try:
         numel = v.numel() if callable(getattr(v, "numel", None)) else getattr(v, "size", None)
@@ -72,6 +72,8 @@ def _one_element_scalar(v: Any) -> Any:
         return v
     torch = _torch_module_for(v)
     if torch is not None:
+        if v.layout != torch.strided:  # sparse tensors cannot be reshaped
+            return v
         v = v.reshape(())
         if v.dtype not in (
             torch.float16,
@@ -90,23 +92,16 @@ def _one_element_scalar(v: Any) -> Any:
 def _align_one_element_metric(current: Any, value: Any) -> Tuple[Any, Any]:
     """Return a metric total and a new value of the same key in types that combine the same in either order.
 
-    Two 0-d tensors: the total is promoted to their result dtype, because an in-place add cannot widen it
-    (a float32 total would round a float64 value, or fail on a complex one). A 0-d tensor and a NumPy
-    scalar: both become NumPy scalars, which keep the wider of both dtypes, np.longdouble included; PyTorch
-    would combine them in the tensor's dtype. Other pairs are returned unchanged.
+    Only pairs of shape () change. Two tensors: the total is promoted to their result dtype, because an
+    in-place add cannot widen it. A tensor and a NumPy value: the tensor becomes a NumPy scalar, because
+    PyTorch would combine them in the tensor's dtype.
     """
-    current_torch, value_torch = _torch_module_for(current), _torch_module_for(value)
-    if current_torch and value_torch:
-        if current.dim() == 0 and value.dim() == 0:
-            current = current.to(current_torch.result_type(current, value))
+    if getattr(current, "shape", None) != () or getattr(value, "shape", None) != ():
         return current, value
-    if not (current_torch or value_torch):
-        return current, value
-    tensor, other = (current, value) if current_torch else (value, current)
-    if tensor.dim() != 0 or not isinstance(other, np.generic):
-        return current, value
-    tensor = tensor.detach().cpu().numpy()[()]
-    return (tensor, other) if current_torch else (other, tensor)
+    torch = _torch_module_for(current)
+    if torch and _torch_module_for(value):
+        return current.to(torch.result_type(current, value)), value
+    return tuple(v.detach().cpu().numpy()[()] if _torch_module_for(v) else v for v in (current, value))
 
 
 def is_non_finite_number(v: Any) -> bool:
@@ -186,9 +181,9 @@ def filter_aggregatable_metrics(
         is given, their keys are added to it instead of being reported through warn_skipped, so callers
         can warn about them per client (see record_non_finite_metrics) without warning twice.
         One-element tensors and arrays of any shape and numeric dtype, in memory or as disk-backed refs,
-        are converted to NumPy scalars first (see _one_element_scalar and _resolve_single_element_ref),
-        so shapes such as () and (1,) of the same metric can be combined and weights are applied in at
-        least float64 precision. Model weights are never passed here; disk-backed weights stay on disk.
+        are converted to 0-d tensors and NumPy scalars first (see _one_element_scalar and
+        _resolve_single_element_ref), so shapes such as () and (1,) of the same metric can be combined.
+        Model weights are never passed here; disk-backed weights stay on disk.
         Multi-element values and other refs are unchanged.
 
     Args:
@@ -233,7 +228,7 @@ def record_non_finite_metrics(
     Calls warning once per (client_name, key) pair not yet in warned, and adds keys to
     round_keys. Callers record only accepted contributions, whose weight has passed validate_aggregation_weight.
     """
-    for key in sorted(keys):
+    for key in sorted(keys, key=str):  # keys may mix types
         if (client_name, key) not in warned:
             warned.add((client_name, key))
             warning(f"Skipping non-finite value of metric '{key}' from client '{client_name}'.")
@@ -245,7 +240,7 @@ def set_non_finite_metric_keys(meta: Dict[str, Any], non_finite_keys: Set[str], 
 
     Nothing is set when every such key still has a finite aggregated value.
     """
-    keys = sorted(non_finite_keys - set(metrics or {}))
+    keys = sorted(non_finite_keys - set(metrics or {}), key=str)
     if keys:
         meta[AppConstants.NON_FINITE_METRIC_KEYS] = keys
 
@@ -532,11 +527,7 @@ class WeightedAggregationHelper(object):
                         if fp16_parameter and key not in self.total:
                             result_dtype = value.dtype
                         widen = self.aggregate_metrics or fp16_parameter
-                        value = _widen_low_precision_value(value) if widen else value
-                        current = self.total.get(key)
-                        if self.aggregate_metrics and current is not None:
-                            current, value = _align_one_element_metric(current, value)
-                        total = self._accumulate(key, value, weight, current)
+                        total = self._accumulate(key, _widen_low_precision_value(value) if widen else value, weight)
                         finite = _is_finite(total)
                         if finite is False or (
                             finite and _is_finite(self._normalize(total, count, result_dtype=result_dtype)) is False
@@ -571,8 +562,10 @@ class WeightedAggregationHelper(object):
 
             yield commit
 
-    def _accumulate(self, key, value, weight, current=None):
-        current = self.total.get(key) if current is None else current
+    def _accumulate(self, key, value, weight):
+        current = self.total.get(key)
+        if self.aggregate_metrics:
+            current, value = _align_one_element_metric(current, value)
         if self._is_pytorch_tensor(value):
             if current is None:
                 if not value.is_floating_point() and not value.is_complex():
