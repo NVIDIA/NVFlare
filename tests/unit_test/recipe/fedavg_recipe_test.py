@@ -40,7 +40,7 @@ from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
 from nvflare.app_common.widgets.metrics_artifact_writer import MetricsArtifactWriter
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.app_opt.sklearn.recipes import KMeansFedAvgRecipe, SklearnFedAvgRecipe, SVMFedAvgRecipe
-from nvflare.client.config import TransferType
+from nvflare.client.config import ExchangeFormat, TransferType
 from nvflare.fuel.utils.secret_utils import UnsupportedSecretRefWarning
 from nvflare.job_config.base_fed_job import BaseFedJob
 from nvflare.recipe import set_per_site_config, set_recipe_meta
@@ -483,6 +483,7 @@ class TestFedAvgRecipe:
             FedAvgRecipe(
                 name="test_fedavg_offload_numpy_warning",
                 model=simple_model,
+                server_expected_format=ExchangeFormat.NUMPY,
                 enable_tensor_disk_offload=True,
                 **base_recipe_params,
             )
@@ -1558,8 +1559,8 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     train_script.write_text("# training script\n")
     checkpoint = tmp_path / "initial.pt"
     torch.save({"weight": torch.tensor([1.0, 2.0])}, checkpoint)
-    expected_format = exchange_format or ("pytorch" if conversion is False else "numpy")
-    expected_conversion = conversion if conversion is not None else expected_format == "numpy"
+    expected_format = exchange_format or ("numpy" if conversion is True else "pytorch")
+    expected_conversion = conversion is True
     persistor = PTFileModelPersistor(
         source_ckpt_file_full_name=str(checkpoint),
         load_device="cpu",
@@ -1580,7 +1581,7 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     config_path = next((tmp_path / "export").rglob("config_fed_server.json"))
     components = json.loads(config_path.read_text())["components"]
     config = next(c for c in components if c["id"] == recipe._job.comp_ids["persistor_id"])
-    assert config["args"].get("allow_numpy_conversion", True) is expected_conversion
+    assert config["args"].get("allow_numpy_conversion", False) is expected_conversion
     # Reconstruct the deployed component from the exported arguments, not the recipe object.
     deployed = PTFileModelPersistor(**config["args"])
     weights = deployed.load_model(FLContext())["weights"]
@@ -1588,7 +1589,7 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     np.testing.assert_array_equal(weights["weight"], [1.0, 2.0])
 
 
-def test_reused_pt_persistor_follows_each_recipe_exchange_format(tmp_path):
+def test_reused_pt_persistor_keeps_tensor_policy_across_recipe_formats(tmp_path):
     from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
     from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
     from nvflare.client.config import ExchangeFormat
@@ -1596,7 +1597,7 @@ def test_reused_pt_persistor_follows_each_recipe_exchange_format(tmp_path):
     script = tmp_path / "train.py"
     script.write_text("# training script\n")
     persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(tmp_path / "initial.pt"))
-    for exchange_format, expected in [(ExchangeFormat.PYTORCH, False), (ExchangeFormat.NUMPY, True)]:
+    for exchange_format in (ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY):
         recipe = FedAvgRecipe(
             name="reused",
             min_clients=1,
@@ -1608,5 +1609,20 @@ def test_reused_pt_persistor_follows_each_recipe_exchange_format(tmp_path):
         recipe.export(str(output))
         components = json.loads(next(output.rglob("config_fed_server.json")).read_text())["components"]
         config = next(c for c in components if c["id"] == recipe._job.comp_ids["persistor_id"])
-        assert config["args"].get("allow_numpy_conversion", True) is expected
-        assert persistor.allow_numpy_conversion is None
+        assert config["args"].get("allow_numpy_conversion", False) is False
+        assert persistor.allow_numpy_conversion is False
+
+
+def test_builtin_pt_model_defaults_to_pytorch_exchange(tmp_path):
+    from nvflare.client.config import ExchangeFormat
+
+    script = tmp_path / "train.py"
+    script.write_text("# training script\n")
+    recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=1, train_script=str(script))
+    assert recipe.server_expected_format == ExchangeFormat.PYTORCH
+    recipe.export(str(tmp_path / "export"))
+    client = json.loads(next((tmp_path / "export").rglob("config_fed_client.json")).read_text())
+    assert client["executors"][0]["executor"]["args"]["server_expected_format"] == "pytorch"
+    server = json.loads(next((tmp_path / "export").rglob("config_fed_server.json")).read_text())
+    persistor = next(c for c in server["components"] if c["id"] == recipe._job.comp_ids["persistor_id"])
+    assert persistor["args"].get("allow_numpy_conversion", False) is False

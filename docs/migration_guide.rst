@@ -6,6 +6,25 @@ Migration Guide
 
 This guide covers API and configuration changes when upgrading between FLARE releases.
 
+Unreleased changes
+==================
+
+PyTorch-native persistence and FedAvg exchange
+---------------------------------------------
+
+``PTFileModelPersistor`` now defaults to ``allow_numpy_conversion=False`` and
+returns PyTorch tensors rather than NumPy arrays. This also preserves dtypes
+such as ``bfloat16`` instead of implicitly converting them for NumPy.
+
+Callers that require NumPy weights must pass ``allow_numpy_conversion=True``.
+The PyTorch ``FedAvgRecipe`` infers NumPy exchange from that explicit persistor
+setting when ``server_expected_format`` is omitted. Otherwise, its built-in
+PyTorch persistor now uses PyTorch exchange by default. To retain the previous
+NumPy recipe-created persistence and exchange, pass
+``server_expected_format=ExchangeFormat.NUMPY``. With a supplied persistor,
+explicit exchange settings do not change that persistor's conversion policy.
+Other custom persistor types retain the existing exchange fallback.
+
 Upgrading from 2.9 to 2.10
 ==========================
 

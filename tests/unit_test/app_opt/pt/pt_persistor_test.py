@@ -672,7 +672,7 @@ def test_pt_named_retrieval_observes_only_the_selected_file(tmp_path, model_audi
 
 
 @pytest.mark.parametrize("conversion", [None, True, False])
-def test_conversion_without_recipe_keeps_legacy_default(tmp_path, conversion):
+def test_conversion_without_recipe_preserves_tensors_by_default(tmp_path, conversion):
     import numpy as np
     import torch
 
@@ -686,4 +686,19 @@ def test_conversion_without_recipe_keeps_legacy_default(tmp_path, conversion):
         **({} if conversion is None else {"allow_numpy_conversion": conversion}),
     )
     weights = persistor.load_model(FLContext())["weights"]
-    assert isinstance(weights["weight"], torch.Tensor if conversion is False else np.ndarray)
+    assert isinstance(weights["weight"], np.ndarray if conversion is True else torch.Tensor)
+
+
+def test_default_conversion_preserves_bfloat16_checkpoint(tmp_path):
+    import torch
+
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "weights.pt"
+    original = torch.tensor([1.5], dtype=torch.bfloat16)
+    torch.save({"weight": original}, checkpoint)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint), load_device="cpu")
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], torch.Tensor)
+    assert weights["weight"].dtype == torch.bfloat16
+    torch.testing.assert_close(weights["weight"], original)

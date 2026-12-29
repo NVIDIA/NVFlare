@@ -706,7 +706,7 @@ def test_scatter_and_gather_keeps_checkpoint_on_all_zero_round(tmp_path):
 
 
 @pytest.mark.parametrize("recipe_cls", [FedAvgRecipe, FedProxRecipe])
-def test_recipe_composes_disk_components_and_preserves_memory_default(tmp_path, recipe_cls):
+def test_recipe_composes_disk_components_and_preserves_memory_mode(tmp_path, recipe_cls):
     initial = str(tmp_path / "initial.safetensors")
     save_file({"w": torch.ones(1)}, initial)
     recipe = recipe_cls(min_clients=2, train_script="train.py", initial_ckpt=initial, enable_disk_aggregation=True)
@@ -720,8 +720,15 @@ def test_recipe_composes_disk_components_and_preserves_memory_default(tmp_path, 
     normal = recipe_cls(min_clients=2, train_script="train.py", model=torch.nn.Linear(1, 1))
     assert normal.enable_disk_aggregation is False
     assert normal.aggregator is None
-    assert normal.server_expected_format == ExchangeFormat.NUMPY
+    assert normal.server_expected_format == ExchangeFormat.PYTORCH
     assert normal.enable_tensor_disk_offload is False
+    numpy_recipe = recipe_cls(
+        min_clients=2,
+        train_script="train.py",
+        model=torch.nn.Linear(1, 1),
+        server_expected_format=ExchangeFormat.NUMPY,
+    )
+    assert numpy_recipe.server_expected_format == ExchangeFormat.NUMPY
 
 
 @pytest.mark.parametrize("recipe_cls", [FedAvgRecipe, FedProxRecipe])

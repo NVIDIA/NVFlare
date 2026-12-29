@@ -68,16 +68,16 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             declares expected_data_kind, the declaration must match. Defaults to DataKind.WEIGHTS.
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3 -u".
-        server_expected_format (str): Parameter exchange format. When omitted, an explicit conversion
-            policy on a supplied PTFileModelPersistor selects NumPy or PyTorch exchange. Otherwise,
-            defaults to NumPy for in-memory aggregation and PyTorch for disk aggregation.
-            An explicit exchange format takes precedence. Disk aggregation rejects other formats.
+        server_expected_format (str): Parameter exchange format. Defaults to PyTorch for built-in
+            PyTorch persistence. A supplied PTFileModelPersistor with allow_numpy_conversion=True
+            selects NumPy when the format is omitted. Other custom persistors retain the NumPy
+            fallback. An explicit format takes precedence. Disk aggregation requires PyTorch.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
         model_persistor: Custom model persistor. If None, PTFileModelPersistor will be used.
-            For a supplied PTFileModelPersistor, an unspecified allow_numpy_conversion follows the
-            recipe's exchange format; explicit conversion settings are preserved.
+            A supplied PTFileModelPersistor preserves tensors by default; set allow_numpy_conversion=True
+            to request NumPy conversion. The recipe does not change the supplied persistor's policy.
         model_locator: Custom model locator. If None, PTFileModelLocator will be used.
         per_site_config: Deprecated constructor form. New code should call
             ``set_per_site_config(recipe, config)`` immediately after construction.
@@ -191,7 +191,9 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         elif server_expected_format is None:
             from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
-            if isinstance(model_persistor, PTFileModelPersistor) and model_persistor.allow_numpy_conversion is False:
+            if model_persistor is None or (
+                isinstance(model_persistor, PTFileModelPersistor) and not model_persistor.allow_numpy_conversion
+            ):
                 server_expected_format = ExchangeFormat.PYTORCH
             else:
                 server_expected_format = ExchangeFormat.NUMPY
@@ -249,13 +251,6 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
 
             ckpt_path = resolve_initial_ckpt(self.initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
             self.model_persistor = DiskFedAvgPersistor(ckpt_path)
-
-        from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
-
-        if isinstance(self.model_persistor, PTFileModelPersistor):
-            self.model_persistor = self.model_persistor.with_default_numpy_conversion(
-                self.server_expected_format != ExchangeFormat.PYTORCH
-            )
 
         persistor_id = setup_custom_persistor(job=job, model_persistor=self.model_persistor)
         if persistor_id:

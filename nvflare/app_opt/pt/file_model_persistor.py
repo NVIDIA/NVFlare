@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import copy
 import errno
 import json
 import os
@@ -49,7 +48,7 @@ class PTFileModelPersistor(ModelPersistor):
         source_ckpt_file_full_name: Optional[str] = None,
         filter_id: Optional[str] = None,
         load_weights_only: bool = True,
-        allow_numpy_conversion: Optional[bool] = None,
+        allow_numpy_conversion: bool = False,
         load_device: Optional[str] = None,
     ):
         """Persist pytorch-based model to/from file system.
@@ -109,10 +108,9 @@ class PTFileModelPersistor(ModelPersistor):
             load_weights_only: Indicates whether torch's unpickler should be restricted to loading only tensors, primitive types, dictionaries
                 and any types added via :func:`torch.serialization.add_safe_globals`. Defaults to True (safe mode). Set to False
                 for legacy checkpoints that require full unpickling (pre-PyTorch 2.6 behavior).
-            allow_numpy_conversion (bool, optional): If True, converts PyTorch tensors to NumPy arrays during
-                'load_model' and NumPy arrays to PyTorch tensors during 'save_model'. If omitted, a PyTorch
-                recipe can choose the default based on its exchange format. Outside a recipe, defaults to
-                enabling conversion. Explicit True or False values are preserved by the recipe.
+            allow_numpy_conversion (bool): If True, converts PyTorch tensors to NumPy arrays during
+                'load_model' and NumPy arrays to PyTorch tensors during 'save_model'. Defaults to False,
+                preserving PyTorch tensors without implicit NumPy conversion.
             load_device: Optional torch device for loading the initial checkpoint. Defaults to None, which loads on
                 cuda:0 when CUDA is available, otherwise cpu.
         Raises:
@@ -143,23 +141,9 @@ class PTFileModelPersistor(ModelPersistor):
         # Existence is validated at runtime in load_model() when the job executes.
 
     @property
-    def allow_numpy_conversion(self) -> Optional[bool]:
-        """Return the configured conversion policy, or None when it is unspecified."""
+    def allow_numpy_conversion(self) -> bool:
+        """Return whether NumPy conversion was requested; tensors are preserved by default."""
         return self._allow_numpy_conversion
-
-    def with_default_numpy_conversion(self, allow_numpy_conversion: bool) -> "PTFileModelPersistor":
-        """Return a persistor whose conversion policy is resolved.
-
-        Recipes register the result so that the resolved policy is included in the exported
-        job. An explicit constructor setting is preserved by returning this persistor. An
-        unspecified setting is resolved on a copy, so the caller can reuse this persistor in
-        a recipe with a different exchange format.
-        """
-        if self._allow_numpy_conversion is not None:
-            return self
-        resolved = copy.copy(self)
-        resolved._allow_numpy_conversion = allow_numpy_conversion
-        return resolved
 
     def _initialize(self, fl_ctx: FLContext):
         app_root = fl_ctx.get_prop(FLContextKey.APP_ROOT)
@@ -350,7 +334,7 @@ class PTFileModelPersistor(ModelPersistor):
         self.persistence_manager = PTModelPersistenceFormatManager(
             data,
             default_train_conf=self.default_train_conf,
-            allow_numpy_conversion=self._allow_numpy_conversion is not False,
+            allow_numpy_conversion=self._allow_numpy_conversion,
         )
         return self.persistence_manager.to_model_learnable(self.exclude_vars)
 
@@ -462,7 +446,7 @@ class PTFileModelPersistor(ModelPersistor):
             persistence_manager = PTModelPersistenceFormatManager(
                 data,
                 default_train_conf=self.default_train_conf,
-                allow_numpy_conversion=self._allow_numpy_conversion is not False,
+                allow_numpy_conversion=self._allow_numpy_conversion,
             )
             return persistence_manager.to_model_learnable(self.exclude_vars)
         except Exception:
