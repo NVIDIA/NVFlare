@@ -54,7 +54,7 @@ def lr_solver(X, y):
     return theta
 
 
-if __name__ == "__main__":
+def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -63,6 +63,7 @@ if __name__ == "__main__":
         default="custom",
         help=("which solver to use: custom (default) or sklearn " "LogisticRegression. The results are the same. "),
     )
+    parser.add_argument("--data_root", default=DATA_ROOT)
     args = parser.parse_args()
 
     print("using solver:", args.solver)
@@ -70,49 +71,53 @@ if __name__ == "__main__":
     print("loading training data.")
     train_X = np.concatenate(
         (
-            np.load(os.path.join(DATA_ROOT, "site-1.train.x.npy")),
-            np.load(os.path.join(DATA_ROOT, "site-2.train.x.npy")),
-            np.load(os.path.join(DATA_ROOT, "site-3.train.x.npy")),
-            np.load(os.path.join(DATA_ROOT, "site-4.train.x.npy")),
+            np.load(os.path.join(args.data_root, "site-1.train.x.npy")),
+            np.load(os.path.join(args.data_root, "site-2.train.x.npy")),
+            np.load(os.path.join(args.data_root, "site-3.train.x.npy")),
+            np.load(os.path.join(args.data_root, "site-4.train.x.npy")),
         )
     )
     train_y = np.concatenate(
         (
-            np.load(os.path.join(DATA_ROOT, "site-1.train.y.npy")),
-            np.load(os.path.join(DATA_ROOT, "site-2.train.y.npy")),
-            np.load(os.path.join(DATA_ROOT, "site-3.train.y.npy")),
-            np.load(os.path.join(DATA_ROOT, "site-4.train.y.npy")),
+            np.load(os.path.join(args.data_root, "site-1.train.y.npy")),
+            np.load(os.path.join(args.data_root, "site-2.train.y.npy")),
+            np.load(os.path.join(args.data_root, "site-3.train.y.npy")),
+            np.load(os.path.join(args.data_root, "site-4.train.y.npy")),
         )
     )
 
-if args.solver == "sklearn":
-    train_y = train_y.reshape(-1)
+    if args.solver == "sklearn":
+        train_y = train_y.reshape(-1)
 
-print("training data X loaded. shape:", train_X.shape)
-print("training data y loaded. shape:", train_y.shape)
-
-if args.solver == "sklearn":
-    clf = LogisticRegression(random_state=0, solver="newton-cholesky", verbose=1).fit(train_X, train_y)
-
-else:
-    theta = lr_solver(train_X, train_y)
-
-for site in range(4):
-
-    print("\nsite - {}".format(site + 1))
-    test_X = np.load(os.path.join(DATA_ROOT, "site-{}.test.x.npy".format(site + 1)))
-    test_y = np.load(os.path.join(DATA_ROOT, "site-{}.test.y.npy".format(site + 1)))
-    test_y = test_y.reshape(-1)
-
-    print("validation set n_samples: ", test_X.shape[0])
+    print("training data X loaded. shape:", train_X.shape)
+    print("training data y loaded. shape:", train_y.shape)
 
     if args.solver == "sklearn":
-        proba = clf.predict_proba(test_X)
-        proba = proba[:, 1]
+        clf = LogisticRegression(random_state=0, solver="newton-cholesky", verbose=1).fit(train_X, train_y)
 
     else:
-        test_X = np.concatenate((np.ones((test_X.shape[0], 1)), test_X), axis=1)
-        proba = sigmoid(np.dot(test_X, theta))
+        theta = lr_solver(train_X, train_y)
 
-    print("accuracy:", accuracy_score(test_y, proba.round()))
-    print("precision:", precision_score(test_y, proba.round()))
+    for site in range(4):
+
+        print("\nsite - {}".format(site + 1))
+        test_X = np.load(os.path.join(args.data_root, "site-{}.test.x.npy".format(site + 1)))
+        test_y = np.load(os.path.join(args.data_root, "site-{}.test.y.npy".format(site + 1)))
+        test_y = test_y.reshape(-1)
+
+        print("validation set n_samples: ", test_X.shape[0])
+
+        if args.solver == "sklearn":
+            proba = clf.predict_proba(test_X)
+            proba = proba[:, 1]
+
+        else:
+            test_X = np.concatenate((np.ones((test_X.shape[0], 1)), test_X), axis=1)
+            proba = sigmoid(np.dot(test_X, theta))
+
+        print("accuracy:", accuracy_score(test_y, proba.round()))
+        print("precision:", precision_score(test_y, proba.round()))
+
+
+if __name__ == "__main__":
+    main()

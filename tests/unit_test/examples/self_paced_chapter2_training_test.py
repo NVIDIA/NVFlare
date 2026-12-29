@@ -1,0 +1,132 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import importlib.util
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+APPLICATIONS = (
+    Path(__file__).resolve().parents[3]
+    / "examples/tutorials/self-paced-training/part-1_federated_learning_introduction"
+    / "chapter-2_develop_federated_learning_applications"
+)
+
+
+def load_module(relative_path):
+    spec = importlib.util.spec_from_file_location("course_training_example", APPLICATIONS / relative_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("mode,rounds,epochs,samples", [("quick", 2, 1, 1000), ("train", 10, 3, 0)])
+def test_lightning_run_modes_configure_distinct_training_budgets(monkeypatch, mode, rounds, epochs, samples, capsys):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "model", Mock())
+    job = load_module("02.2_convert_torch_lightning_to_federated_learning/code/job.py")
+    recipe = Mock()
+    monkeypatch.setattr(job, "FedAvgRecipe", recipe)
+    monkeypatch.setattr(job, "SimEnv", Mock())
+    monkeypatch.setattr(sys, "argv", ["job.py", "--mode", mode])
+    job.main()
+    kwargs = recipe.call_args.kwargs
+    assert kwargs["num_rounds"] == rounds
+    assert f"--local_epochs {epochs}" in kwargs["train_args"]
+    assert f"--max_samples {samples}" in kwargs["train_args"]
+    assert ("Quick communication check" if mode == "quick" else "Longer training experiment") in capsys.readouterr().out
+
+
+def test_lightning_training_budget_can_be_overridden(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "model", Mock())
+    job = load_module("02.2_convert_torch_lightning_to_federated_learning/code/job.py")
+    recipe = Mock()
+    monkeypatch.setattr(job, "FedAvgRecipe", recipe)
+    monkeypatch.setattr(job, "SimEnv", Mock())
+    monkeypatch.setattr(
+        sys, "argv", ["job.py", "--mode", "train", "--num_rounds", "3", "--local_epochs", "2", "--max_samples", "200"]
+    )
+    job.main()
+    assert recipe.call_args.kwargs["num_rounds"] == 3
+    assert recipe.call_args.kwargs["train_args"] == "--num_clients 2 --local_epochs 2 --max_samples 200"
+
+
+@pytest.mark.parametrize("argument,value", [("--num_rounds", "0"), ("--local_epochs", "0"), ("--max_samples", "-1")])
+def test_lightning_invalid_training_budget_fails_before_launch(monkeypatch, argument, value):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "model", Mock())
+    job = load_module("02.2_convert_torch_lightning_to_federated_learning/code/job.py")
+    recipe = Mock()
+    monkeypatch.setattr(job, "FedAvgRecipe", recipe)
+    monkeypatch.setattr(sys, "argv", ["job.py", argument, value])
+    with pytest.raises(SystemExit) as error:
+        job.main()
+    assert error.value.code == 2
+    recipe.assert_not_called()
+
+
+@pytest.mark.parametrize("limit,train_size,validation_size", [(20, 16, 4), (0, 20, 5)])
+def test_lightning_sample_limit_reaches_data_split(monkeypatch, limit, train_size, validation_size):
+    import sys
+
+    pytest.importorskip("pytorch_lightning")
+    monkeypatch.setitem(sys.modules, "model", Mock())
+    client = load_module("02.2_convert_torch_lightning_to_federated_learning/code/client.py")
+    monkeypatch.setattr(client.torchvision.datasets, "CIFAR10", lambda **kwargs: list(range(100)))
+    data = client.CIFAR10DataModule(0, 4, max_samples=limit)
+    data.setup("fit")
+    assert len(data.cifar_train) == train_size
+    assert len(data.cifar_val) == validation_size
+
+
+def test_final_logistic_regression_comparison_uses_the_saved_weights(monkeypatch, tmp_path):
+    import sys
+
+    import numpy as np
+
+    folder = "02.4_convert_machine_learning_to_federated_learning/02.4.1_convert_logistic_regression_to_federated_learning/code"
+    baseline = load_module(folder + "/train_centralized.py")
+    monkeypatch.setitem(sys.modules, "train_centralized", baseline)
+    evaluation = load_module(folder + "/evaluate.py")
+    x = np.array([[-2.0], [-1.0], [1.0], [2.0]])
+    y = np.array([[0], [0], [1], [1]])
+    for site in range(1, 5):
+        for split in ("train", "test"):
+            np.save(tmp_path / f"site-{site}.{split}.x.npy", x)
+            np.save(tmp_path / f"site-{site}.{split}.y.npy", y)
+    path = tmp_path / "weights.npy"
+    np.save(path, [[0.0], [1.0]])
+    rows = evaluation.compare_models(tmp_path, path)
+    assert [row["hospital"] for row in rows] == list(evaluation.HOSPITALS)
+    assert all(row["samples"] == 4 and row["final_federated_accuracy"] == 1.0 for row in rows)
+    assert all(row["centralized_accuracy"] == 1.0 for row in rows)
+    np.save(path, [[0.0], [-1.0]])
+    rows = evaluation.compare_models(tmp_path, path)
+    assert all(row["final_federated_accuracy"] == 0.0 and row["centralized_accuracy"] == 1.0 for row in rows)
+
+
+def test_final_model_comparison_is_an_executable_checked_notebook_step():
+    path = next(APPLICATIONS.glob("02.4*/02.4.1*/convert_logistic_regression_to_fl.ipynb"))
+    notebook = json.loads(path.read_text())
+    comparison = next(cell for cell in notebook["cells"] if cell.get("id") == "final-model-comparison")
+    source = "".join(comparison["source"])
+    assert "!python evaluate.py --model_path " in source
+    assert "models/weights.npy" in source
+    assert 'assert _exit_code == 0, "Command failed; see the output above."' in source
