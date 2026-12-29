@@ -127,7 +127,8 @@ class FedAvgRecipeWithHE(Recipe):
             declares expected_data_kind, the declaration must match. Defaults to DataKind.WEIGHTS.
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3".
-        server_expected_format (str): What format to exchange the parameters between server and client.
+        server_expected_format (str): Defaults to NumPy for the HE filters and server updates.
+            The training script receives PyTorch tensors.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
@@ -262,6 +263,7 @@ class FedAvgRecipeWithHE(Recipe):
                 model=self.model,
                 source_ckpt_file_full_name=ckpt_path,
                 filter_id="model_serialize_filter",
+                allow_numpy_conversion=True,
             )
             pt_model = PTModel(model=self.model, persistor=model_persistor)
             job.comp_ids.update(job.to_server(pt_model))

@@ -1652,3 +1652,22 @@ def test_builtin_pt_model_defaults_to_pytorch_exchange(tmp_path):
     server = json.loads(next((tmp_path / "export").rglob("config_fed_server.json")).read_text())
     persistor = next(c for c in server["components"] if c["id"] == recipe._job.comp_ids["persistor_id"])
     assert persistor["args"].get("allow_numpy_conversion", False) is False
+
+
+def test_fedavg_he_loads_numpy_weights_for_pytorch_clients(tmp_path):
+    pytest.importorskip("tenseal")
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_opt.pt.recipes.fedavg_he import FedAvgRecipeWithHE
+
+    script = tmp_path / "train.py"
+    script.write_text("# training script\n")
+    model = nn.Linear(2, 1)
+    recipe = FedAvgRecipeWithHE(model=model, min_clients=2, train_script=str(script))
+    executor = get_client_executor(recipe, ALL_SITES)
+    assert executor._params_exchange_format == ExchangeFormat.PYTORCH
+    assert executor._server_expected_format == ExchangeFormat.NUMPY
+
+    persistor = get_server_component(recipe, recipe._job.comp_ids["persistor_id"])
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], np.ndarray)
+    np.testing.assert_array_equal(weights["weight"], model.weight.detach().numpy())
