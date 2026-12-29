@@ -499,3 +499,21 @@ class TestKubernetesStudyPart:
         job_file.write_bytes(extract_study_config(str(site), "oncology"))
         with pytest.raises(DatasetConfigError, match="site's dataset configuration is invalid"):
             load_study_config(str(job_file), "oncology", missing_ok=False)
+
+    def test_a_dangling_site_link_fails_closed(self, tmp_path):
+        site_file = tmp_path / "datasets.yaml"
+        site_file.symlink_to(tmp_path / "unmounted.yaml")
+        with pytest.raises(DatasetConfigError, match="cannot read"):
+            load_study_config(str(site_file), "oncology", missing_ok=True)
+        part = tmp_path / "part.yaml"
+        part.write_bytes(extract_study_config(str(site_file), "oncology"))
+        with pytest.raises(DatasetConfigError):
+            load_study_config(str(part), "oncology", missing_ok=True)
+
+
+@pytest.mark.parametrize("value", ["2024-02-30", "!!int foo", "[" * 5000])
+def test_unconstructible_yaml_value_is_a_config_error(tmp_path, value):
+    path = tmp_path / "datasets.yaml"
+    path.write_text(f"format_version: 1\nstudies: {{}}\nsince: {value}\n")
+    with pytest.raises(DatasetConfigError, match="not valid YAML"):
+        load_study_config(str(path), "oncology", missing_ok=False)

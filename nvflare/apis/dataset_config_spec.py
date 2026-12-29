@@ -59,7 +59,7 @@ class DatasetConfig:
     usage: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # read-only: component -> its rules
 
     def usage_rules(self, component: str) -> Mapping[str, Any] | None:
-        """This dataset's rules for one component, e.g. "catalog"; None when it has none."""
+        """This dataset's rules for one component, e.g. "training"; None when it has none."""
         return self.usage.get(component)
 
 
