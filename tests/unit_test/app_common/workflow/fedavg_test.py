@@ -1140,9 +1140,35 @@ class TestFedAvgAggregation:
         ],
     )
     def test_aggregate_fn_drops_key_reported_only_as_non_finite(self, values):
-        """aggregate_fn leaves out a key that no client reported with a finite value."""
+        """aggregate_fn leaves out a key that no client reported with a finite value and lists it in the meta."""
         results = [self._client_result(c, {"accuracy": v, "loss": 0.5}) for c, v in zip(("site-1", "site-2"), values)]
-        assert BaseFedAvg.aggregate_fn(results).metrics == {"loss": 0.5}
+        aggr_result = BaseFedAvg.aggregate_fn(results)
+        assert aggr_result.metrics == {"loss": 0.5}
+        assert aggr_result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["accuracy"]
+
+    @pytest.mark.parametrize(
+        "metrics_1, metrics_2, expected_metrics, expected_keys",
+        [
+            pytest.param({"accuracy": math.inf}, {"accuracy": math.nan}, None, ["accuracy"], id="no-metric-left"),
+            pytest.param({"accuracy": math.inf}, {"accuracy": 0.5}, {"accuracy": 0.5}, None, id="finite-elsewhere"),
+            pytest.param({"accuracy": math.inf}, None, None, None, id="metrics-disabled-by-other-client"),
+        ],
+    )
+    def test_aggregate_fn_lists_only_keys_without_finite_value(
+        self, metrics_1, metrics_2, expected_metrics, expected_keys
+    ):
+        """As in FedAvg, the meta is set only when metrics were aggregated and a key has no finite value."""
+        results = [self._client_result("site-1", metrics_1), self._client_result("site-2", metrics_2)]
+        aggr_result = BaseFedAvg.aggregate_fn(results)
+        assert aggr_result.metrics == expected_metrics
+        assert aggr_result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == expected_keys
+
+    def test_non_finite_keys_of_different_types_are_recorded(self):
+        """Metric keys may mix types, such as an overall score and per-class scores keyed by class index."""
+        metrics = {"acc": math.nan, 0: math.nan, "loss": 0.5}
+        aggr_result = BaseFedAvg.aggregate_fn([self._client_result("site-1", metrics)])
+        assert aggr_result.metrics == {"loss": 0.5}
+        assert aggr_result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == [0, "acc"]
 
     def test_aggregate_fl_model_metrics_warns_about_skipped_non_finite_values(self, caplog):
         """Test the shared metric helper used by aggregate_fn, Scaffold and LR FedAvg warns when it skips NaN/inf."""

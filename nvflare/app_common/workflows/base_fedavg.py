@@ -27,6 +27,7 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     compute_key_match_stats,
     filter_aggregatable_metrics,
     record_non_finite_metrics,
+    set_non_finite_metric_keys,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -233,15 +234,18 @@ def accumulate_fedavg_result(
     return True
 
 
-def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, Any]]:
+def _aggregate_fl_model_metrics(
+    results: List[FLModel], meta: Optional[Dict[str, Any]] = None
+) -> Optional[Dict[str, Any]]:
     """Aggregate FLModel metrics across results with FedAvg-compatible semantics.
 
     Metrics are weighted averages of client metric values. For non-linear metrics
     such as AUROC, this is not the same as computing the metric from pooled
     predictions across all clients. Non-finite values are skipped with one warning per client and key.
+    When meta is given, keys left without a finite value are listed in it (see set_non_finite_metric_keys).
     """
     aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
-    warned = set()
+    round_non_finite, warned = set(), set()
     for _result in results:
         if _is_zero_step_result(_result):
             continue
@@ -249,8 +253,7 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
             return None
         client, non_finite_keys = _get_client_name(_result), set()
         aggregatable = filter_aggregatable_metrics(_result.metrics, non_finite_keys=non_finite_keys)
-        # Warn only: this path sets no NON_FINITE_METRIC_KEYS meta.
-        record_non_finite_metrics(_logger.warning, client, non_finite_keys, set(), warned)
+        record_non_finite_metrics(_logger.warning, client, non_finite_keys, round_non_finite, warned)
         if aggregatable:
             aggr_metrics_helper.add(
                 data=aggregatable,
@@ -260,6 +263,8 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
             )
 
     aggr_metrics = aggr_metrics_helper.get_result()
+    if meta is not None:
+        set_non_finite_metric_keys(meta, round_non_finite, aggr_metrics)
     return aggr_metrics or None
 
 
@@ -379,17 +384,18 @@ class BaseFedAvg(ModelController):
             )
 
         aggr_params = aggr_helper.get_result()
-        aggr_metrics = _aggregate_fl_model_metrics(results)
+        meta = {
+            "nr_aggregated": len(results),
+            "current_round": results[0].current_round,
+            AppConstants.METRICS_AGGREGATION_INFO: make_fedavg_metrics_aggregation_info(),
+        }
+        aggr_metrics = _aggregate_fl_model_metrics(results, meta)
 
         aggr_result = FLModel(
             params=aggr_params,
             params_type=results[0].params_type,
             metrics=aggr_metrics,
-            meta={
-                "nr_aggregated": len(results),
-                "current_round": results[0].current_round,
-                AppConstants.METRICS_AGGREGATION_INFO: make_fedavg_metrics_aggregation_info(),
-            },
+            meta=meta,
         )
         return aggr_result
 
