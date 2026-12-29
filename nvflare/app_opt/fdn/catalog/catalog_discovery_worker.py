@@ -48,6 +48,9 @@ def run_catalog_discovery(dataset, secret, budget, *, site, abort_signal=None):
         keys = ("token",)
     elif dataset.options.get("metadata_source") in ("host", "uri"):
         keys = dataset.secret_keys
+    if dataset.type == "unity-catalog":
+        # The importer passes a token without naming the method; ambient OAuth settings would make the SDK refuse it.
+        env["DATABRICKS_AUTH_TYPE"] = "pat"
 
     budget.remaining()
     request = {
@@ -88,7 +91,10 @@ def run_catalog_discovery(dataset, secret, budget, *, site, abort_signal=None):
             ) as proc,
             ThreadPoolExecutor(max_workers=1) as io,
         ):
-            budget.calls_left = 0  # restore the unused grant only after a complete reply
+            calls_granted, budget.calls_left = (
+                budget.calls_left,
+                0,
+            )  # restore the unused grant only after a complete reply
             try:
                 # Keep a single pipe exchange, including writes larger than the pipe buffer.
                 # The task thread can cancel even while the I/O thread is writing the request.
@@ -107,13 +113,24 @@ def run_catalog_discovery(dataset, secret, budget, *, site, abort_signal=None):
                 proc.wait()
 
     if proc.returncode or len(output) > MAX_CONTRACT_BYTES + 1024:
-        raise CatalogSourceError("catalog worker failed")
+        # The worker ended without reporting its use. Charge one call so that the next dataset can still be read.
+        budget.calls_left = calls_granted - 1
+        raise CatalogSourceError(f"catalog worker failed (exit code {proc.returncode})")
     reply = json.loads(output)
     budget.calls_left = reply["calls_left"]
     if "contract" not in reply:
-        raise CatalogSourceError("source discovery failed", budget=reply["budget_exceeded"])
+        raise CatalogSourceError(reply["reason"], budget=reply["budget_exceeded"])
     budget.remaining()
     return reply["contract"]
+
+
+def _safe_reason(exc):
+    """Describe a failure for the site's log without source text, which driver messages can contain."""
+    if isinstance(exc, CatalogSourceError):
+        return str(exc)
+    if isinstance(exc, ImportError) and exc.name:
+        return f"{type(exc).__name__}: {exc.name}"
+    return type(exc).__name__
 
 
 def main():
@@ -134,7 +151,10 @@ def main():
             )
             reply = {"contract": contract}
         except Exception as exc:
-            reply = {"budget_exceeded": isinstance(exc, CatalogSourceError) and exc.budget}
+            reply = {
+                "reason": _safe_reason(exc),
+                "budget_exceeded": isinstance(exc, CatalogSourceError) and exc.budget,
+            }
         reply["calls_left"] = budget.calls_left
         reply_stream.write(json.dumps(reply, ensure_ascii=False, allow_nan=False).encode())
 

@@ -123,8 +123,9 @@ class CatalogExecutor(Executor):
                 budget.records_left -= records
                 catalogs.append(entry)
             except CatalogSourceError as e:
+                self.log_warning(fl_ctx, f"catalog read failed for dataset '{name}': {e}")
                 (skipped if e.budget else unavailable).append(name)
             except Exception as e:
-                self.log_warning(fl_ctx, f"catalog read failed for a dataset: {type(e).__name__}")
+                self.log_warning(fl_ctx, f"catalog read failed for dataset '{name}': {type(e).__name__}")
                 unavailable.append(name)
         return build_result(ResultStatus.OK, catalogs=catalogs, unavailable=unavailable, skipped=skipped)

@@ -14,6 +14,7 @@
 
 """Adapt site-owned source settings to Data Contract CLI's ODCS importers."""
 
+import re
 import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
@@ -26,6 +27,11 @@ from nvflare.app_common.fdn.catalog.site.source_error import CatalogSourceError
 from nvflare.app_opt.fdn.catalog._metadata import local_path, selection
 from nvflare.app_opt.fdn.catalog._parquet_files import table_files
 
+# ENUM and SET types carry their labels, which can be values copied from the data.
+_TYPE_LABELS = re.compile(r"\b(ENUM|SET)\s*\(\s*'(?:[^']|'')*'(?:\s*,\s*'(?:[^']|'')*')*\s*\)", re.IGNORECASE)
+# The form ODCS accepts for a "table.column" relationship target.
+_ODCS_REFERENCE = re.compile(r"[A-Za-z_][A-Za-z0-9_\-]*(\.[A-Za-z_][A-Za-z0-9_\-]*)+")
+
 
 def _structure(element):
     """Keep structural ODCS fields at every level, including keys on nested properties."""
@@ -34,6 +40,8 @@ def _structure(element):
         for key in ("id", "name", "physicalType", "logicalType", "required", "primaryKey", "primaryKeyPosition")
         if key in element
     }
+    if isinstance(result.get("physicalType"), str):
+        result["physicalType"] = _TYPE_LABELS.sub(r"\1", result["physicalType"])
     # The Parquet importer stores DECIMAL parameters as numeric ODCS custom properties.
     if result.get("physicalType") == "DECIMAL":
         params = {p["property"]: p.get("value") for p in element.get("customProperties", [])}
@@ -149,6 +157,8 @@ def _unity(dataset, secret, budget):
 
 
 def _parquet(dataset, budget):
+    import pyarrow
+    from datacontract.imports.parquet_importer import map_pyarrow_field_to_property
     from pyarrow import parquet
 
     selection(dataset.options, ())
@@ -163,6 +173,15 @@ def _parquet(dataset, budget):
                 if not schema.equals(parquet.read_schema(path), check_metadata=False):
                     raise CatalogSourceError("inconsistent Parquet part schemas")
         (table,) = _import_objects(budget, "parquet", str(parts[0]))
+        encoded = [p for p in table.get("properties", []) if p.get("physicalType") == "MAP" and "map" not in p]
+        if encoded:
+            # The importer reports dictionary encoding, e.g. a pandas categorical, as a map. Publish the value type.
+            budget.request()
+            schema = parquet.read_schema(parts[0])
+            for prop in encoded:
+                value = pyarrow.field(prop["name"], schema.field(prop["name"]).type.value_type)
+                native = map_pyarrow_field_to_property(value, prop["name"])
+                prop.update(_structure(native.model_dump(mode="json", by_alias=True, exclude_none=True)))
         table["name"] = name
         objects.append(table)
     return objects
@@ -170,6 +189,8 @@ def _parquet(dataset, budget):
 
 def _database_file(dataset, budget):
     """The upstream SQL importer reads DDL. Extract definitions from the read-only file catalog."""
+    from datacontract.imports.sql_importer import map_type_from_sql
+
     options = selection(dataset.options, {"schema", "tables"})
     schema = options.get("schema", "main")
     path = local_path(dataset).resolve(strict=True)
@@ -185,7 +206,7 @@ def _database_file(dataset, budget):
                 raise CatalogSourceError("requested DuckDB schema unavailable")
             budget.request()
             columns = db.execute(
-                "SELECT table_name, column_name FROM duckdb_columns() WHERE database_name=current_database() AND schema_name=? ORDER BY table_name, column_index",
+                "SELECT table_name, column_name, NULL FROM duckdb_columns() WHERE database_name=current_database() AND schema_name=? ORDER BY table_name, column_index",
                 [schema],
             ).fetchall()
             budget.request()
@@ -210,7 +231,7 @@ def _database_file(dataset, budget):
                 budget.request()
                 columns.extend(
                     db.execute(
-                        "SELECT s.name, c.name FROM sqlite_schema s CROSS JOIN pragma_table_xinfo(s.name, 'main') c "
+                        "SELECT s.name, c.name, c.type FROM sqlite_schema s CROSS JOIN pragma_table_xinfo(s.name, 'main') c "
                         f"WHERE s.type='table' AND s.name IN ({placeholders}) AND c.hidden != 1 ORDER BY s.name, c.cid",
                         batch,
                     )
@@ -230,13 +251,24 @@ def _database_file(dataset, budget):
     if {obj["name"] for obj in objects} != set(names):
         raise CatalogSourceError("SQL importer did not return all requested tables")
     expected_columns = {name: [] for name in names}
-    for table_name, column_name in columns:
+    native_types = {}
+    for table_name, column_name, native_type in columns:
         if table_name in expected_columns:
             expected_columns[table_name].append(column_name)
+            native_types[table_name, column_name] = native_type
     for obj in objects:
         if [p["name"] for p in obj.get("properties", [])] != expected_columns[obj["name"]]:
             raise CatalogSourceError("SQL importer returned an incomplete table schema")
-    # The DDL of a selected table can reference a table outside the publication scope.
+        for prop in obj.get("properties", []):
+            # The importer rewrites SQLite types, e.g. BOOLEAN as INTEGER. Publish the declared type.
+            declared = native_types[obj["name"], prop["name"]]
+            if declared:
+                prop["physicalType"] = declared
+                prop["logicalType"] = map_type_from_sql(declared)[0]
+                if prop["logicalType"] is None:
+                    del prop["logicalType"]
+    # The DDL of a selected table can reference a table outside the publication scope. ODCS also cannot
+    # express a reference to a name with, e.g., a space; omit that link instead of losing the dataset.
     targets = {f"{obj['name']}.{col['name']}" for obj in objects for col in obj.get("properties", [])}
     for obj in objects:
         for col in obj.get("properties", []):
@@ -244,7 +276,10 @@ def _database_file(dataset, budget):
                 col["relationships"] = [
                     rel
                     for rel in col["relationships"]
-                    if all(ref in targets for ref in (rel["to"] if isinstance(rel["to"], list) else [rel["to"]]))
+                    if all(
+                        ref in targets and _ODCS_REFERENCE.fullmatch(ref)
+                        for ref in (rel["to"] if isinstance(rel["to"], list) else [rel["to"]])
+                    )
                 ]
     return objects
 

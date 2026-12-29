@@ -145,15 +145,12 @@ def build_result(
     return result
 
 
-def _selected_names(value, wanted: tuple[str, ...] | None) -> list[str]:
+def _selected_names(value, wanted: frozenset[str] | None) -> dict[str, None]:
     """Valid, selected, unique names in order; anything else is dropped."""
     if not isinstance(value, list):
-        return []
-    out = []
-    for name in value:
-        if is_valid_dataset_name(name) and (wanted is None or name in wanted) and name not in out:
-            out.append(name)
-    return out
+        return {}
+    # A site can send millions of names, so membership must not scan a list.
+    return dict.fromkeys(n for n in value if is_valid_dataset_name(n) and (wanted is None or n in wanted))
 
 
 def _enum_or_none(enum_cls, value):
@@ -191,8 +188,9 @@ def parse_result(d: dict, wanted: tuple[str, ...] | None, limits: ReadLimits) ->
     except (TypeError, ValueError, RecursionError):
         return ParsedResult(reason_code=ReasonCode.INTERNAL)
     status = _enum_or_none(ResultStatus, d.get("status")) or ResultStatus.FAILED
+    wanted = None if wanted is None else frozenset(wanted)
     unavailable = _selected_names(d.get("unavailable"), wanted)
-    skipped = [n for n in _selected_names(d.get("skipped"), wanted) if n not in unavailable]
+    skipped = {n: None for n in _selected_names(d.get("skipped"), wanted) if n not in unavailable}
     catalogs = []
     if status == ResultStatus.OK:
         names = [e.get("dataset") if isinstance(e, dict) else None for e in entries]
@@ -208,13 +206,12 @@ def parse_result(d: dict, wanted: tuple[str, ...] | None, limits: ReadLimits) ->
                     raise ValueError("dataset appears more than once")
                 records = check_contract(entry["contract"])
                 if records > remaining:
-                    skipped.append(name)
+                    skipped[name] = None
                     continue
                 remaining -= records
                 catalogs.append({"dataset": name, "contract": entry["contract"]})
             except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-                if name not in unavailable:
-                    unavailable.append(name)
+                unavailable[name] = None
     return ParsedResult(
         status=status,
         reason_code=_enum_or_none(ReasonCode, d.get("reason_code")),

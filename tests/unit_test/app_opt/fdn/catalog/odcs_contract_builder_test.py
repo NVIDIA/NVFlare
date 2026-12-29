@@ -322,3 +322,116 @@ def test_read_deadline_reaps_postgres_worker(monkeypatch):
     assert 0 < proc.communicate.call_args.kwargs["timeout"] <= LIMITS.max_duration_s
     proc.kill.assert_called_once()
     proc.wait.assert_called_once()
+
+
+def _published_types(contract):
+    return {p["name"]: (p.get("physicalType"), p.get("logicalType")) for p in contract["schema"][0]["properties"]}
+
+
+def test_duckdb_enum_labels_stay_at_the_site(tmp_path):
+    pytest.importorskip("datacontract")
+    duckdb = pytest.importorskip("duckdb")
+    path = tmp_path / "study.duckdb"
+    with duckdb.connect(str(path)) as db:
+        db.execute("CREATE TYPE dx_t AS ENUM ('HIV+', 'O''Neil, (Jane)')")
+        db.execute("CREATE TABLE visits (id INTEGER, dx dx_t, history STRUCT(dx dx_t, year INTEGER), all_dx dx_t[])")
+    dataset, secret = dataset_config(path=path, type_="duckdb")
+    contract = build_odcs_contract(dataset, secret, ReadBudget(LIMITS), site="one")
+    text = json.dumps(contract)
+    assert "HIV" not in text and "Neil" not in text and "Jane" not in text
+    types = _published_types(contract)
+    assert types["dx"][0] == "ENUM"
+    assert "ENUM" in types["history"][0] and "year" in types["history"][0]
+
+
+def test_sqlite_publishes_declared_types(tmp_path):
+    import sqlite3
+
+    pytest.importorskip("datacontract")
+    path = tmp_path / "study.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE p (a BOOLEAN, b DECIMAL(10,2), c VARCHAR(20), d DOUBLE, e BIGINT)")
+    dataset, secret = dataset_config(path=path, type_="sql")
+    contract = build_odcs_contract(dataset, secret, ReadBudget(LIMITS), site="one")
+    assert _published_types(contract) == {
+        "a": ("BOOLEAN", "boolean"),
+        "b": ("DECIMAL(10,2)", "number"),
+        "c": ("VARCHAR(20)", "string"),
+        "d": ("DOUBLE", "number"),
+        "e": ("BIGINT", "integer"),
+    }
+
+
+def test_foreign_key_that_odcs_cannot_express_does_not_lose_the_dataset(tmp_path):
+    import sqlite3
+
+    pytest.importorskip("datacontract")
+    path = tmp_path / "study.db"
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE p ("patient id" INTEGER PRIMARY KEY)')
+        db.execute("CREATE TABLE sites (id INTEGER PRIMARY KEY)")
+        db.execute('CREATE TABLE v (x INTEGER REFERENCES p("patient id"), site INTEGER REFERENCES sites(id))')
+    dataset, secret = dataset_config(path=path, type_="sql")
+    tables = {t["name"]: t for t in build_odcs_contract(dataset, secret, ReadBudget(LIMITS), site="one")["schema"]}
+    assert set(tables) == {"p", "sites", "v"}
+    x, site = tables["v"]["properties"]
+    assert not x.get("relationships")
+    assert [rel["to"] for rel in site["relationships"]] == ["sites.id"]
+
+
+def test_parquet_dictionary_encoding_is_published_as_the_value_type(tmp_path):
+    pytest.importorskip("datacontract")
+    arrow = pytest.importorskip("pyarrow")
+    parquet = pytest.importorskip("pyarrow.parquet")
+
+    columns = {
+        "sex": arrow.array(["F", "M"]).dictionary_encode(),
+        "tags": arrow.array([[("a", 1)], []], type=arrow.map_(arrow.string(), arrow.int64())),
+    }
+    parquet.write_table(arrow.table(columns), tmp_path / "patients.parquet")
+    dataset, secret = dataset_config(path=tmp_path)
+    contract = build_odcs_contract(dataset, secret, ReadBudget(LIMITS), site="one")
+    assert _published_types(contract) == {"sex": ("STRING", "string"), "tags": ("MAP", "map")}
+
+
+def _worker_process(monkeypatch, returncode, output=b""):
+    from unittest.mock import MagicMock
+
+    from nvflare.app_opt.fdn.catalog import catalog_discovery_worker
+
+    proc = MagicMock(returncode=returncode)
+    proc.__enter__.return_value = proc
+    proc.communicate.return_value = (output, None)
+    start = MagicMock(return_value=proc)
+    monkeypatch.setattr(catalog_discovery_worker.subprocess, "Popen", start)
+    return catalog_discovery_worker.run_catalog_discovery, start
+
+
+def test_worker_crash_leaves_calls_for_the_next_dataset(monkeypatch):
+    from nvflare.app_common.fdn.catalog.site.source_error import CatalogSourceError
+
+    run, _ = _worker_process(monkeypatch, returncode=-9)
+    ds, _ = dataset_config(type_="duckdb", path="study.duckdb")
+    budget = ReadBudget(LIMITS)
+    with pytest.raises(CatalogSourceError, match="exit code -9") as err:
+        run(ds, None, budget, site="one")
+    assert not err.value.budget
+    assert budget.calls_left == LIMITS.max_calls - 1
+
+
+def test_unity_catalog_worker_ignores_ambient_oauth_selection(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "ambient")
+    run, start = _worker_process(monkeypatch, 0, json.dumps({"contract": {}, "calls_left": 1}).encode())
+    ds, _ = dataset_config(type_="unity-catalog", uri="https://uc.example", options={"catalog": "c", "schema": "s"})
+    run(ds, None, ReadBudget(LIMITS), site="one")
+    assert start.call_args.kwargs["env"]["DATABRICKS_AUTH_TYPE"] == "pat"
+
+
+def test_failure_reason_has_no_source_text():
+    from nvflare.app_common.fdn.catalog.site.source_error import CatalogSourceError
+    from nvflare.app_opt.fdn.catalog.catalog_discovery_worker import _safe_reason
+
+    assert _safe_reason(CatalogSourceError("requested table unavailable")) == "requested table unavailable"
+    assert _safe_reason(RuntimeError("password=x at /data/private")) == "RuntimeError"
+    missing = ModuleNotFoundError("No module named 'datacontract'", name="datacontract")
+    assert _safe_reason(missing) == "ModuleNotFoundError: datacontract"

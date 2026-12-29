@@ -21,6 +21,7 @@ from nvflare.app_common.fdn.catalog.common.payload import (
     ResultStatus,
     SiteEntry,
     SiteStatus,
+    _selected_names,
     build_catalog_results,
     build_result,
     build_task_payload,
@@ -136,6 +137,20 @@ class TestParseResult:
         result = build_result(ResultStatus.OK, catalogs=[contract_entry(dataset="a"), contract_entry(dataset="a")])
         parsed = parse_result(result, None, LIMITS)
         assert parsed.catalogs == () and parsed.unavailable == ("a",)
+
+    def test_long_name_lists_do_not_compare_every_pair(self):
+        class Name(str):
+            comparisons = 0
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                Name.comparisons += 1
+                return str.__eq__(self, other)
+
+        names = [Name(f"d{i}") for i in range(2000)]
+        assert list(_selected_names(names, None)) == names
+        assert list(_selected_names(names + names, frozenset(names))) == names
+        assert Name.comparisons < 50 * len(names)
 
     def test_lists_are_disjoint(self):
         result = build_result(ResultStatus.OK, catalogs=[contract_entry(dataset="a")], unavailable=["a"], skipped=["a"])
