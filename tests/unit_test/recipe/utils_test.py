@@ -929,3 +929,52 @@ class TestAddExperimentTracking:
         # The receiver keeps its default (federated) events.
         assert not hasattr(components["receiver"], "events")
         assert set(recipe._job._deploy_map) == {"server"}
+
+    @staticmethod
+    def _make_pt_recipe(kind, tmp_path):
+        torch = pytest.importorskip("torch")
+        from nvflare.app_opt.pt.recipes import CyclicRecipe, FedAvgRecipe, SwarmLearningRecipe
+
+        script = tmp_path / "client.py"
+        script.write_text("pass\n")
+        recipe_class = {"fedavg": FedAvgRecipe, "cyclic": CyclicRecipe, "swarm": SwarmLearningRecipe}[kind]
+        return recipe_class(
+            name=kind, model=torch.nn.Linear(2, 2), num_rounds=1, min_clients=2, train_script=str(script)
+        )
+
+    @staticmethod
+    def _export_and_count_converters(recipe, job_dir):
+        """Export the job and count the metric converters in each client app."""
+        recipe.export(str(job_dir))
+        counts = {}
+        for path in job_dir.rglob("config_fed_client.json"):
+            components = json.loads(path.read_text())["components"]
+            counts[path.parent.parent.name] = sum(c["path"].endswith(".ConvertToFedEvent") for c in components)
+        return counts
+
+    @pytest.mark.parametrize("kind", ["fedavg", "cyclic", "swarm"])
+    def test_tracking_streams_client_metrics_exactly_once(self, dummy_tracking, tmp_path, kind):
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe(kind, tmp_path)
+        add_experiment_tracking(recipe, dummy_tracking)
+
+        # A second converter would record every metric twice, including when the recipe is exported again.
+        assert list(self._export_and_count_converters(recipe, tmp_path / "first").values()) == [1]
+        assert list(self._export_and_count_converters(recipe, tmp_path / "second").values()) == [1]
+
+    def test_no_metric_streaming_without_tracking(self, tmp_path):
+        recipe = self._make_pt_recipe("cyclic", tmp_path)
+
+        assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
+
+    def test_tracking_covers_sites_configured_afterwards(self, dummy_tracking, tmp_path):
+        from nvflare.recipe.utils import add_experiment_tracking, set_per_site_config
+
+        recipe = self._make_pt_recipe("fedavg", tmp_path)
+        add_experiment_tracking(recipe, dummy_tracking)
+        set_per_site_config(recipe, {"site-1": {"train_args": "--a 1"}, "site-2": {"train_args": "--a 2"}})
+
+        counts = self._export_and_count_converters(recipe, tmp_path / "job")
+
+        assert counts == {"app_site-1": 1, "app_site-2": 1}

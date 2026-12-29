@@ -352,9 +352,7 @@ def add_experiment_tracking(
 ):
     """Add experiment tracking to a recipe.
 
-    Adds a tracking receiver to the server, which records the metrics that clients stream to it.
-    In-process training scripts need a ``ConvertToFedEvent`` client component to stream their metrics.
-    FedAvg-style recipes include it. Recipes built on a plain ``FedJob``, such as Cyclic and Swarm, do not.
+    Every client streams its metrics to the server, where a tracking receiver records them.
 
     Args:
         recipe: Recipe instance to augment with experiment tracking.
@@ -401,6 +399,7 @@ def add_experiment_tracking(
     receiver_class = getattr(module, TRACKING_REGISTRY[tracking_type]["receiver_class"])
 
     recipe._job.to_server(receiver_class(**tracking_config), "receiver")
+    recipe._stream_client_metrics = True
 
 
 def add_final_global_evaluation(

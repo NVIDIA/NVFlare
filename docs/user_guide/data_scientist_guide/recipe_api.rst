@@ -427,10 +427,9 @@ Shared helpers:
 Utility helpers:
 
 ``add_experiment_tracking(recipe, tracking_type, tracking_config=None)``
-   Record the metrics that clients stream to the server with TensorBoard,
-   MLflow, or Weights & Biases. In-process training scripts need a
-   ``ConvertToFedEvent`` client component to stream their metrics.
-   FedAvg-style recipes include it, but Cyclic and Swarm do not. For MLflow, omitting ``tracking_config`` uses
+   Stream metrics from every client to the server and record them there with
+   TensorBoard, MLflow, or Weights & Biases. This works the same way for all
+   recipes. For MLflow, omitting ``tracking_config`` uses
    local storage, names the experiment ``<recipe-name>-experiment``, and ends
    each run name with ``<recipe-name>-Server``. Keep tracking credentials
    in the server's environment or mounted secret files; never put them

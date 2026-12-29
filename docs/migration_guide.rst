@@ -93,8 +93,8 @@ Experiment Tracking Always Streams to the Server
 
 ``add_experiment_tracking()`` no longer accepts ``client_side``,
 ``server_side``, or ``clients``. Passing any of them raises ``TypeError``.
-It always adds the tracking receiver to the server, which was already the
-default:
+It always streams client metrics to the server and records them there, which was
+already the default:
 
 .. code-block:: python
 
@@ -102,6 +102,10 @@ default:
 
 Remove these arguments from your job scripts. Jobs that are already exported
 are not affected.
+
+This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did not
+send metrics from in-process training scripts, so the server recorded nothing.
+If those jobs already call this function, their metrics now leave each site.
 
 To record metrics at each site instead, do not call this function. Export the
 job and add a receiver to each client configuration, as described in
