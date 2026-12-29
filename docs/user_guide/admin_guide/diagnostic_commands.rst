@@ -32,6 +32,9 @@ NVIDIA FLARE's statistics system uses "pools" to organize different types of met
 
 Each pool has a name, type, and description. The system automatically creates pools for tracking message statistics, and applications can create custom pools for tracking domain-specific metrics.
 
+New pool base names cannot contain ``@`` because it separates the base name from the scope.
+When registering a custom pool, pass the scope separately using the ``scope`` argument.
+
 Configuring Statistics Pool Saving
 ===================================
 
@@ -250,6 +253,9 @@ The stats viewer provides the following commands:
 
 * ``help`` or ``?``: List available commands
 * ``bye``: Exit the stats viewer
+
+For saved summaries, including older ones, use the exact name from ``list_pools`` with ``show_pool``.
+Scopes are case sensitive, so ``telemetry@GPU`` and ``telemetry@gpu`` can refer to different pools.
 
 **Example Session:**
 
