@@ -22,6 +22,10 @@ from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.app_common.aggregators.weighted_aggregation_helper import (
+    AggregationValidationError,
+    validate_aggregation_weight,
+)
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.security.logging import secure_format_exception
@@ -204,8 +208,15 @@ class IntimeModelSelector(Widget):
             return False
         self._reset_stats()
         for site in evaluation["sites"]:
-            steps = site.get("meta", {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0)
-            weight = steps if self.weigh_by_local_iter else 1.0
+            weight = 1.0
+            steps = site.get("meta", {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND)
+            if self.weigh_by_local_iter and steps is not None:
+                try:
+                    weight = validate_aggregation_weight(steps, "Step count", allow_zero=True)
+                except AggregationValidationError as error:
+                    self._reset_stats()
+                    self.log_warning(fl_ctx, f"Final model selection skipped because of client {site['name']}: {error}")
+                    return False
             if not self._accumulate_metric(site.get("metrics"), site["name"], weight, fl_ctx):
                 self._reset_stats()
                 self.log_warning(fl_ctx, "Final model selection skipped because a client did not report the key metric")

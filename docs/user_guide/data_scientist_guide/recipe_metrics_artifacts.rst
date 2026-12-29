@@ -112,6 +112,14 @@ Best metric fields are optional. They are present only when a selector or
 workflow publishes explicit best-selection metadata. The writer does not infer a
 best round from metric values.
 
+``round_metrics_file`` is present only when round metrics were written.
+
+When a recipe enables ``evaluate_final_model``, ``final_model_evaluation``
+contains the evaluated ``model_round``, per-client metrics in ``sites``, the
+number of evaluated clients in ``site_count``, and the number of clients missing
+from ``sites`` in ``omitted_site_count``. Clients are omitted when their metrics
+do not fit the summary size limit or contain no reportable values.
+
 ``round_metrics.jsonl``
 -----------------------
 

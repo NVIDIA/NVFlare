@@ -193,6 +193,39 @@ def test_final_selection_honors_client_weights_and_rejects_partial_key_metrics()
     assert selector.best_raw_val_metric == pytest.approx(0.7)
 
 
+@pytest.mark.parametrize("steps", [-1, float("nan"), float("inf"), "bad", True])
+def test_final_selection_rejects_invalid_step_counts(steps):
+    selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True)
+    selector.best_val_metric = selector.best_raw_val_metric = 0.9
+    events, warnings = [], []
+    selector.fire_event = lambda event, ctx: events.append(event)
+    selector.log_warning = lambda ctx, msg, **kwargs: warnings.append(msg)
+    ctx = FLContext()
+    sites = [
+        {"name": "site-1", "metrics": {"score": 0.8}, "meta": {"NUM_STEPS_CURRENT_ROUND": 2}},
+        {"name": "site-2", "metrics": {"score": 0.2}, "meta": {"NUM_STEPS_CURRENT_ROUND": steps}},
+    ]
+    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert events == []
+    assert selector.best_raw_val_metric == 0.9
+    assert len(warnings) == 1 and "site-2" in warnings[0] and "Step count" in warnings[0]
+
+
+def test_final_selection_weighs_valid_step_counts():
+    selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True)
+    selector.fire_event = lambda *args, **kwargs: None
+    ctx = FLContext()
+    sites = [
+        {"name": "site-1", "metrics": {"score": 0.8}, "meta": {"NUM_STEPS_CURRENT_ROUND": 3}},
+        {"name": "site-2", "metrics": {"score": 0.4}, "meta": {}},
+        {"name": "site-3", "metrics": {"score": 0.1}, "meta": {"NUM_STEPS_CURRENT_ROUND": 0}},
+    ]
+    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert selector.best_raw_val_metric == pytest.approx(0.7)
+
+
 @pytest.mark.parametrize("rounds,final_score,expected_best", [(1, 0.8, 1), (3, 0.8, 3), (3, 0.1, 1)])
 def test_training_then_one_final_evaluation_saves_matching_best_checkpoint(
     tmp_path, rounds, final_score, expected_best

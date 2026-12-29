@@ -1253,3 +1253,43 @@ def test_final_evaluation_metrics_are_separate_from_training_metrics(tmp_path):
     final = summary["final_model_evaluation"]
     assert final["model_round"] == 3
     assert final["sites"] == [{"name": "site-1", "metrics": [{"name": "accuracy", "value": 0.8}]}]
+    assert (final["site_count"], final["omitted_site_count"]) == (1, 0)
+    assert summary["round_metrics_file"] == _ROUND_FILE
+
+
+def _write_final_evaluation(run_dir, site_count, **kwargs):
+    ctx = _make_fl_ctx(str(run_dir))
+    writer = MetricsArtifactWriter(**kwargs)
+    writer.handle_event(EventType.START_RUN, ctx)
+    sites = [{"name": f"site-{i}", "metrics": {"accuracy": 0.8}} for i in range(1, site_count + 1)]
+    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 1, "sites": sites}, private=True, sticky=False)
+    writer.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    _finish_run(writer, ctx)
+    return _read_summary(run_dir)
+
+
+def test_final_evaluation_reports_omitted_clients(tmp_path):
+    final = _write_final_evaluation(tmp_path, 5000)["final_model_evaluation"]
+    assert final["site_count"] == 5000
+    assert 0 < len(final["sites"]) < 5000
+    assert final["omitted_site_count"] == 5000 - len(final["sites"])
+
+
+def test_oversized_summary_keeps_final_evaluation_counts(tmp_path):
+    # The compact list fits its quarter of the budget, but the indented summary does not fit the whole.
+    limits = {"max_summary_bytes": 900}
+    final = _write_final_evaluation(tmp_path, 100, limits=limits)["final_model_evaluation"]
+    assert final == {"model_round": 1, "site_count": 100, "omitted_site_count": 100, "sites": []}
+
+
+def test_final_only_evaluation_does_not_reference_a_missing_round_file(tmp_path):
+    from nvflare.recipe._run_summary import result_summary
+
+    summary = _write_final_evaluation(tmp_path, 8)
+    assert "round_metrics_file" not in summary
+    assert not _artifact_paths(tmp_path)[2].exists()
+    report = result_summary(tmp_path)
+    assert "Final model evaluation" in report
+    assert "site-1" in report and "0.8" in report
+    assert "Showing 6 of 8 clients." in report
+    assert "Training details" not in report

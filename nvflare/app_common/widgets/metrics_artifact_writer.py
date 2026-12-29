@@ -137,10 +137,14 @@ class MetricsArtifactWriter(Widget):
         elif event_type == AppEventType.FINAL_MODEL_EVALUATION_COMPLETED:
             evaluation = fl_ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION)
             if isinstance(evaluation, dict):
-                sites = self._normalize_sites(evaluation.get("sites"), [])
+                evaluated_sites = evaluation.get("sites") or []
+                sites = self._normalize_sites(evaluated_sites, [])
+                fitted_sites = self._fit_json_list(sites, self.max_summary_bytes // 4)
                 self._final_model_evaluation = {
                     "model_round": self._safe_round(evaluation.get("model_round")),
-                    "sites": self._fit_json_list(sites, self.max_summary_bytes // 4),
+                    "site_count": len(evaluated_sites),
+                    "omitted_site_count": len(evaluated_sites) - len(fitted_sites),
+                    "sites": fitted_sites,
                 }
                 self._has_metrics = self._has_metrics or bool(sites)
 
@@ -644,12 +648,13 @@ class MetricsArtifactWriter(Widget):
             "status": "metrics_reported",
             "final_round": self._final_round,
             "final_aggregated_metrics": self._final_aggregated_metrics,
-            "round_metrics_file": self.round_file_name,
             "notes": [
                 "Aggregated metrics are weighted averages of client-reported metric values.",
                 "Nonlinear metrics are not recomputed from pooled predictions.",
             ],
         }
+        if os.path.isfile(self._round_file_path):
+            summary["round_metrics_file"] = self.round_file_name
         job_name = self._get_job_name(fl_ctx)
         if job_name:
             summary["job_name"] = job_name
@@ -681,7 +686,12 @@ class MetricsArtifactWriter(Widget):
             return
         if len(data.encode("utf-8")) > self.max_summary_bytes:
             summary.pop("notes", None)
-            summary.pop("final_model_evaluation", None)
+            if self._final_model_evaluation:
+                summary["final_model_evaluation"] = {
+                    **self._final_model_evaluation,
+                    "omitted_site_count": self._final_model_evaluation["site_count"],
+                    "sites": [],
+                }
             data = self._safe_json_dumps(summary, indent=2)
         if data is None or len(data.encode("utf-8")) > self.max_summary_bytes:
             return

@@ -90,6 +90,24 @@ def _model_artifacts(run_dir, root):
     return locations
 
 
+def _final_evaluation_lines(summary_path):
+    """Present final model evaluation, which can exist without any training metrics."""
+    try:
+        evaluation = _read_json(summary_path)["final_model_evaluation"]
+        rows = [
+            (_text(site["name"]), {metric["name"]: metric["value"] for metric in site["metrics"]})
+            for site in evaluation["sites"][:6]
+        ]
+        if not rows:
+            return []
+        lines = ["", "  Final model evaluation · client metrics", "", format_metric_table(rows, label="Client")]
+        if evaluation["site_count"] > len(rows):
+            lines.append(f"  Showing {len(rows)} of {evaluation['site_count']} clients.")
+        return lines
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+
+
 def result_summary(result):
     """Return a bounded report for standard simulator/downloaded result layouts.
 
@@ -108,6 +126,7 @@ def result_summary(result):
         metrics = run_dir / "metrics"
         summary_path = metrics / "metrics_summary.json"
         if summary_path.is_file():
+            final_evaluation = _final_evaluation_lines(summary_path)
             try:
                 round_path = metrics / "round_metrics.jsonl"
                 with round_path.open("rb") as stream:
@@ -160,7 +179,9 @@ def result_summary(result):
                     ]
                     lines.append(format_metric_table(rows, label="Round / client" if multiple_rounds else "Client"))
             except (OSError, ValueError, TypeError, KeyError):
-                lines.append("Training details: see the saved metrics artifacts.")
+                if not final_evaluation:
+                    lines.append("Training details: see the saved metrics artifacts.")
+            lines.extend(final_evaluation)
             artifacts.append(f"  Metrics   {summary_path.parent.relative_to(root)}/")
         evaluation_path = run_dir / "cross_site_val" / "cross_val_results.json"
         if evaluation_path.is_file():
