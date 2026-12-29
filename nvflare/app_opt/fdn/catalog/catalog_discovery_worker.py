@@ -91,10 +91,8 @@ def run_catalog_discovery(dataset, secret, budget, *, site, abort_signal=None):
             ) as proc,
             ThreadPoolExecutor(max_workers=1) as io,
         ):
-            calls_granted, budget.calls_left = (
-                budget.calls_left,
-                0,
-            )  # restore the unused grant only after a complete reply
+            # A worker may make several calls before it crashes. Only refund calls it reports unused.
+            budget.calls_left = 0
             try:
                 # Keep a single pipe exchange, including writes larger than the pipe buffer.
                 # The task thread can cancel even while the I/O thread is writing the request.
@@ -112,12 +110,17 @@ def run_catalog_discovery(dataset, secret, budget, *, site, abort_signal=None):
                     proc.kill()
                 proc.wait()
 
-    if proc.returncode or len(output) > MAX_CONTRACT_BYTES + 1024:
-        # The worker ended without reporting its use. Charge one call so that the next dataset can still be read.
-        budget.calls_left = calls_granted - 1
+    if proc.returncode:
         raise CatalogSourceError(f"catalog worker failed (exit code {proc.returncode})")
+    if len(output) > MAX_CONTRACT_BYTES + 1024:
+        raise CatalogSourceError("catalog worker reply exceeds the size limit")
     reply = json.loads(output)
-    budget.calls_left = reply["calls_left"]
+    if not isinstance(reply, dict) or ("contract" not in reply and not {"reason", "budget_exceeded"} <= reply.keys()):
+        raise CatalogSourceError("incomplete catalog worker reply")
+    calls_left = reply.get("calls_left")
+    if type(calls_left) is not int or not 0 <= calls_left <= request["calls"]:
+        raise CatalogSourceError("invalid catalog worker call count")
+    budget.calls_left = calls_left
     if "contract" not in reply:
         raise CatalogSourceError(reply["reason"], budget=reply["budget_exceeded"])
     budget.remaining()

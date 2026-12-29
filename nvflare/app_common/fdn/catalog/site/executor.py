@@ -69,8 +69,9 @@ class CatalogExecutor(Executor):
         try:
             config = self.load_config(fl_ctx)
             settings = parse_settings(config.site_usage(CATALOG_COMPONENT))
-        except (DatasetConfigError, SettingsError) as e:
-            self.log_error(fl_ctx, f"catalog read refused: {e}")
+        except (DatasetConfigError, SettingsError):
+            # Whole-file validation can name other Studies in an error. Job logs can reach the server.
+            self.log_error(fl_ctx, "catalog read refused: check dataset configuration and usage.catalog limits")
             return build_result(ResultStatus.FAILED, reason_code=ReasonCode.CONFIG_UNAVAILABLE)
 
         listed = config.list_datasets()

@@ -407,16 +407,43 @@ def _worker_process(monkeypatch, returncode, output=b""):
     return catalog_discovery_worker.run_catalog_discovery, start
 
 
-def test_worker_crash_leaves_calls_for_the_next_dataset(monkeypatch):
+@pytest.mark.parametrize(
+    "returncode,output,reason",
+    [
+        pytest.param(-9, b"", "exit code -9", id="killed"),
+        pytest.param(0, b" " * 1100, "size limit", id="oversized"),
+        pytest.param(0, b'{"calls_left": 1}', "incomplete", id="incomplete"),
+        pytest.param(0, b'{"calls_left": 5, "contract": {}}', "call count", id="over-grant"),
+        pytest.param(0, b'{"calls_left": -1, "contract": {}}', "call count", id="negative"),
+        pytest.param(0, b'{"calls_left": true, "contract": {}}', "call count", id="boolean"),
+    ],
+)
+def test_worker_without_reliable_accounting_spends_the_grant(monkeypatch, returncode, output, reason):
     from nvflare.app_common.fdn.catalog.site.source_error import CatalogSourceError
+    from nvflare.app_opt.fdn.catalog import catalog_discovery_worker
 
-    run, _ = _worker_process(monkeypatch, returncode=-9)
+    monkeypatch.setattr(catalog_discovery_worker, "MAX_CONTRACT_BYTES", 64)
+    run, _ = _worker_process(monkeypatch, returncode, output)
     ds, _ = dataset_config(type_="duckdb", path="study.duckdb")
-    budget = ReadBudget(LIMITS)
-    with pytest.raises(CatalogSourceError, match="exit code -9") as err:
+    budget = ReadBudget(ReadLimits(60, 4, 200))
+    with pytest.raises(CatalogSourceError, match=reason) as err:
         run(ds, None, budget, site="one")
     assert not err.value.budget
-    assert budget.calls_left == LIMITS.max_calls - 1
+    assert budget.calls_left == 0
+    with pytest.raises(CatalogSourceError, match="call budget exceeded"):
+        budget.request()
+
+
+def test_worker_reporting_a_source_error_returns_only_unused_calls(monkeypatch):
+    from nvflare.app_common.fdn.catalog.site.source_error import CatalogSourceError
+
+    reply = {"reason": "unavailable", "budget_exceeded": False, "calls_left": 1}
+    run, _ = _worker_process(monkeypatch, 0, json.dumps(reply).encode())
+    ds, _ = dataset_config(type_="duckdb", path="study.duckdb")
+    budget = ReadBudget(ReadLimits(60, 4, 200))
+    with pytest.raises(CatalogSourceError, match="unavailable"):
+        run(ds, None, budget, site="one")
+    assert budget.calls_left == 1
 
 
 def test_unity_catalog_worker_ignores_ambient_oauth_selection(monkeypatch):

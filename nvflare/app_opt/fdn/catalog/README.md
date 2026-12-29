@@ -39,6 +39,8 @@ During Parquet directory discovery, FLARE skips linked directories and rejects s
 
 The validator uses [Bitol’s released ODCS 3.2.0 schema](https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/schema/odcs-json-schema-v3.2.0.json). The CSV, PostgreSQL, Unity, Parquet and SQL importers ship with the optional MIT-licensed `datacontract-cli` package.
 
+The site shares `max_calls` across all selected datasets. A worker returns unused calls even when a source reports an error. If the worker crashes or cannot report a valid remaining count, the site treats the full allowance as spent and skips later datasets. Completed catalogs are preserved.
+
 For discovery, read limits apply to importer calls and returned records. Upstream calls can execute multiple database statements or API requests internally. PostgreSQL uses its information schema, which requires privileges on the selected tables. Local database file import accepts table DDL; it does not reflect views.
 
 A PostgreSQL dataset can require certificate and hostname validation with

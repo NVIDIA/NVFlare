@@ -127,6 +127,17 @@ class TestAdmission:
 
 
 class TestConfiguration:
+    def test_invalid_other_study_stays_out_of_job_logs_and_reply(self, caplog, reader):
+        doc = config_doc({"good": dataset()})
+        doc["studies"]["other_study"] = {"datasets": {"private_dataset": {"type": "csv"}}}
+        reply = run(doc)
+        parsed = result(reply)
+        assert parsed.status == ResultStatus.FAILED and parsed.reason_code == ReasonCode.CONFIG_UNAVAILABLE
+        assert not reader.durations
+        assert "catalog read refused" in caplog.text
+        for name in ("other_study", "private_dataset"):
+            assert name not in caplog.text and name not in str(reply[CATALOG_READ_KEY])
+
     def test_unusable_configuration_fails_the_read(self):
         parsed = result(run(DatasetConfigError("bad file")))
         assert parsed.status == ResultStatus.FAILED and parsed.reason_code == ReasonCode.CONFIG_UNAVAILABLE
