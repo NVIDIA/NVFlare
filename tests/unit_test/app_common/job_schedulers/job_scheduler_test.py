@@ -30,6 +30,7 @@ from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
 from nvflare.app_common.resource_managers.list_resource_manager import ListResourceManager
+from tests.timing_utils import ManualClock
 
 
 class DummyResourceManager(ResourceManagerSpec):
@@ -385,6 +386,25 @@ class TestDefaultJobScheduler:
             damaged.meta[field.value] = 1
             job, _ = scheduler.schedule_job(job_manager, [healthy, damaged], ctx)
             assert job is damaged
+
+    @pytest.mark.parametrize("count, delay", [(2, 20), (1025, 600)])
+    def test_retry_delay_is_capped_without_blocking_other_jobs(self, setup_and_teardown, monkeypatch, count, delay):
+        servers, scheduler, _, job_manager = setup_and_teardown
+        scheduler.max_schedule_count = 2000
+        clock = ManualClock()
+        monkeypatch.setattr(job_scheduler_module, "time", clock)
+        retry = create_job("retry", {}, {"app": [ALL_SITES]}, min_sites=1)
+        retry.meta[JobMetaKey.SCHEDULE_COUNT.value] = count
+        retry.meta[JobMetaKey.LAST_SCHEDULE_TIME.value] = clock.time()
+        healthy = create_job("healthy", {}, {"app": [ALL_SITES]}, min_sites=1)
+
+        with servers[0].new_context() as ctx:
+            clock.advance(delay - 1)
+            job, _ = scheduler.schedule_job(job_manager, [retry, healthy], ctx)
+            assert job is healthy
+            clock.advance(1)
+            job, _ = scheduler.schedule_job(job_manager, [retry, healthy], ctx)
+            assert job is retry
 
     def test_scheduling_keeps_job_id_local_to_each_context(self):
         server = create_servers(1, [Site("site1", create_resource(2, 2))])[0]

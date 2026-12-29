@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import math
 import sys
 import threading
 import time
@@ -417,7 +418,11 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
             last_schedule_time = job.meta.get(JobMetaKey.LAST_SCHEDULE_TIME.value, 0.0)
             time_since_last_schedule = time.time() - last_schedule_time
             n = 0 if schedule_count == 0 else schedule_count - 1
-            required_interval = min(self.max_schedule_interval, (2**n) * self.min_schedule_interval)
+            # Scale by 2**n without constructing an unbounded integer for long-lived jobs.
+            try:
+                required_interval = min(self.max_schedule_interval, math.ldexp(self.min_schedule_interval, n))
+            except OverflowError:
+                required_interval = self.max_schedule_interval
             if time_since_last_schedule < required_interval:
                 # do not schedule again too soon
                 continue
