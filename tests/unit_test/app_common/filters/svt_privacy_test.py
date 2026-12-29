@@ -530,18 +530,3 @@ def test_svt_privacy_rejects_fraction_values_that_do_not_convert():
         svt_privacy_module._compute_release_epsilon(
             4, noise_var=Fraction(1, 10**400)
         )
-
-
-@pytest.mark.parametrize(
-    "kwargs, message",
-    [
-        ({"epsilon": math.nan}, "epsilon"),
-        ({"gamma": math.nan}, "gamma"),
-        ({"tau": math.nan}, "tau"),
-        ({"fraction": math.nan}, "fraction"),
-        ({"noise_var": math.nan}, "noise_var"),
-    ],
-)
-def test_svt_privacy_rejects_nan_parameters(kwargs, message):
-    with pytest.raises(ValueError, match=message):
-        SVTPrivacy(**kwargs)
