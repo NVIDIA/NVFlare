@@ -226,11 +226,10 @@ For the scikit-learn persistor, enabling history can write intermediate round
 snapshots even when its latest-file policy writes only the final model.
 History files are not automatically added to cross-site evaluation inventories.
 All selected checkpoints are retained; account for the additional storage use.
-Custom persistors can support the common ``save_model_history`` hook; unsupported
-persistors are rejected when the recipe is exported or run. A recipe with no
-persistor, such as the generic ``FedAvgRecipe`` with a dict model, is rejected
-the same way. Evaluation-only and external-executor recipes without a shared
-model persistor do not expose these options.
+Enabling history requires a persistor that implements ``save_model_history``.
+The recipe checks for a compatible persistor at export or run time.
+Evaluation-only and external-executor recipes without a shared model persistor
+do not expose these options.
 
 History adds the ``nvflare.app_common.widgets.model_history.ModelHistory``
 component to the job. It is in the default component allow list. Sites with an
@@ -265,6 +264,18 @@ for client exchange; it does not rewrite a supplied persistor's conversion
 policy. The recipe leaves supplied persistors unchanged, including when they
 are reused by another recipe. For a recipe-created persistor, an explicit NumPy
 exchange format also configures NumPy conversion.
+
+The server sends weights in each site's declared exchange format. For example,
+a site can request NumPy exchange while its PyTorch training script continues
+to receive tensors. The server converts updates back to the model's format
+before aggregation. When a custom aggregator returns NumPy arrays, PyTorch
+sites receive tensors again in the next round. The server applies the same
+per-site exchange settings when sending checkpoints for validation.
+
+The Job API adds the ``nvflare.app_opt.pt.model_exchange.PTModelExchange``
+server filter for format mismatches and custom aggregation with
+``PTFileModelPersistor``. The default component allow list includes this filter.
+Sites with an explicit allow list must include it for non-BYOC jobs that use it.
 
 Other custom persistor types retain their existing NumPy exchange fallback
 unless an exchange format is supplied. Disk aggregation continues to require

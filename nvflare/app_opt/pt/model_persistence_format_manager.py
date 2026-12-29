@@ -107,15 +107,13 @@ class PTModelPersistenceFormatManager(object):
                 continue
 
             is_processed = processed_vars.get(k, False)
-            if not is_processed and self._allow_numpy_conversion:
-                # convert to numpy
-                # BFloat16 is not supported by numpy, convert to float32 first
-                if v.dtype == torch.bfloat16:
-                    weights[k] = v.cpu().to(torch.float32).numpy()
-                else:
-                    weights[k] = v.cpu().numpy()
-            else:
-                weights[k] = v
+            if not is_processed and isinstance(v, torch.Tensor):
+                # Downloaded updates are CPU tensors, even when the checkpoint was loaded on a GPU.
+                v = v.cpu()
+                if self._allow_numpy_conversion:
+                    # NumPy does not support bfloat16.
+                    v = v.float().numpy() if v.dtype == torch.bfloat16 else v.numpy()
+            weights[k] = v
 
         return make_model_learnable(weights, self.meta)
 

@@ -13,8 +13,9 @@ PyTorch-native persistence and FedAvg exchange
 ---------------------------------------------
 
 ``PTFileModelPersistor`` now defaults to ``allow_numpy_conversion=False`` and
-returns PyTorch tensors rather than NumPy arrays. This also preserves dtypes
-such as ``bfloat16`` instead of implicitly converting them for NumPy.
+returns ordinary model weights as CPU tensors, preserving dtypes such as
+``bfloat16``. The checkpoint can still be loaded on a GPU. CPU weights match
+the device of client updates when applying parameter differences.
 
 Callers that require NumPy weights must pass ``allow_numpy_conversion=True``.
 The PyTorch ``FedAvgRecipe`` infers NumPy exchange from that explicit persistor
@@ -24,6 +25,13 @@ NumPy recipe-created persistence and exchange, pass
 ``server_expected_format=ExchangeFormat.NUMPY``. With a supplied persistor,
 explicit exchange settings do not change that persistor's conversion policy.
 Other custom persistor types retain the existing exchange fallback.
+
+Re-export jobs built with the Job API or recipes to include the server-side
+format conversion when needed. For example, a client requesting NumPy exchange
+can receive arrays even when the server loads tensors. For non-BYOC jobs with
+an explicit component allow list, allow
+``nvflare.app_opt.pt.model_exchange.PTModelExchange`` if the exported server
+configuration uses that filter.
 
 Upgrading from 2.9 to 2.10
 ==========================

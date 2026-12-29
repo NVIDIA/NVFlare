@@ -1,0 +1,109 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+from nvflare.client.config import ExchangeFormat
+from nvflare.recipe import add_final_global_evaluation, set_per_site_config
+from tests.integration_test.src.utils import stop_site_processes
+
+ROOT = Path(__file__).resolve().parents[3]
+AGGREGATOR = ROOT / "examples/advanced/cifar10/pt/cifar10-sim/cifar10_custom_aggr/custom_aggregators.py"
+
+TRAIN = """
+import torch
+import nvflare.client as flare
+
+flare.init()
+net = torch.nn.Linear(2, 1)
+while flare.is_running():
+    model = flare.receive()
+    net.load_state_dict(model.params)
+    if flare.is_evaluate():
+        flare.send(flare.FLModel(metrics={"weight": net.weight.mean().item()}))
+    else:
+        step = 1 if flare.get_site_name() == "site-1" else 3
+        flare.send(flare.FLModel(params={k: v + step for k, v in net.state_dict().items()}, metrics={"accuracy": 0.5}))
+"""
+
+
+def test_numpy_site_and_median_aggregate_reach_both_pytorch_trainers(tmp_path, monkeypatch, single_threaded_torch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(ROOT), os.environ.get("PYTHONPATH", ""))))
+    monkeypatch.syspath_prepend(str(AGGREGATOR.parent))
+    spec = importlib.util.spec_from_file_location(AGGREGATOR.stem, AGGREGATOR)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+
+    (tmp_path / "train.py").write_text(TRAIN)
+    checkpoint = tmp_path / "initial.pt"
+    torch.save({"weight": torch.zeros(1, 2), "bias": torch.zeros(1)}, checkpoint)
+    recipe = FedAvgRecipe(
+        name="exchange",
+        model_persistor=PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint)),
+        train_script="train.py",
+        min_clients=2,
+        num_rounds=2,
+        aggregator=module.MedianAggregator(),
+    )
+    set_per_site_config(
+        recipe,
+        {
+            "site-1": {
+                "server_expected_format": ExchangeFormat.NUMPY,
+                "launch_external_process": True,
+                "command": [sys.executable, "-u"],
+            },
+            "site-2": {},
+        },
+    )
+    add_final_global_evaluation(recipe, validation_timeout=60)
+    recipe.export(str(tmp_path))
+
+    # A decoder regression can leave the client retrying its first download indefinitely.
+    workspace = tmp_path / "workspace"
+    command = [sys.executable, "-m", "nvflare.private.fed.app.simulator.simulator", "exchange", "-w", str(workspace)]
+    log = tmp_path / "simulator.log"
+    with log.open("w") as output:
+        process = subprocess.Popen(
+            [*command, "-c", "site-1,site-2", "-t", "2"],
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            assert process.wait(timeout=180) == 0, log.read_text()[-5000:]
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"Simulator timed out. Last output\n{log.read_text()[-5000:]}")
+        finally:
+            stop_site_processes(process, str(workspace))
+
+    run = workspace / "server" / "simulate_job"
+    state = torch.load(run / "app_server" / "FL_global_model.pt", weights_only=True)["model"]
+    torch.testing.assert_close(state["weight"], torch.full((1, 2), 4.0))
+    results = json.loads((run / "cross_site_val" / "cross_val_results.json").read_text())
+    for site in ("site-1", "site-2"):
+        assert results[site]["SRV_FL_global_model.pt"]["weight"] == 4.0

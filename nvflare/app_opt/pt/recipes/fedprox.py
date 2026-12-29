@@ -52,8 +52,8 @@ class FedProxRecipe(FedAvgRecipe):
         aggregator_data_kind: Data kind accepted by the aggregator.
         launch_external_process: Whether to launch the client script externally.
         command: Command prepended to the script for external launches as a string or pre-tokenized argv.
-        server_expected_format: Parameter exchange format. Defaults to NumPy for in-memory
-            aggregation and PyTorch for disk aggregation. Disk aggregation rejects other formats.
+        server_expected_format: Defaults to PyTorch with built-in persistence. For a supplied
+            persistor, follows FedAvgRecipe's format selection. Disk aggregation requires PyTorch.
         params_transfer_type: Full-model or model-difference transfer.
         model_persistor: Optional custom model persistor.
         model_locator: Optional custom model locator.

@@ -113,7 +113,8 @@ class PTFileModelPersistor(ModelPersistor):
                 Ordinary NumPy weights are always saved as tensors for safe checkpoint loading;
                 filter-processed weights remain unchanged.
             load_device: Optional torch device for loading the initial checkpoint. Defaults to None, which loads on
-                cuda:0 when CUDA is available, otherwise cpu.
+                cuda:0 when CUDA is available, otherwise cpu. Ordinary model weights are returned
+                on CPU to match the device of incoming updates.
         Raises:
             ValueError: when source_ckpt_file_full_name does not exist
         """
@@ -145,6 +146,12 @@ class PTFileModelPersistor(ModelPersistor):
     def allow_numpy_conversion(self) -> bool:
         """Return whether NumPy conversion was requested; tensors are preserved by default."""
         return self._allow_numpy_conversion
+
+    def configure_model_exchange(self, cid, server, clients):
+        """Match each task's wire format without changing this persistor's load policy."""
+        from nvflare.app_opt.pt.model_exchange import configure_pt_model_exchange
+
+        configure_pt_model_exchange(cid, server, clients, self.allow_numpy_conversion)
 
     def _initialize(self, fl_ctx: FLContext):
         app_root = fl_ctx.get_prop(FLContextKey.APP_ROOT)

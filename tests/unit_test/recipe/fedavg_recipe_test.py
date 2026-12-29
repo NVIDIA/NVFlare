@@ -1581,7 +1581,8 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     runner_args = exported_client["executors"][0]["executor"]["args"]
     assert runner_args.get("server_expected_format", "numpy") == expected_format
     config_path = next((tmp_path / "export").rglob("config_fed_server.json"))
-    components = json.loads(config_path.read_text())["components"]
+    server_config = json.loads(config_path.read_text())
+    components = server_config["components"]
     config = next(c for c in components if c["id"] == recipe._job.comp_ids["persistor_id"])
     assert config["args"].get("allow_numpy_conversion", False) is expected_conversion
     # Reconstruct the deployed component from the exported arguments, not the recipe object.
@@ -1589,6 +1590,11 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     weights = deployed.load_model(FLContext())["weights"]
     assert isinstance(weights["weight"], np.ndarray if expected_conversion else torch.Tensor)
     np.testing.assert_array_equal(weights["weight"], [1.0, 2.0])
+    sent = _exchange_weights(server_config, "task_data_filters", "site-1", FLModel(params=weights))
+    assert isinstance(sent.params["weight"], np.ndarray if expected_format == "numpy" else torch.Tensor)
+    returned = _exchange_weights(server_config, "task_result_filters", "site-1", sent)
+    assert isinstance(returned.params["weight"], np.ndarray if expected_conversion else torch.Tensor)
+    np.testing.assert_array_equal(returned.params["weight"], [1.0, 2.0])
 
     # Simulate an aggregated update in the configured exchange format, then restart.
     update = np.array([3.0, 4.0], dtype=np.float32)
@@ -1652,6 +1658,103 @@ def test_builtin_pt_model_defaults_to_pytorch_exchange(tmp_path):
     server = json.loads(next((tmp_path / "export").rglob("config_fed_server.json")).read_text())
     persistor = next(c for c in server["components"] if c["id"] == recipe._job.comp_ids["persistor_id"])
     assert persistor["args"].get("allow_numpy_conversion", False) is False
+    assert not server["task_data_filters"]
+    assert not server["task_result_filters"]
+
+
+def _exchange_weights(config, direction, site, model, task="train"):
+    """Run the exported server filter chain for one client without starting a simulator."""
+    from nvflare.apis.fl_constant import FLContextKey, ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+    from nvflare.fuel.utils.class_utils import instantiate_class
+
+    ctx = FLContext()
+    peer = FLContext()
+    peer.set_prop(ReservedKey.IDENTITY_NAME, site)
+    ctx.set_peer_context(peer)
+    ctx.set_prop(FLContextKey.WORKFLOW, config["workflows"][0]["id"])
+    ctx.set_prop(FLContextKey.TASK_NAME, task)
+    payload = FLModelUtils.to_shareable(model)
+    for chain in config[direction]:
+        if task in chain["tasks"] or "*" in chain["tasks"]:
+            for spec in chain["filters"]:
+                payload = instantiate_class(spec["path"], spec["args"]).process(payload, ctx)
+    return FLModelUtils.from_shareable(payload)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_job_api_default_runner_receives_numpy_from_native_persistor(tmp_path, external):
+    from nvflare import FedJob
+    from nvflare.app_common.workflows.fedavg import FedAvg
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+    from nvflare.job_config.script_runner import ScriptRunner
+
+    script = tmp_path / "train.py"
+    script.touch()
+    job = FedJob()
+    job.to_clients(ScriptRunner(script=str(script), launch_external_process=external))
+    job.to_server(PTFileModelPersistor(model=nn.Linear(2, 1)), id="persistor")
+    job.to_server(FedAvg())
+    job.export_job(str(tmp_path / "export"))
+    config = json.loads(next(tmp_path.rglob("config_fed_server.json")).read_text())
+    original = torch.tensor([1.5], dtype=torch.bfloat16)
+    sent = _exchange_weights(config, "task_data_filters", "site-1", FLModel(params={"w": original}))
+    assert isinstance(sent.params["w"], np.ndarray)
+    np.testing.assert_array_equal(sent.params["w"], [1.5])
+    assert sent.params["w"].dtype == np.float32
+
+
+def test_numpy_site_override_preserves_broadcast_and_accepts_both_updates(tmp_path):
+    from nvflare.app_common.abstract.fl_model import ParamsType
+    from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
+    from nvflare.app_common.filters.exclude_vars import ExcludeVars
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+
+    script = tmp_path / "train.py"
+    script.touch()
+    recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=2, train_script=str(script))
+    set_per_site_config(recipe, {"site-1": {"server_expected_format": ExchangeFormat.NUMPY}, "site-2": {}})
+    recipe.add_server_output_filter(ExcludeVars(["private"]))
+    recipe.export(str(tmp_path / "export"))
+    config = json.loads(next(tmp_path.rglob("config_fed_server.json")).read_text())
+    assert [chain["tasks"] for chain in config["task_data_filters"]] == [["*"]]
+    model = FLModel(params={"w": torch.tensor([1.0])})
+    for round_number in range(2):
+        helper = WeightedAggregationHelper()
+        for site, expected, step in [("site-1", np.ndarray, 1.0), ("site-2", torch.Tensor, 3.0)]:
+            broadcast = FLModel(params={**model.params, "private": torch.tensor([0.0])})
+            sent = _exchange_weights(config, "task_data_filters", site, broadcast)
+            assert set(sent.params) == {"w"}
+            assert isinstance(sent.params["w"], expected)
+            assert broadcast.params["w"] is model.params["w"]
+            assert isinstance(broadcast.params["w"], torch.Tensor)
+            delta = FLModel(params={"w": sent.params["w"] * 0 + step}, params_type=ParamsType.DIFF)
+            received = _exchange_weights(config, "task_result_filters", site, delta)
+            assert received.params_type == ParamsType.DIFF
+            assert isinstance(received.params["w"], torch.Tensor)
+            helper.add(received.params, 1.0, site, round_number)
+        FLModelUtils.update_model(model, FLModel(params=helper.get_result(), params_type=ParamsType.DIFF))
+        torch.testing.assert_close(model.params["w"], torch.tensor([3.0 + 2 * round_number]))
+    other = _exchange_weights(config, "task_data_filters", "site-1", model, task="validate")
+    assert isinstance(other.params["w"], torch.Tensor)
+
+
+def test_numpy_aggregate_loads_in_next_pytorch_round(tmp_path):
+    script = tmp_path / "train.py"
+    script.touch()
+    model = nn.Linear(2, 1)
+    recipe = FedAvgRecipe(model=model, min_clients=2, train_script=str(script), aggregator=MyAggregator())
+    recipe.export(str(tmp_path / "export"))
+    config = json.loads(next(tmp_path.rglob("config_fed_server.json")).read_text())
+    initial = FLModel(params=model.state_dict())
+    first = _exchange_weights(config, "task_data_filters", "site-1", initial)
+    params = {key: np.median(np.stack([v + 1, v + 3]), axis=0) for key, v in first.params.items()}
+    second = _exchange_weights(config, "task_data_filters", "site-1", FLModel(params=params))
+    model.load_state_dict(second.params)
+    assert all(isinstance(v, np.ndarray) for v in params.values())
+    for key, value in model.state_dict().items():
+        torch.testing.assert_close(value, torch.as_tensor(params[key]))
 
 
 def test_fedavg_he_loads_numpy_weights_for_pytorch_clients(tmp_path):

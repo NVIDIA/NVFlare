@@ -90,6 +90,7 @@ DEFAULT_CLASS_ALLOW_LIST = (
     "nvflare.app_opt.pt.fedopt.PTFedOptModelShareableGenerator",
     "nvflare.app_opt.pt.fedopt_ctl.FedOpt",
     "nvflare.app_opt.pt.file_model_locator.PTFileModelLocator",
+    "nvflare.app_opt.pt.model_exchange.PTModelExchange",
     "nvflare.app_opt.pt.recipes.fedeval.EvalController",
     "nvflare.app_opt.sklearn.kmeans_assembler.KMeansAssembler",
     "nvflare.app_opt.sklearn.svm_assembler.SVMAssembler",
