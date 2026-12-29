@@ -38,6 +38,23 @@ from nvflare.fuel.sec import model_audit
 from nvflare.fuel.utils import fobs
 
 
+def _same_file(first: str, second: str) -> bool:
+    # a training output may not exist yet, so fall back to the canonical path when samefile cannot answer
+    try:
+        if not os.path.samefile(first, second):
+            return False
+    except OSError:
+        return os.path.realpath(first) == os.path.realpath(second)
+    # samefile also matches a hard link, but os.replace() swaps only the output entry, so a linked source
+    # keeps its weights; compare the resolved source with the entry the save will replace
+    source_path = os.path.realpath(first)
+    output_dir, output_name = os.path.split(second)
+    return (
+        os.path.dirname(source_path).casefold() == os.path.realpath(output_dir).casefold()
+        and os.path.basename(source_path).casefold() == output_name.casefold()
+    )
+
+
 class PTFileModelPersistor(ModelPersistor):
     def __init__(
         self,
@@ -442,11 +459,30 @@ class PTFileModelPersistor(ModelPersistor):
     def get_model_inventory(self, fl_ctx: FLContext) -> Dict[str, ModelDescriptor]:
         model_inventory = {}
 
-        # Include source checkpoint if provided (supports external/pre-trained models)
+        # Include source checkpoint if provided (supports external/pre-trained models).
+        # A source that resolves to a training output path is overwritten in place by the
+        # first save, so it must not be advertised as the initial checkpoint.
         source = self._resolve_source_checkpoint(fl_ctx)
-        if source and os.path.exists(source):
+        trained_paths = [
+            path
+            for path in (getattr(self, "_ckpt_save_path", None), getattr(self, "_best_ckpt_save_path", None))
+            if path
+        ]
+        if source and os.path.exists(source) and not any(_same_file(source, path) for path in trained_paths):
             _, tail = os.path.split(source)
-            model_inventory[tail] = ModelDescriptor(
+            # Trained outputs own their configured filenames even before they exist, so the
+            # initial checkpoint keeps its basename unless that is one of them; the prefix is
+            # filename-safe because CrossSiteModelEval turns keys into file names and Windows
+            # rejects colons (issue #6096).
+            trained_names = {
+                os.path.basename(name) for name in (self.global_model_file_name, self.best_global_model_file_name)
+            }
+            key = tail
+            if key in trained_names:
+                key = f"initial_ckpt_{tail}"
+                while key in trained_names:
+                    key = f"initial_ckpt_{key}"
+            model_inventory[key] = ModelDescriptor(
                 name=self.source_ckpt_file_full_name,
                 location=source,
                 model_format=_get_inventory_model_format(self, fl_ctx),

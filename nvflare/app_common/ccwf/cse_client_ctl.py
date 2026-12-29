@@ -271,7 +271,15 @@ class CrossSiteEvalClientController(ClientSideController):
                 )
             else:
                 try:
-                    inventory = self.persistor.get_model_inventory(fl_ctx) or {}
+                    try:
+                        inventory = self.persistor.get_model_inventory(fl_ctx) or {}
+                    except NotImplementedError:
+                        # Some persistors support direct get() without listing; keep that path usable.
+                        self.log_warning(
+                            fl_ctx,
+                            "persistor does not implement get_model_inventory; using direct model lookup",
+                        )
+                        inventory = {}
                     candidates = [
                         key for key, desc in inventory.items() if (desc.props or {}).get("source") != "initial_ckpt"
                     ]
