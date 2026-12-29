@@ -285,10 +285,14 @@ def test_selection_progress_timeout_stops_job_when_assigned_devices_abandon(monk
     assert assessor.assess(fl_ctx) == Assessment.CONTINUE
 
     # Case 2: opt-in selection_progress_timeout stops when both selected devices go silent
-    assessor.selection_progress_timeout = 10
-    accepted, _ = assessor.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx)
+    mock_time.return_value = 0.0
+    assessor_p, _, _, fl_ctx_p = _setup(num_updates_for_model=2, device_reuse=False)
+    assessor_p.selection_progress_timeout = 10
+    assessor_p.process_child_update(_report(0, devices=_devices(["A", "B"])), fl_ctx_p)
+    mock_time.return_value = 900.0
+    accepted, _ = assessor_p.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx_p)
     assert accepted is False
-    assert assessor.assess(fl_ctx) == Assessment.WORKFLOW_DONE
+    assert assessor_p.assess(fl_ctx_p) == Assessment.WORKFLOW_DONE
 
     # Case 3: min_hole_to_fill=2, one device reports but the second stays silent below the refill threshold
     mock_time.return_value = 0.0
@@ -311,6 +315,23 @@ def test_selection_progress_timeout_stops_job_when_assigned_devices_abandon(monk
     accepted, _ = assessor2.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx2)
     assert accepted is False
     assert assessor2.assess(fl_ctx2) == Assessment.WORKFLOW_DONE
+
+
+def test_custom_device_manager_returning_none_selection():
+    """A custom device manager returning None from get_selection() works with watchdog off or on."""
+
+    class _NoneSelectionDeviceManager(_CustomDeviceManager):
+        def get_selection(self, fl_ctx):
+            return self.current_selection or None
+
+    for timeout in (None, 10.0):
+        assessor, _, _, fl_ctx = _setup(num_updates_for_model=2)
+        assessor.device_manager = _NoneSelectionDeviceManager(device_selection_size=2)
+        assessor.selection_progress_timeout = timeout
+
+        accepted, _ = assessor.process_child_update(_report(0, devices=_devices(["d1"])), fl_ctx)
+        assert accepted is True
+        assert assessor.assess(fl_ctx) == Assessment.CONTINUE
 
 
 @pytest.fixture(autouse=True)

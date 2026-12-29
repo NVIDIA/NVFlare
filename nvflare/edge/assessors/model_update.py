@@ -101,6 +101,10 @@ class ModelUpdateAssessor(Assessor):
             self.log_error(fl_ctx, f"Error checking device timeout: {e}")
             return False
 
+    def _get_selection_keys(self, fl_ctx: FLContext) -> set:
+        selection = self.device_manager.get_selection(fl_ctx)
+        return set(selection.keys()) if selection else set()
+
     def _is_selection_progress_timeout_exceeded(self, fl_ctx: FLContext) -> bool:
         if (
             self.selection_progress_timeout is None
@@ -222,15 +226,22 @@ class ModelUpdateAssessor(Assessor):
                 self.log_info(fl_ctx, "Sufficient devices now available, resetting wait timer")
 
         # Check for device wait timeout if we are waiting for devices
-        if self._is_device_wait_timeout_exceeded(fl_ctx) or self._is_selection_progress_timeout_exceeded(fl_ctx):
-            # Timeout exceeded, prepare an empty reply and stop the job
-            usable_devices = self.device_manager.get_usable_devices(fl_ctx)
-            self.log_error(
-                fl_ctx,
-                f"Total devices: {len(self.device_manager.available_devices)}, usable: {len(usable_devices)}, expected: {self.device_manager.device_selection_size}. "
-                f"Device_reuse flag is set to: {self.device_manager.device_reuse}. "
-                "Not enough devices joining, please adjust the server params. Stopping the job.",
-            )
+        device_wait_exceeded = self._is_device_wait_timeout_exceeded(fl_ctx)
+        progress_exceeded = not device_wait_exceeded and self._is_selection_progress_timeout_exceeded(fl_ctx)
+        if device_wait_exceeded or progress_exceeded:
+            if device_wait_exceeded:
+                usable_devices = self.device_manager.get_usable_devices(fl_ctx)
+                self.log_error(
+                    fl_ctx,
+                    f"Total devices: {len(self.device_manager.available_devices)}, usable: {len(usable_devices)}, expected: {self.device_manager.device_selection_size}. "
+                    f"Device_reuse flag is set to: {self.device_manager.device_reuse}. "
+                    "Not enough devices joining, please adjust the server params. Stopping the job.",
+                )
+            else:
+                self.log_error(
+                    fl_ctx,
+                    "No selected device reported within selection_progress_timeout. Stopping the job.",
+                )
             reply = StateUpdateReply(
                 model_version=0,
                 model=None,
@@ -240,7 +251,8 @@ class ModelUpdateAssessor(Assessor):
             return False, reply.to_shareable()
 
         accepted = True
-        selection_before = set(self.device_manager.get_selection(fl_ctx).keys())
+        track_progress = self.selection_progress_timeout is not None
+        selection_before = self._get_selection_keys(fl_ctx) if track_progress else None
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
 
@@ -256,11 +268,12 @@ class ModelUpdateAssessor(Assessor):
                     if self.device_manager.device_reuse:
                         self.device_manager.remove_devices_from_used(set(model_update.devices.keys()), fl_ctx)
 
-            selection_after = set(self.device_manager.get_selection(fl_ctx).keys())
-            if not selection_after:
-                self._selection_progress_time = None
-            elif selection_after != selection_before:
-                self._selection_progress_time = time.time()
+            if track_progress:
+                selection_after = self._get_selection_keys(fl_ctx)
+                if not selection_after:
+                    self._selection_progress_time = None
+                elif selection_after != selection_before:
+                    self._selection_progress_time = time.time()
 
         else:
             self.log_debug(fl_ctx, "no model updates")
@@ -280,13 +293,14 @@ class ModelUpdateAssessor(Assessor):
                 if self.model_manager.current_model_version == 0:
                     self.log_info(fl_ctx, "Generate initial model and fill selection")
                     self.model_manager.generate_new_model(fl_ctx)
-                selection_before_fill = set(self.device_manager.get_selection(fl_ctx).keys())
+                selection_before_fill = self._get_selection_keys(fl_ctx) if track_progress else None
                 self.device_manager.fill_selection(self.model_manager.current_model_version, fl_ctx)
-                selection_after_fill = set(self.device_manager.get_selection(fl_ctx).keys())
-                if selection_after_fill and (
-                    selection_after_fill != selection_before_fill or self._selection_progress_time is None
-                ):
-                    self._selection_progress_time = time.time()
+                if track_progress:
+                    selection_after_fill = self._get_selection_keys(fl_ctx)
+                    if selection_after_fill and (
+                        selection_after_fill != selection_before_fill or self._selection_progress_time is None
+                    ):
+                        self._selection_progress_time = time.time()
                 # prune old model versions that are no longer active
                 active_model_versions = self.device_manager.get_active_model_versions(fl_ctx)
                 self.model_manager.prune_model_versions(active_model_versions, fl_ctx)
@@ -297,7 +311,7 @@ class ModelUpdateAssessor(Assessor):
                 if self.device_wait_start_time is None:
                     self.device_wait_start_time = time.time()
                     self.log_info(fl_ctx, f"Starting device wait timer (timeout: {self.device_wait_timeout}s)")
-        elif self._selection_progress_time is None and self.device_manager.get_selection(fl_ctx):
+        elif track_progress and self._selection_progress_time is None and self._get_selection_keys(fl_ctx):
             self._selection_progress_time = time.time()
 
         # Prepare reply
@@ -319,10 +333,11 @@ class ModelUpdateAssessor(Assessor):
         with self.update_lock:
             # Check if we're waiting for devices and timeout exceeded
             self._log_device_status(fl_ctx)
-            if self._is_device_wait_timeout_exceeded(fl_ctx) or self._is_selection_progress_timeout_exceeded(fl_ctx):
+            if self._is_device_wait_timeout_exceeded(fl_ctx):
                 self.log_error(fl_ctx, "Job stopped due to insufficient devices joining within timeout period")
                 return Assessment.WORKFLOW_DONE
             elif self._is_selection_progress_timeout_exceeded(fl_ctx):
+                self.log_error(fl_ctx, "Job stopped due to no selection progress within timeout period")
                 return Assessment.WORKFLOW_DONE
             elif self.model_manager.current_model_version >= self.max_model_version:
                 model_version = self.model_manager.current_model_version
