@@ -220,7 +220,8 @@ def test_shared_histogram_grid_is_independent_of_local_dtype(reverse, include_in
 
 @pytest.mark.parametrize("hierarchical", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_estimated_histograms_ignore_nan_bounds(isolated_fobs, hierarchical, reverse):
+@pytest.mark.parametrize("dtype", ["float64", "Int64", "Float64"])
+def test_estimated_histograms_ignore_nan_bounds(isolated_fobs, hierarchical, reverse, dtype):
     """An empty site cannot mask a valid range, and an entirely empty feature has no bins."""
     config = {"count": {}, "histogram": {"*": {"bins": 2}}}
     sites = {"empty": [np.nan, np.nan], "populated": [-2.0, 4.0]}
@@ -230,7 +231,7 @@ def test_estimated_histograms_ignore_nan_bounds(isolated_fobs, hierarchical, rev
     handlers = {}
     for site, values in sites.items():
         generator = DFStatisticsCore()
-        generator.data = {"train": pd.DataFrame({"mixed": values, "empty": [np.nan, np.nan]})}
+        generator.data = {"train": pd.DataFrame({"mixed": values, "empty": [np.nan, np.nan]}, dtype=dtype)}
         handlers[site] = StatisticsTaskHandler("stats")
         handlers[site].stats_generator = generator
 
@@ -250,6 +251,8 @@ def test_estimated_histograms_ignore_nan_bounds(isolated_fobs, hierarchical, rev
     for level in levels:
         assert level["min"]["train"]["mixed"] == -2.0
         assert level["max"]["train"]["mixed"] == 4.0
+        assert np.isnan(level["min"]["train"]["empty"])
+        assert np.isnan(level["max"]["train"]["empty"])
         histograms = level["histogram"]["train"]
         assert histograms["mixed"].bins == [Bin(-2.0, 1.0, 1), Bin(1.0, 4.0, 1)]
         assert histograms["empty"].bins == []

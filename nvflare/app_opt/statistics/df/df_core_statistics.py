@@ -26,6 +26,9 @@ from nvflare.fuel.utils.import_utils import optional_import
 
 
 def _to_python_scalar(value):
+    # Nullable reductions can return pd.NA. FOBS and the aggregators expect a numeric scalar.
+    if pd.isna(value):
+        return float("nan")
     return value.item() if isinstance(value, np.generic) else value
 
 
@@ -75,9 +78,7 @@ class DFStatisticsCore(Statistics, ABC):
 
     def stddev(self, dataset_name: str, feature_name: str) -> float:
         df = self.data[dataset_name]
-        value = _for_reduction(df[feature_name]).std()
-        # Nullable columns return pd.NA for fewer than two observations. Send a numeric scalar over FOBS.
-        return float("nan") if pd.isna(value) else _to_python_scalar(value)
+        return _to_python_scalar(_for_reduction(df[feature_name]).std())
 
     def variance_with_mean(
         self, dataset_name: str, feature_name: str, global_mean: float, global_count: float
@@ -111,13 +112,13 @@ class DFStatisticsCore(Statistics, ABC):
         """this is needed for histogram calculation, not used for reporting"""
 
         df = self.data[dataset_name]
-        return df[feature_name].max()
+        return _to_python_scalar(df[feature_name].max())
 
     def min_value(self, dataset_name: str, feature_name: str) -> float:
         """this is needed for histogram calculation, not used for reporting"""
 
         df = self.data[dataset_name]
-        return df[feature_name].min()
+        return _to_python_scalar(df[feature_name].min())
 
     def quantiles(self, dataset_name: str, feature_name: str, percents: List) -> Dict:
         TDigest, flag = optional_import("fastdigest", name="TDigest")
