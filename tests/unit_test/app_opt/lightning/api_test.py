@@ -1969,20 +1969,24 @@ class _EpochGuard(pl.Callback):
             pytest.fail("Trainer exceeded the expected number of epochs")
 
 
+class _ReloadingData(pl.LightningDataModule):
+    def __init__(self, reload_result):
+        super().__init__()
+        self.reload_result = reload_result
+        self.calls = 0
+
+    def train_dataloader(self):
+        self.calls += 1
+        if self.calls == 2 and self.reload_result != "unsized-empty":
+            return _loader(2 if self.reload_result == "data" else 0)
+        return DataLoader(_EmptyStream())
+
+
 @pytest.mark.parametrize("sync_interval", [None, 2])
 @pytest.mark.parametrize("reload_interval", [1, 2])
 @pytest.mark.parametrize("reload_result", ["data", "unsized-empty", "sized-empty"])
 def test_empty_stream_allows_one_scheduled_reload(sync_interval, reload_interval, reload_result):
-    class ReloadingData(pl.LightningDataModule):
-        calls = 0
-
-        def train_dataloader(self):
-            self.calls += 1
-            if self.calls == 2 and reload_result != "unsized-empty":
-                return _loader(2 if reload_result == "data" else 0)
-            return DataLoader(_EmptyStream())
-
-    data = ReloadingData()
+    data = _ReloadingData(reload_result)
     fake = _FakeFlare(_train_tasks(1))
     with _flare(fake):
         trainer = _pl_trainer(
@@ -2179,6 +2183,64 @@ def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(
         assert torch.equal(actual[name], value)
 
 
+class _StopAtEpochStart(_EpochGuard):
+    def on_train_epoch_start(self, trainer, pl_module):
+        super().on_train_epoch_start(trainer, pl_module)
+        trainer.should_stop = True
+
+
+def test_requested_stop_on_empty_stream_keeps_zero_step_reply():
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(max_steps=2, callbacks=[_StopAtEpochStart()])
+        lightning_patch(trainer)
+        trainer.fit(TinyLightningNet(), train_dataloaders=DataLoader(_EmptyStream()))
+
+    assert fake.steps() == [0]
+
+
+def test_sized_empty_reload_preserves_plateau_scheduler_and_retry_weights():
+    class PlateauNet(RecordingNet):
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=0.1, momentum=0.9)
+            scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, patience=0, factor=0.5)
+            return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "monitor": "score"}}
+
+        def on_train_epoch_end(self):
+            # An extra scheduler step on this unchanged metric would halve the learning rate.
+            self.log("score", 1.0)
+
+        def on_train_start(self):
+            self.start_lr = self.trainer.optimizers[0].param_groups[0]["lr"]
+
+    def run(retry):
+        fake = _FakeFlare(_train_tasks(2))
+        with _flare(fake):
+            trainer = _pl_trainer(max_steps=2, reload_dataloaders_every_n_epochs=1, callbacks=[_EpochGuard(2)])
+            lightning_patch(trainer)
+            module = PlateauNet()
+            trainer.fit(module, train_dataloaders=_loader(2))
+            if retry:
+                data = _ReloadingData("sized-empty")
+                with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):
+                    trainer.fit(module, datamodule=data)
+                assert data.calls == 2
+                assert fake.steps() == [2]
+                assert trainer.lr_scheduler_configs[0].interval == "epoch"
+            trainer.fit(module, train_dataloaders=_loader(2))
+
+        assert fake.steps() == [2, 2]
+        assert module.start_lr == 0.1
+        assert module.seen[2].last_epoch == 1
+        assert trainer.optimizers[0].param_groups[0]["lr"] == 0.05
+        return fake.sent_snapshots[1]
+
+    expected = run(retry=False)
+    actual = run(retry=True)
+    for name, value in expected.items():
+        assert torch.equal(actual[name], value)
+
+
 def test_empty_retry_preserves_epoch_scheduler_frequency():
     class EpochNet(RecordingNet):
         def configure_optimizers(self):
@@ -2218,14 +2280,9 @@ def test_empty_retry_preserves_epoch_scheduler_frequency():
     ],
 )
 def test_empty_iterable_cannot_repeat_empty_epochs_without_an_epoch_limit(sync_interval, limits, module_type):
-    class StopBeforeMinimum(_EpochGuard):
-        def on_train_epoch_start(self, trainer, pl_module):
-            super().on_train_epoch_start(trainer, pl_module)
-            trainer.should_stop = True
-
     fake = _FakeFlare(_train_tasks(1))
     with _flare(fake):
-        guard = StopBeforeMinimum() if "min_steps" in limits else _EpochGuard()
+        guard = _StopAtEpochStart() if "min_steps" in limits else _EpochGuard()
         trainer = _pl_trainer(callbacks=[guard], **limits)
         lightning_patch(trainer, sync_every_n_steps=sync_interval)
         with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):

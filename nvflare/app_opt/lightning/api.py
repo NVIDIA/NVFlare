@@ -242,6 +242,7 @@ class _FLCallbackBase(Callback):
         self._fit_error = None
         self._restart_error = None
         self._trainer_limits = None
+        self._held_lr_scheduler_configs = None
         self._empty_epoch = False
         self._consecutive_empty_epochs = 0
         self._start_epoch_progress = None
@@ -288,7 +289,21 @@ class _FLCallbackBase(Callback):
                 fit_loop.epoch_loop.min_steps,
             )
 
+    def _pause_lr_schedulers(self, trainer):
+        if self._held_lr_scheduler_configs is None:
+            # Keep schedulers visible to checkpoints while disabling Lightning's automatic steps.
+            self._held_lr_scheduler_configs = trainer.strategy.lr_scheduler_configs
+            trainer.strategy.lr_scheduler_configs = [
+                dataclasses.replace(config, interval="never") for config in self._held_lr_scheduler_configs
+            ]
+
+    def _restore_lr_scheduler_configs(self, trainer):
+        if self._held_lr_scheduler_configs is not None:
+            trainer.strategy.lr_scheduler_configs = self._held_lr_scheduler_configs
+            self._held_lr_scheduler_configs = None
+
     def _restore_fit_state(self, trainer):
+        self._restore_lr_scheduler_configs(trainer)
         if self._consecutive_empty_epochs and self._fit_error and not self._restart_error:
             # A retry must use the same epoch for scheduler frequency and sampler seeding.
             trainer.fit_loop.epoch_progress.load_state_dict(self._start_epoch_progress)
@@ -347,6 +362,8 @@ class _FLCallbackBase(Callback):
         trainer.should_stop = True
         self._save_trainer_limits(trainer)
         trainer.fit_loop.max_epochs = trainer.current_epoch + 1
+        # Lightning can still step ReduceLROnPlateau after this hook on a zero-length reload.
+        self._pause_lr_schedulers(trainer)
         self._abort_empty_fit(trainer)
 
     def _abort_empty_fit(self, trainer):
@@ -659,7 +676,6 @@ class _StepSyncFLCallback(_FLCallbackBase):
         self.sync_every_n_steps = sync_every_n_steps
         self._trainer_step_budget = None
         self._received_model = None
-        self._held_lr_scheduler_configs = None
 
     def on_fit_start(self, trainer, pl_module):
         super().on_fit_start(trainer, pl_module)
@@ -704,10 +720,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
                 self._receive_next_round(trainer)
             received, self._received_model = self._received_model, None
             if received is None:
-                self._held_lr_scheduler_configs = trainer.strategy.lr_scheduler_configs
-                trainer.strategy.lr_scheduler_configs = [
-                    dataclasses.replace(config, interval="never") for config in self._held_lr_scheduler_configs
-                ]
+                self._pause_lr_schedulers(trainer)
                 _skip_rest_of_epoch(pl_module)
                 return
             input_model = self._load_received_model(trainer, pl_module, received)
@@ -762,15 +775,6 @@ class _StepSyncFLCallback(_FLCallbackBase):
         if self._trainer_limits is not None:  # A skipped training loop also skips on_train_end.
             self._restore_fit_state(trainer)
         super().on_fit_end(trainer, pl_module)
-
-    def _restore_lr_scheduler_configs(self, trainer):
-        if self._held_lr_scheduler_configs is not None:
-            trainer.strategy.lr_scheduler_configs = self._held_lr_scheduler_configs
-            self._held_lr_scheduler_configs = None
-
-    def _restore_fit_state(self, trainer):
-        self._restore_lr_scheduler_configs(trainer)
-        super()._restore_fit_state(trainer)
 
     def _params_to_send(self, trainer, pl_module):
         if trainer.global_rank != 0:
