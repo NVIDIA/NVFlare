@@ -344,8 +344,21 @@ class TestAggregateModel:
         assert aggregated.meta["nr_aggregated"] == 1
         assert aggregated.meta["current_round"] == 0
 
+        assert AppConstants.METRICS_AGGREGATION_INFO not in aggregated.meta
         # Verify assembler was called
         assert self.mock_assembler.assemble_called
+
+    def test_opt_in_records_site_metrics_without_a_global_score(self):
+        self.aggregator.record_site_metrics = True
+        self.aggregator.accept_model(
+            FLModel(params={"weight": np.array([1.0])}, metrics={"homogeneity": 0.7}, meta={"client_name": "site-1"})
+        )
+        result = self.aggregator.aggregate_model()
+        assert result.metrics is None
+        assert result.meta[AppConstants.METRICS_AGGREGATION_INFO] == {
+            "metric_source": "client_reported_flmodel_metrics",
+            "use_contribution_sites": True,
+        }
 
     def test_aggregate_model_multiple_clients(self):
         """Test aggregation with multiple clients (averaging)."""

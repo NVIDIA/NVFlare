@@ -13,13 +13,15 @@
 # limitations under the License.
 
 import argparse
+from contextlib import closing
 
 from sklearn.cluster import KMeans, MiniBatchKMeans, kmeans_plusplus
 from sklearn.metrics import homogeneity_score
-from torch.utils.tensorboard import SummaryWriter
 
 import nvflare.client as flare
+from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_opt.sklearn.data_loader import load_data_for_range
+from nvflare.app_opt.tracking.tb.tb_event_writer import TensorBoardEventWriter
 
 
 def main():
@@ -51,32 +53,40 @@ def main():
         help="end index of validation data",
     )
     args = parser.parse_args()
+    # Load data
+    train_data = load_data_for_range(args.data_path, args.train_start, args.train_end)
+    valid_data = load_data_for_range(args.data_path, args.valid_start, args.valid_end)
+
+    flare.init()
+    try:
+        with closing(TensorBoardEventWriter(log_dir="./logs")) as writer:
+            train(train_data, valid_data, writer)
+    finally:
+        flare.shutdown()
+
+
+def train(train_data, valid_data, writer):
     max_iter = 1
     n_init = 1
     reassignment_ratio = 0
     n_clusters = 0
-    writer = SummaryWriter(log_dir="./logs")
 
-    # Load data
-    train_data = load_data_for_range(args.data_path, args.train_start, args.train_end)
     x_train = train_data[0]
     n_samples = train_data[2]
-    valid_data = load_data_for_range(args.data_path, args.valid_start, args.valid_end)
 
-    # initializes NVFlare client API
-    flare.init()
     # Train federated rounds
     # start with global model at the beginning of each round
     while flare.is_running():
         # receives FLModel from NVFlare
         input_model = flare.receive()
+        if input_model is None:
+            break
         curr_round = input_model.current_round
         global_param = input_model.params
         print(f"current_round={curr_round}")
 
         if curr_round == 0:
             # first round, compute initial center with kmeans++ method
-            # model will be None for this round
             n_clusters = global_param["n_clusters"]
             center_local, _ = kmeans_plusplus(x_train, n_clusters=n_clusters, random_state=0)
             params = {"center": center_local, "count": None}
@@ -115,8 +125,8 @@ def main():
         # construct trained FL model
         output_model = flare.FLModel(
             params=params,
-            metrics={"metrics": homo},
-            meta={"NUM_STEPS_CURRENT_ROUND": n_samples},
+            metrics={"homogeneity": homo},
+            meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: n_samples},
         )
         # send model back to NVFlare
         flare.send(output_model)

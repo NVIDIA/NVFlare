@@ -40,11 +40,14 @@ class CollectAndAssembleModelAggregator(ModelAggregator):
 
     Args:
         assembler_id: ID of the Assembler component to use for aggregation.
+        record_site_metrics: Allow server artifacts to retain client-reported metrics
+            without computing a global score. Disabled by default.
     """
 
-    def __init__(self, assembler_id: str):
+    def __init__(self, assembler_id: str, record_site_metrics: bool = False):
         super().__init__()
         self.assembler_id = assembler_id
+        self.record_site_metrics = record_site_metrics
         self.assembler: Optional[Assembler] = None
 
     def accept_model(self, model: FLModel) -> None:
@@ -124,6 +127,11 @@ class CollectAndAssembleModelAggregator(ModelAggregator):
             meta={"nr_aggregated": site_num, "current_round": current_round},
         )
 
+        if self.record_site_metrics is True:
+            aggregated_model.meta[AppConstants.METRICS_AGGREGATION_INFO] = {
+                "metric_source": "client_reported_flmodel_metrics",
+                "use_contribution_sites": True,
+            }
         return aggregated_model
 
     def reset_stats(self) -> None:
