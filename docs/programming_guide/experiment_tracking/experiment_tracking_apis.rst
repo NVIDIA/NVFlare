@@ -189,6 +189,8 @@ Start the MLflow server with one of the following commands:
   mlflow ui -port 5000
 
 
+.. _streaming_metrics_to_clients:
+
 Streaming metrics to FL clients
 ===============================
 

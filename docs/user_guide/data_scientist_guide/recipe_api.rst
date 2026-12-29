@@ -426,16 +426,14 @@ Shared helpers:
 
 Utility helpers:
 
-``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None)``
-   Add supported experiment tracking receivers such as TensorBoard, MLflow, or
-   Weights & Biases. With ``client_side=True``, ``clients`` limits which sites
-   receive the client-side receiver; call once per site with different
-   ``tracking_config`` values for per-site tracking destinations. For MLflow,
-   omitting ``tracking_config`` uses local storage and defaults the experiment
-   name to ``<recipe-name>-experiment``. The run-name suffix defaults to
-   ``<recipe-name>-Server`` for server-side tracking and
-   ``<recipe-name>-Client`` for client-side tracking. Keep tracking credentials
-   in the executing site's environment or mounted secret files; never put them
+``add_experiment_tracking(recipe, tracking_type, tracking_config=None)``
+   Record the metrics that clients stream to the server with TensorBoard,
+   MLflow, or Weights & Biases. In-process training scripts need a
+   ``ConvertToFedEvent`` client component to stream their metrics.
+   FedAvg-style recipes include it, but Cyclic and Swarm do not. For MLflow, omitting ``tracking_config`` uses
+   local storage, names the experiment ``<recipe-name>-experiment``, and ends
+   each run name with ``<recipe-name>-Server``. Keep tracking credentials
+   in the server's environment or mounted secret files; never put them
    in ``tracking_config``.
 
 ``add_cross_site_evaluation(recipe, submit_model_timeout=600, validation_timeout=6000, participating_clients=None)``

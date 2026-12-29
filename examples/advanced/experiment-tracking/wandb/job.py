@@ -26,16 +26,6 @@ def define_parser():
     parser.add_argument("--num_rounds", type=int, default=5)
     parser.add_argument("--script", type=str, default="client.py")
     parser.add_argument("--launch_external_process", action="store_true", help="Launch as external process")
-    parser.add_argument(
-        "--streamed_to_clients",
-        action="store_true",
-        help="Enable client-side tracking (each client logs to its own WandB run)",
-    )
-    parser.add_argument(
-        "--disable_server_tracking",
-        action="store_true",
-        help="Disable server-side tracking (by default, server-side tracking is enabled)",
-    )
     return parser.parse_args()
 
 
@@ -71,16 +61,8 @@ def main():
         },
     }
 
-    # Add experiment tracking
-    # - server_side: Aggregates metrics from all clients to a single WandB run (default)
-    # - client_side: Each client tracks its own local metrics to separate WandB runs
-    add_experiment_tracking(
-        recipe,
-        "wandb",
-        tracking_config=wandb_config,
-        client_side=args.streamed_to_clients,
-        server_side=not args.disable_server_tracking,
-    )
+    # Stream metrics from all clients to the server, which logs them to W&B
+    add_experiment_tracking(recipe, "wandb", tracking_config=wandb_config)
 
     from nvflare.recipe import SimEnv
 

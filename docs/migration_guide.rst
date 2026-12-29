@@ -88,6 +88,28 @@ Python Version
 FLARE 2.10 supports Python 3.11 through 3.15. Create new virtual environments and
 rebuild any FLARE container images that use Python 3.10 before upgrading.
 
+Experiment Tracking Always Streams to the Server
+------------------------------------------------
+
+``add_experiment_tracking()`` no longer accepts ``client_side``,
+``server_side``, or ``clients``. Passing any of them raises ``TypeError``.
+It always adds the tracking receiver to the server, which was already the
+default:
+
+.. code-block:: python
+
+   add_experiment_tracking(recipe, "mlflow")
+
+Remove these arguments from your job scripts. Jobs that are already exported
+are not affected.
+
+To record metrics at each site instead, do not call this function. Export the
+job and add a receiver to each client configuration, as described in
+:ref:`streaming_metrics_to_clients`. To stop metrics from leaving the site, also
+remove the ``event_to_fed`` component from that configuration. This works only
+for in-process training scripts. External-process scripts always send their
+metrics to the server.
+
 XGBoost Deprecation
 -------------------
 
