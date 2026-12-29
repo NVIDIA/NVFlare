@@ -1321,6 +1321,24 @@ class TestFedAvgAggregation:
         aggr_result = BaseFedAvg.aggregate_fn([result1, result2])
         assert aggr_result.metrics is None
 
+    @pytest.mark.parametrize("shape", [(1,), ()], ids=["one-element", "0d"])
+    def test_aggregate_fn_keeps_one_element_sparse_tensor_metric(self, shape):
+        """A sparse COO metric supports .item() but not reshape; it must not abort the round or change layout."""
+        torch = pytest.importorskip("torch")
+        indices = torch.zeros((len(shape), 1), dtype=torch.long)
+        sparse = torch.sparse_coo_tensor(indices, torch.tensor([0.8]), size=shape)
+        first = self._client_result("site-1", {"accuracy": 0.8, "sparse": sparse})
+        second = self._client_result("site-2", {"accuracy": 0.9})
+        second.params = {"w": 3.0}
+
+        aggr_result = BaseFedAvg.aggregate_fn([first, second])
+
+        assert aggr_result.params == {"w": 2.0}
+        assert aggr_result.metrics["accuracy"] == pytest.approx(0.85)
+        result = aggr_result.metrics["sparse"]
+        assert (result.layout, result.dtype, tuple(result.shape)) == (torch.sparse_coo, torch.float32, shape)
+        assert result.to_dense().item() == pytest.approx(0.8)
+
     def test_base_fedavg_aggregate_fn_keeps_single_element_jagged_tensor_metric(self):
         """A one-element jagged tensor (no .item() support) must not abort aggregation of other metrics."""
         torch = pytest.importorskip("torch")
