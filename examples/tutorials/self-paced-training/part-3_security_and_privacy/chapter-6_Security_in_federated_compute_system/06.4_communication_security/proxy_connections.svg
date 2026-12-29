@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="212" viewBox="0 0 1000 212"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">Two separate transport connections</title>
+  <desc id="desc">The hospital connects to the public gateway. The gateway reads the message, then connects to an internal FL server. Each listener has its own name and connection settings.</desc>
+  <defs>
+    <marker id="first" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#124b80"/>
+    </marker>
+    <marker id="second" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="212" rx="12" fill="#fff"/>
+  <rect x="15" y="57" width="217" height="104" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="123" y="102" fill="#124b80" font-size="21" font-weight="bold">Hospital</text>
+  <text x="123" y="128" fill="#1c364c" font-size="18">Training client</text>
+  <rect x="368" y="57" width="264" height="104" rx="10" fill="#fff3dd" stroke="#c78c35" stroke-width="1.7"/>
+  <text x="500" y="102" fill="#854909" font-size="21" font-weight="bold">Proxy</text>
+  <text x="500" y="128" fill="#1c364c" font-size="18">gateway.example.org</text>
+  <rect x="768" y="57" width="217" height="104" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="876" y="102" fill="#155f4a" font-size="21" font-weight="bold">FL server</text>
+  <text x="876" y="128" fill="#1c364c" font-size="18">fl.internal</text>
+  <path d="M232 109 H364" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#first)"/>
+  <path d="M632 109 H764" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#second)"/>
+  <text x="300" y="92" fill="#124b80" font-size="19" font-weight="bold">TLS</text>
+  <text x="700" y="92" fill="#155f4a" font-size="19" font-weight="bold">TLS</text>
+  <text x="500" y="31" fill="#854909" font-size="20" font-weight="bold">TLS terminates here</text>
+  <text x="500" y="194" fill="#1c364c" font-size="19" font-weight="bold">The proxy can read an ordinary model update between connections.</text>
+</svg>

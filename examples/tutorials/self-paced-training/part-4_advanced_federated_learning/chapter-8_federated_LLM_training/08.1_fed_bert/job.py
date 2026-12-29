@@ -14,70 +14,36 @@
 
 import argparse
 
-from model import BertModel, GPTModel
-
-from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
-from nvflare.app_common.workflows.fedavg import FedAvg
-from nvflare.app_opt.pt.job_config.model import PTModel
-from nvflare.job_config.api import FedJob
-from nvflare.job_config.script_runner import ScriptRunner
-
-
-def define_parser():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--model_name",
-        type=str,
-        default="Bert",
-        help="Which model to choose, either Bert or GPT",
-    )
-    return parser.parse_args()
+from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+from nvflare.recipe import SimEnv
 
 
 def main():
-    args = define_parser()
-    model_name = args.model_name
+    parser = argparse.ArgumentParser(description="Federated named entity recognition on the NCBI disease corpus")
+    parser.add_argument("--model_name", type=str.lower, choices=("bert", "gpt"), default="bert")
+    parser.add_argument("--num_rounds", type=int, default=5)
+    parser.add_argument("--gpu", default="0")
+    args = parser.parse_args()
 
-    # Create the FedJob
-    if model_name.lower() == "bert":
-        num_clients = 4
-        job = FedJob(name="Bert", min_clients=num_clients)
-        train_model_name = "bert-base-uncased"
-        model = PTModel(BertModel(num_labels=3, model_name=train_model_name))
-        output_path = "Bert"
-    elif model_name.lower() == "gpt":
-        num_clients = 2
-        job = FedJob(name="GPT", min_clients=num_clients)
-        train_model_name = "gpt2"
-        model = PTModel(GPTModel(num_labels=3, model_name=train_model_name))
-        output_path = "GPT"
+    if args.model_name == "bert":
+        name, model_name, num_clients = "Bert", "bert-base-uncased", 4
     else:
-        raise ValueError(f"Invalid model_name: {model_name}, only Bert and GPT are supported.")
+        name, model_name, num_clients = "GPT", "gpt2", 2
 
-    # Local training parameters
-    num_rounds = 5
     dataset_path = f"/tmp/nvflare/dataset/nlp_ner/{num_clients}_split"
-    train_script = "client.py"
-    train_args = f"--dataset_path {dataset_path} --model_name {train_model_name}"
-
-    # Define the controller workflow and send to server
-    controller = FedAvg(
-        num_clients=num_clients,
-        num_rounds=num_rounds,
+    recipe = FedAvgRecipe(
+        name=name,
+        model={"class_path": f"model.{name}Model", "args": {"model_name": model_name, "num_labels": 3}},
+        min_clients=num_clients,
+        num_rounds=args.num_rounds,
+        train_script="client.py",
+        train_args=f"--dataset_path {dataset_path} --model_name {model_name}",
+        key_metric="eval_f1",
     )
-    job.to_server(controller)
-
-    # Define the initial global model and send to server
-    job.to_server(model)
-    job.to(IntimeModelSelector(key_metric="eval_acc"), "server")
-
-    # Add executor to clients
-    executor = ScriptRunner(script=train_script, script_args=train_args)
-    job.to_clients(executor)
-
-    # Export job config and run the job
-    job.export_job("/tmp/nvflare/workspace/jobs/")
-    job.simulator_run(f"/tmp/nvflare/workspace/works/{output_path}", n_clients=num_clients, gpu="0")
+    recipe.add_server_file("model.py")
+    env = SimEnv(num_clients=num_clients, gpu_config=args.gpu, workspace_root="/tmp/nvflare/workspace/works")
+    run = recipe.execute(env)
+    print("Results:", run.get_result())
 
 
 if __name__ == "__main__":
