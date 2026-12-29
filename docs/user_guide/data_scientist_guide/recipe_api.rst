@@ -92,7 +92,10 @@ The following recipes support the option.
 
 * PyTorch, TensorFlow, NumPy and scikit-learn FedAvg, including PyTorch FedProx
   and FedCE and NumPy logistic regression (``FedAvgLrRecipe``).
-* TensorFlow FedOpt, which evaluates the weights after the server optimizer step.
+* PyTorch and TensorFlow FedOpt, which evaluate the weights after the server optimizer step.
+* PyTorch FedAvg with homomorphic encryption (``FedAvgRecipeWithHE``). Clients use
+  the same decryption filter for training and validation. The recipe's encryption
+  filter for training updates does not encrypt validation metrics.
 * PyTorch and TensorFlow SCAFFOLD, which send only model weights for validation.
   Handle evaluation before reading training controls or updating control variates.
 * Cyclic, including PyTorch and TensorFlow. After a successful last relay, every
@@ -100,8 +103,11 @@ The following recipes support the option.
   or cancelled last relay skips evaluation. Only the final broadcast supplies a
   comparable global score for selection.
 
-The PyTorch FedOpt and homomorphic encryption recipes use ``ScatterAndGather``,
-which does not support this option. Swarm Learning also uses a separate workflow.
+PyTorch FedOpt and FedAvg with homomorphic encryption use ``ScatterAndGather``.
+You can also enable the option directly on that controller. Training can finish
+a round after reaching ``min_clients``, but final selection requires valid metrics
+from every client targeted in the last round. Swarm Learning uses a separate
+workflow and does not support this option.
 
 This option defaults to ``False`` for compatibility with train-only scripts.
 Clients must handle ``flare.is_evaluate()`` and return an ``FLModel`` containing
@@ -116,7 +122,7 @@ For example, after applying the received global weights::
        continue
 
 Each client must report the selector's configured ``key_metric``. The SCAFFOLD,
-TensorFlow FedOpt, Cyclic and logistic regression recipes use ``accuracy``.
+FedOpt, FedAvg with HE, Cyclic and logistic regression recipes use ``accuracy``.
 ``IntimeModelSelector`` applies its client weighting and min/max policy to those
 metrics and selects the final model as best only when it improves the selected
 score. A persistor supporting best-model events, such as the default PyTorch

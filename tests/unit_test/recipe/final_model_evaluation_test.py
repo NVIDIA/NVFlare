@@ -22,6 +22,7 @@ from nvflare.app_common.np.recipes.lr.fedavg import FedAvgLrRecipe
 from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.app_opt.pt.recipes.fedce import FedCERecipe
+from nvflare.app_opt.pt.recipes.fedopt import FedOptRecipe
 from nvflare.app_opt.pt.recipes.fedprox import FedProxRecipe
 from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
 from nvflare.app_opt.sklearn.recipes.fedavg import SklearnFedAvgRecipe
@@ -33,6 +34,7 @@ from nvflare.app_opt.sklearn.recipes.svm import SVMFedAvgRecipe
     "kind",
     [
         "pt",
+        "fedopt",
         "fedprox",
         "fedce",
         "numpy",
@@ -81,6 +83,7 @@ def test_final_evaluation_recipe_options_reach_exported_controller(tmp_path, kin
     else:
         cls = {
             "pt": FedAvgRecipe,
+            "fedopt": FedOptRecipe,
             "fedprox": FedProxRecipe,
             "fedce": FedCERecipe,
             "scaffold": ScaffoldRecipe,
@@ -94,7 +97,7 @@ def test_final_evaluation_recipe_options_reach_exported_controller(tmp_path, kin
     if kind == "tf_cyclic":
         persistor = next(c for c in config["components"] if c["id"] == "persistor")
         assert persistor["args"]["source_ckpt_file_full_name"] == "/server/model.keras"
-    if kind in ("lr", "scaffold", "cyclic", "tf_fedopt", "tf_scaffold", "tf_cyclic"):
+    if kind in ("lr", "fedopt", "scaffold", "cyclic", "tf_fedopt", "tf_scaffold", "tf_cyclic"):
         selectors = [c for c in config["components"] if c["id"] == "model_selector"]
         assert len(selectors) == 1
         assert selectors[0]["args"]["key_metric"] == "accuracy"
