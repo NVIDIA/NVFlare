@@ -54,9 +54,9 @@ class PTModelPersistenceFormatManager(object):
         Args:
             data (dict): either the dictionary mapping variables to values or a dict of dict.
             default_train_conf (dict, optional): configuration for train. Defaults to None.
-            allow_numpy_conversion (bool): If set to True, enables conversion between PyTorch tensors and NumPy arrays.
-                PyTorch tensors will be converted to NumPy arrays during 'load_model',
-                and NumPy arrays will be converted to PyTorch tensors during 'save_model'. Defaults to True.
+            allow_numpy_conversion (bool): If True, converts PyTorch tensors to NumPy arrays during
+                'load_model'. Defaults to True. Ordinary NumPy weights are always converted to tensors
+                when saving, independently of this load policy. Filter-processed weights remain unchanged.
 
         Raises:
             TypeError: when data is not a dictionary
@@ -124,8 +124,8 @@ class PTModelPersistenceFormatManager(object):
         weights_dict = OrderedDict()
         for k, v in self.var_dict.items():
             is_processed = processed_vars.get(k, False)
-            if not is_processed and self._allow_numpy_conversion:
-                # convert back to tensor
+            if not is_processed and (self._allow_numpy_conversion or isinstance(v, (np.ndarray, np.generic))):
+                # Native checkpoints store ordinary NumPy weights as tensors for weights-only loading.
                 weights_dict[k] = torch.as_tensor(v)
             else:
                 weights_dict[k] = v

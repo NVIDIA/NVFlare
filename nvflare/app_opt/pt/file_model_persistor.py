@@ -109,8 +109,9 @@ class PTFileModelPersistor(ModelPersistor):
                 and any types added via :func:`torch.serialization.add_safe_globals`. Defaults to True (safe mode). Set to False
                 for legacy checkpoints that require full unpickling (pre-PyTorch 2.6 behavior).
             allow_numpy_conversion (bool): If True, converts PyTorch tensors to NumPy arrays during
-                'load_model' and NumPy arrays to PyTorch tensors during 'save_model'. Defaults to False,
-                preserving PyTorch tensors without implicit NumPy conversion.
+                'load_model'. Defaults to False, preserving PyTorch tensors without implicit NumPy conversion.
+                Ordinary NumPy weights are always saved as tensors for safe checkpoint loading;
+                filter-processed weights remain unchanged.
             load_device: Optional torch device for loading the initial checkpoint. Defaults to None, which loads on
                 cuda:0 when CUDA is available, otherwise cpu.
         Raises:

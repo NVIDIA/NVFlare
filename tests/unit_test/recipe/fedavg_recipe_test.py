@@ -1553,6 +1553,8 @@ class TestNumpyFedAvgRecipeInitialCkpt:
 @pytest.mark.parametrize("conversion", [None, True, False])
 def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_format, conversion):
     from nvflare.apis.fl_context import FLContext
+    from nvflare.app_common.abstract.model import make_model_learnable
+    from nvflare.app_common.app_constant import AppConstants
     from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
     train_script = tmp_path / "train.py"
@@ -1587,6 +1589,30 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     weights = deployed.load_model(FLContext())["weights"]
     assert isinstance(weights["weight"], np.ndarray if expected_conversion else torch.Tensor)
     np.testing.assert_array_equal(weights["weight"], [1.0, 2.0])
+
+    # Simulate an aggregated update in the configured exchange format, then restart.
+    update = np.array([3.0, 4.0], dtype=np.float32)
+    weights["weight"] = update if expected_format == "numpy" else torch.as_tensor(update)
+    saved = tmp_path / "trained.pt"
+    deployed._ckpt_save_path = str(saved)
+    ctx = FLContext()
+    deployed.save_model(make_model_learnable(weights, {}), ctx)
+    ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+    deployed.save_model_history(make_model_learnable(weights, {}), ctx)
+    history = tmp_path / "model_history" / "round_000001_trained.pt"
+    for path in (saved, history):
+        checkpoint_weights = torch.load(path, weights_only=True)["model"]
+        assert isinstance(checkpoint_weights["weight"], torch.Tensor)
+        torch.testing.assert_close(checkpoint_weights["weight"], torch.as_tensor(update))
+        reloaded = PTFileModelPersistor(
+            source_ckpt_file_full_name=str(path),
+            load_device="cpu",
+            allow_numpy_conversion=expected_conversion,
+        ).load_model(FLContext())["weights"]
+        assert isinstance(reloaded["weight"], np.ndarray if expected_conversion else torch.Tensor)
+        np.testing.assert_array_equal(reloaded["weight"], update)
+    assert deployed.allow_numpy_conversion is expected_conversion
+    assert persistor.allow_numpy_conversion is expected_conversion
 
 
 def test_reused_pt_persistor_keeps_tensor_policy_across_recipe_formats(tmp_path):
