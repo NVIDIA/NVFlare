@@ -59,6 +59,105 @@ intentionally separate. Use recipes for supported high-level workflows. Use
 component placement or custom job construction, and keep that assembly behind
 a dedicated recipe when exposing a reusable high-level entrypoint.
 
+Final model evaluation
+----------------------
+
+Clients commonly evaluate the incoming global model before local training.
+In N FedAvg rounds, clients score the initial model and the first N-1 aggregates.
+The last aggregate can be the best model, but no training round sends it back to
+clients for scoring. In Cyclic training, clients see different weights within
+each relay. Comparing their training scores cannot tell you how the last model
+performs across sites.
+
+Set ``evaluate_final_model=True`` to add one evaluation-only broadcast after
+training. For example, with FedAvg::
+
+   recipe = FedAvgRecipe(
+       name="training",
+       model=model,
+       min_clients=2,
+       num_rounds=3,
+       train_script="client.py",
+       evaluate_final_model=True,
+       final_evaluation_timeout=600,
+   )
+
+The server sends the final in-memory weights in a single ``validate`` task to
+the clients targeted in the last training round. There is no additional training
+or weight aggregation. If FedAvg stops early, the task uses the last update
+even if the latest checkpoint holds an earlier model. If all updates were
+skipped, there is no final evaluation.
+
+The following recipes support the option.
+
+* PyTorch, TensorFlow, NumPy and scikit-learn FedAvg, including PyTorch FedProx
+  and FedCE and NumPy logistic regression (``FedAvgLrRecipe``).
+* PyTorch and TensorFlow FedOpt, which evaluate the weights after the server optimizer step.
+* PyTorch FedAvg with homomorphic encryption (``FedAvgRecipeWithHE``). Clients use
+  the same decryption filter for training and validation. The recipe's encryption
+  filter for training updates does not encrypt validation metrics.
+* PyTorch and TensorFlow SCAFFOLD, which send only model weights for validation.
+  Handle evaluation before reading training controls or updating control variates.
+* Cyclic, including PyTorch and TensorFlow. After a successful last relay, every
+  distinct site in its target list scores the same final weights once. A timed-out
+  or cancelled last relay skips evaluation. Only the final broadcast supplies a
+  comparable global score for selection.
+
+PyTorch FedOpt and FedAvg with homomorphic encryption use ``ScatterAndGather``.
+You can also enable the option directly on that controller. Training can finish
+a round after reaching ``min_clients``, but final selection requires valid metrics
+from every client targeted in the last round. Swarm Learning uses a separate
+workflow and does not support this option.
+
+This option defaults to ``False`` for compatibility with train-only scripts.
+Clients must handle ``flare.is_evaluate()`` and return an ``FLModel`` containing
+metrics only. Use a loop such as ``while flare.is_running()`` so the script
+stays available after the last training request. Guard training code
+with ``flare.is_train()`` and keep evaluation free of training-state updates.
+For example, after applying the received global weights::
+
+   if flare.is_evaluate():
+       accuracy = evaluate(model, validation_loader)
+       flare.send(flare.FLModel(metrics={"accuracy": accuracy}))
+       continue
+
+Each client must report the selector's configured ``key_metric``. The SCAFFOLD,
+FedOpt, FedAvg with HE, Cyclic and logistic regression recipes use ``accuracy``.
+``IntimeModelSelector`` applies its client weighting and min/max policy to those
+metrics and selects the final model as best only when it improves the selected
+score. A persistor supporting best-model events, such as the default PyTorch
+persistor, then saves the best checkpoint. This allows a one-training-round run
+to produce a best checkpoint with a compatible persistor. TensorFlow and NumPy
+default persistors save the latest weights. The metrics summary records the
+selection without a separate best checkpoint.
+The final evaluation does not overwrite the final model with client weights.
+
+``final_evaluation_timeout`` is a positive integer in seconds (default 6000).
+Aborted, missing, failed, stale, or weight-bearing validation replies cannot
+promote the final model. A reply that sets ``current_round`` must use the round of
+the received model. The client API fills it in when omitted. If any targeted client does not
+return valid metrics, the server logs a warning that names those clients and skips
+best-model selection for the final model. The checkpoints saved during training
+are unchanged, and the missing metrics do not by themselves fail the job.
+
+The usual runtime checks still apply during final evaluation and can abort the job.
+Examples are a disconnect that leaves fewer clients than the job's required minimum
+(with ``min_clients`` equal to the number of enrolled clients, any disconnect), and
+a client that has no executor for the ``validate`` task.
+
+The job still has N training rounds. The evaluation request uses
+``current_round=N`` for a run starting at zero, while ``total_rounds`` remains N.
+Use the task type to distinguish evaluation from training. Best-selection
+metadata uses that final model round, and ``metrics_summary.json`` reports
+per-client final metrics separately under ``final_model_evaluation``. Its
+``final_aggregated_metrics`` field continues to describe the training-round
+metrics, which may evaluate an earlier incoming model.
+
+Explicit cross-site evaluation helpers remain separate workflows and may
+perform additional evaluations. With ``NumpyFedAvgRecipe``, enabling
+``evaluate_final_model`` makes the client script answer cross-site validation
+tasks too. The recipe omits the synthetic ``NPValidator``.
+
 Recipe Execution
 ----------------
 

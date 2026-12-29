@@ -41,6 +41,9 @@ class CyclicRecipe(BaseCyclicRecipe):
             Note: TensorFlow can load full models from .h5/SavedModel without model.
         num_rounds: Number of complete training rounds to execute. Defaults to 2.
         min_clients: Minimum number of clients required to participate. Must be >= 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the client training script to execute.
         train_args: Additional command-line arguments to pass to the training script.
         launch_external_process: Whether to run training in a separate process. Defaults to False.
@@ -76,27 +79,13 @@ class CyclicRecipe(BaseCyclicRecipe):
         shutdown_timeout: float = 0.0,
         server_config_overrides: Optional[Dict[str, Any]] = None,
         client_config_overrides: Optional[Dict[str, Any]] = None,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
-        # Validate initial_ckpt early (base class won't see it since we pass None)
-        from nvflare.recipe.utils import validate_ckpt
-
-        validate_ckpt(initial_ckpt)
-
-        # Store initial_ckpt for _setup_model_and_persistor; wrap model with TFModel there
-        self._tf_initial_ckpt = initial_ckpt
-        if model is None and initial_ckpt is None:
-            model_to_pass = None
-        elif isinstance(model, TFModel):
-            model_to_pass = model
-            self._tf_initial_ckpt = None  # Already handled by TFModel wrapper
-        else:
-            # Don't wrap yet — prepare_initial_ckpt needs the job which doesn't exist yet
-            model_to_pass = model
-
         super().__init__(
             name=name,
-            model=model_to_pass,
-            initial_ckpt=None,  # Handled in _setup_model_and_persistor
+            model=model,
+            initial_ckpt=initial_ckpt,
             num_rounds=num_rounds,
             min_clients=min_clients,
             train_script=train_script,
@@ -113,11 +102,13 @@ class CyclicRecipe(BaseCyclicRecipe):
             shutdown_timeout=shutdown_timeout,
             server_config_overrides=server_config_overrides,
             client_config_overrides=client_config_overrides,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )
 
     def _setup_model_and_persistor(self, job) -> str:
         """Override to handle TensorFlow-specific model setup with relative ckpt support."""
-        if self.model is None and self._tf_initial_ckpt is None:
+        if self.model is None and self.initial_ckpt is None:
             return ""
 
         # If model is already a TFModel wrapper (user passed TFModel directly), use as-is
@@ -127,7 +118,7 @@ class CyclicRecipe(BaseCyclicRecipe):
 
         from nvflare.recipe.utils import resolve_initial_ckpt
 
-        ckpt_path = resolve_initial_ckpt(self._tf_initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
+        ckpt_path = resolve_initial_ckpt(self.initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
         tf_model = TFModel(model=self.model, initial_ckpt=ckpt_path)
         result = job.to_server(tf_model, id="persistor")
         return extract_persistor_id(result)

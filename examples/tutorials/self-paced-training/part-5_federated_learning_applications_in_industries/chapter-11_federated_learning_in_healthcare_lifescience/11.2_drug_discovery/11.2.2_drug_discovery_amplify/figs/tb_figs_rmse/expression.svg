@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="864pt" height="576pt" viewBox="0 0 864 576" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="864pt" height="576pt" viewBox="-18 0 900 600" style="background-color: white" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
@@ -58,7 +58,7 @@ L 0 3.5
      </g>
      <g id="text_1">
       <!-- 0 -->
-      <g transform="translate(127.876374 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(129.466999 540.435313) scale(0.25 -0.25)">
        <defs>
         <path id="DejaVuSans-30" d="M 2034 4250 
 Q 1547 4250 1301 3770 
@@ -99,7 +99,7 @@ L 226.563913 69.12
      </g>
      <g id="text_2">
       <!-- 5000 -->
-      <g transform="translate(188.388913 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(194.751413 540.435313) scale(0.25 -0.25)">
        <defs>
         <path id="DejaVuSans-35" d="M 691 4666 
 L 3169 4666 
@@ -147,7 +147,7 @@ L 315.707701 69.12
      </g>
      <g id="text_3">
       <!-- 10000 -->
-      <g transform="translate(267.988951 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(275.942076 540.435313) scale(0.25 -0.25)">
        <defs>
         <path id="DejaVuSans-31" d="M 794 531 
 L 1825 531 
@@ -185,7 +185,7 @@ L 404.851489 69.12
      </g>
      <g id="text_4">
       <!-- 15000 -->
-      <g transform="translate(357.132739 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(365.085864 540.435313) scale(0.25 -0.25)">
        <use xlink:href="#DejaVuSans-31"/>
        <use xlink:href="#DejaVuSans-35" x="63.623047"/>
        <use xlink:href="#DejaVuSans-30" x="127.246094"/>
@@ -207,7 +207,7 @@ L 493.995278 69.12
      </g>
      <g id="text_5">
       <!-- 20000 -->
-      <g transform="translate(446.276528 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(454.229653 540.435313) scale(0.25 -0.25)">
        <defs>
         <path id="DejaVuSans-32" d="M 1228 531 
 L 3431 531 
@@ -255,7 +255,7 @@ L 583.139066 69.12
      </g>
      <g id="text_6">
       <!-- 25000 -->
-      <g transform="translate(535.420316 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(543.373441 540.435313) scale(0.25 -0.25)">
        <use xlink:href="#DejaVuSans-32"/>
        <use xlink:href="#DejaVuSans-35" x="63.623047"/>
        <use xlink:href="#DejaVuSans-30" x="127.246094"/>
@@ -277,7 +277,7 @@ L 672.282854 69.12
      </g>
      <g id="text_7">
       <!-- 30000 -->
-      <g transform="translate(624.564104 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(632.517229 540.435313) scale(0.25 -0.25)">
        <defs>
         <path id="DejaVuSans-33" d="M 2597 2516 
 Q 3050 2419 3304 2112 
@@ -333,7 +333,7 @@ L 761.426642 69.12
      </g>
      <g id="text_8">
       <!-- 35000 -->
-      <g transform="translate(713.707892 542.435313) scale(0.3 -0.3)">
+      <g transform="translate(721.661017 540.435313) scale(0.25 -0.25)">
        <use xlink:href="#DejaVuSans-33"/>
        <use xlink:href="#DejaVuSans-35" x="63.623047"/>
        <use xlink:href="#DejaVuSans-30" x="127.246094"/>

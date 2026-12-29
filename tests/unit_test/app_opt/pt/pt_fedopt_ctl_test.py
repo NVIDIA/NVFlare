@@ -47,8 +47,11 @@ class _FakeLRScheduler:
 
 def _load_pt_fedopt_ctl(monkeypatch):
     """Load PT fedopt_ctl.py directly so the test does not require importing the whole PT package."""
+    fake_fedopt = SimpleNamespace(_prepare_fedopt_update=lambda model, weights: {}, _set_fedopt_gradients=MagicMock())
+    monkeypatch.setitem(sys.modules, "nvflare.app_opt.pt.fedopt", fake_fedopt)
     if "torch" not in sys.modules:
         fake_torch = ModuleType("torch")
+        fake_torch.Tensor = _FakeTorchWeight
         fake_torch.nn = SimpleNamespace(Module=object)
         fake_torch.cuda = SimpleNamespace(is_available=lambda: False)
         fake_torch.device = lambda device: device
@@ -76,6 +79,7 @@ def test_pt_fedopt_update_model_preserves_aggregated_metrics(monkeypatch):
         controller = object.__new__(module.FedOpt)
         controller.current_round = 3
         controller.device = "cpu"
+        controller.torch_model = object()
         controller.optimizer = _FakeOptimizer()
         controller.lr_scheduler = _FakeLRScheduler()
         controller.info = MagicMock()

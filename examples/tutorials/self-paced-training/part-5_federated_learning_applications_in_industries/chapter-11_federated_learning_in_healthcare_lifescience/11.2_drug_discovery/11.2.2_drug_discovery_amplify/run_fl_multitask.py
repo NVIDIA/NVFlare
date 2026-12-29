@@ -22,10 +22,8 @@ import os
 from src.filters import ExcludeParamsFilter
 from src.model import AmplifyRegressor
 
-from nvflare import FilterType
-from nvflare.app_common.workflows.fedavg import FedAvg
-from nvflare.app_opt.pt.job_config.base_fed_job import BaseFedJob
-from nvflare.job_config.script_runner import ScriptRunner
+from nvflare.app_opt.pt.recipes import FedAvgRecipe
+from nvflare.recipe import SimEnv, set_per_site_config
 
 tasks = ["aggregation", "binding", "expression", "immunogenicity", "polyreactivity", "tm"]
 
@@ -39,35 +37,42 @@ def main(args):
     # Define the initial global model on the server
     model = AmplifyRegressor(pretrained_model_name_or_path=args.pretrained_model, layer_sizes=layer_sizes)
 
-    # Create BaseFedJob with initial model
-    job = BaseFedJob(name=f"amplify_seqregression_{args.exp_name}", initial_model=model)
-
-    # Define the controller and send to server
-    controller = FedAvg(
-        num_clients=len(tasks),
+    recipe = FedAvgRecipe(
+        name=f"amplify_seqregression_{args.exp_name}",
+        min_clients=len(tasks),
         num_rounds=args.num_rounds,
+        model=model,
+        train_script=train_script,
     )
-    job.to_server(controller)
-
+    site_config = {}
     # Add clients using "task" as client_name
     for client_name in tasks:
         train_csv = os.path.join(args.data_root, client_name, "train_data.csv")
         test_csv = os.path.join(args.data_root, client_name, "test_data.csv")
-        runner = ScriptRunner(
-            script=train_script,
-            script_args=f"--n_epochs {args.local_epochs} --pretrained_model {args.pretrained_model} --layer_sizes {args.layer_sizes} --train_csv {train_csv} --test_csv {test_csv}",
-        )
-        job.to(runner, client_name)
+        site_config[client_name] = {
+            "train_args": [
+                "--n_epochs",
+                str(args.local_epochs),
+                "--pretrained_model",
+                args.pretrained_model,
+                "--layer_sizes",
+                args.layer_sizes,
+                "--train_csv",
+                train_csv,
+                "--test_csv",
+                test_csv,
+            ]
+        }
 
-        job.to(
-            ExcludeParamsFilter(exclude_vars="regressor"),
-            client_name,
-            tasks=["train", "validate"],
-            filter_type=FilterType.TASK_RESULT,
-        )  # do not share the regression head with the server; each client will train their personal endpoint in this example
-
-    job.export_job("./job_configs")  # optionally save the job configs (not needed for simulation)
-    job.simulator_run(f"/tmp/nvflare/AMPLIFY/multitask/{job.name}", gpu=args.sim_gpus, log_config="full")
+    set_per_site_config(recipe, site_config)
+    # Each task keeps its personalized regression head.
+    recipe.add_client_output_filter(ExcludeParamsFilter(exclude_vars="regressor"), tasks=["train", "validate"])
+    recipe.export("./job_configs")
+    env = SimEnv(
+        clients=tasks, workspace_root="/tmp/nvflare/AMPLIFY/multitask", gpu_config=args.sim_gpus, log_config="full"
+    )
+    run = recipe.execute(env)
+    print("Results:", run.get_result())
 
 
 if __name__ == "__main__":

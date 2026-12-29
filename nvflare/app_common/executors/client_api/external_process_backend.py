@@ -41,7 +41,6 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import UnsafeJobError
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.signal import Signal
-from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
 from nvflare.app_common.executors.client_api.cell_backend import CellBackendBase, CellSession, CellTask
 from nvflare.app_common.executors.client_api.trainer_process import TrainerProcess, TrainerProcessGroup
@@ -1015,9 +1014,7 @@ class ExternalProcessBackend(CellBackendBase, TrainerProcessGroup):
                 executor.log_error(fl_ctx, f"bad task result from trainer: expect Shareable but got {type(result)}")
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
-            current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
-            if current_round is not None:
-                result.set_header(AppConstants.CURRENT_ROUND, current_round)
+            self._context.set_result_round(task_name, shareable, result)
             return result
         finally:
             with self._task_lock:
