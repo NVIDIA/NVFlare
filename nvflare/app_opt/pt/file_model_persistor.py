@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import errno
 import json
 import os
@@ -146,14 +147,19 @@ class PTFileModelPersistor(ModelPersistor):
         """Return the configured conversion policy, or None when it is unspecified."""
         return self._allow_numpy_conversion
 
-    def set_default_numpy_conversion(self, allow_numpy_conversion: bool):
-        """Set the conversion default when the constructor did not specify a policy.
+    def with_default_numpy_conversion(self, allow_numpy_conversion: bool) -> "PTFileModelPersistor":
+        """Return a persistor whose conversion policy is resolved.
 
-        Recipes call this before registering the persistor so that the resolved policy
-        is included in the exported job. Explicit constructor settings are preserved.
+        Recipes register the result so that the resolved policy is included in the exported
+        job. An explicit constructor setting is preserved by returning this persistor. An
+        unspecified setting is resolved on a copy, so the caller can reuse this persistor in
+        a recipe with a different exchange format.
         """
-        if self._allow_numpy_conversion is None:
-            self._allow_numpy_conversion = allow_numpy_conversion
+        if self._allow_numpy_conversion is not None:
+            return self
+        resolved = copy.copy(self)
+        resolved._allow_numpy_conversion = allow_numpy_conversion
+        return resolved
 
     def _initialize(self, fl_ctx: FLContext):
         app_root = fl_ctx.get_prop(FLContextKey.APP_ROOT)

@@ -4923,20 +4923,6 @@
             "required": false,
             "default": null,
             "kind": "positional_or_keyword"
-          },
-          {
-            "name": "keep_model_history",
-            "type": "bool",
-            "required": false,
-            "default": false,
-            "kind": "positional_or_keyword"
-          },
-          {
-            "name": "model_history_interval",
-            "type": "int",
-            "required": false,
-            "default": 1,
-            "kind": "positional_or_keyword"
           }
         ],
         "optional_dependencies": [

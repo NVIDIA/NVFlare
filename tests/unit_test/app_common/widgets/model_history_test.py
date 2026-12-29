@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,7 +31,6 @@ from nvflare.app_common.np.np_model_persistor import NPModelPersistor
 from nvflare.app_common.widgets.model_history import ModelHistory, model_history_path, validate_model_history
 from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 from nvflare.app_opt.sklearn.joblib_model_param_persistor import JoblibModelParamPersistor
-from nvflare.app_opt.xgboost.tree_based.model_persistor import XGBModelPersistor
 
 
 @pytest.fixture
@@ -47,7 +45,7 @@ def context(tmp_path):
     return ctx
 
 
-@pytest.mark.parametrize("backend", ["pt", "numpy", "sklearn", "xgboost"])
+@pytest.mark.parametrize("backend", ["pt", "numpy", "sklearn"])
 @pytest.mark.parametrize("interval", [1, 2])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_native_round_history_preserves_values(tmp_path, context, backend, interval, enabled):
@@ -73,7 +71,7 @@ def test_native_round_history_preserves_values(tmp_path, context, backend, inter
         def read(path):
             return np.load(path).item()
 
-    elif backend == "sklearn":
+    else:
         persistor = JoblibModelParamPersistor()
         persistor.handle_event(EventType.START_RUN, context)
         latest = tmp_path / "model_param.joblib"
@@ -83,17 +81,6 @@ def test_native_round_history_preserves_values(tmp_path, context, backend, inter
 
         def read(path):
             return joblib.load(path)["value"]
-
-    else:
-        persistor = XGBModelPersistor()
-        persistor.handle_event(EventType.START_RUN, context)
-        latest = tmp_path / "xgboost_model.json"
-
-        def learnable(value):
-            return make_model_learnable({"value": value}, {})
-
-        def read(path):
-            return json.loads(path.read_text())["value"]
 
     if enabled:
         ModelHistory(interval).handle_event(EventType.START_RUN, context)

@@ -1586,3 +1586,27 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
     weights = deployed.load_model(FLContext())["weights"]
     assert isinstance(weights["weight"], np.ndarray if expected_conversion else torch.Tensor)
     np.testing.assert_array_equal(weights["weight"], [1.0, 2.0])
+
+
+def test_reused_pt_persistor_follows_each_recipe_exchange_format(tmp_path):
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+    from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+    from nvflare.client.config import ExchangeFormat
+
+    script = tmp_path / "train.py"
+    script.write_text("# training script\n")
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(tmp_path / "initial.pt"))
+    for exchange_format, expected in [(ExchangeFormat.PYTORCH, False), (ExchangeFormat.NUMPY, True)]:
+        recipe = FedAvgRecipe(
+            name="reused",
+            min_clients=1,
+            train_script=str(script),
+            model_persistor=persistor,
+            server_expected_format=exchange_format,
+        )
+        output = tmp_path / str(exchange_format)
+        recipe.export(str(output))
+        components = json.loads(next(output.rglob("config_fed_server.json")).read_text())["components"]
+        config = next(c for c in components if c["id"] == recipe._job.comp_ids["persistor_id"])
+        assert config["args"].get("allow_numpy_conversion", True) is expected
+        assert persistor.allow_numpy_conversion is None

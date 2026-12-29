@@ -253,7 +253,9 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
         if isinstance(self.model_persistor, PTFileModelPersistor):
-            self.model_persistor.set_default_numpy_conversion(self.server_expected_format != ExchangeFormat.PYTORCH)
+            self.model_persistor = self.model_persistor.with_default_numpy_conversion(
+                self.server_expected_format != ExchangeFormat.PYTORCH
+            )
 
         persistor_id = setup_custom_persistor(job=job, model_persistor=self.model_persistor)
         if persistor_id:

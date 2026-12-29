@@ -215,15 +215,15 @@ For the default PyTorch persistor, files are placed beside the latest model::
        round_000010_FL_global_model.pt
 
 The same options are exposed by the model-saving FedAvg family, Cyclic,
-FedOpt, SCAFFOLD, Swarm Learning, NumPy logistic-regression, and XGBoost tree-based
-recipes. Built-in persistors write their native formats: PyTorch checkpoints,
-safetensors, TensorFlow weights, NumPy arrays, joblib parameters, or XGBoost JSON.
+FedOpt, SCAFFOLD, Swarm Learning, and NumPy logistic-regression recipes. Built-in
+persistors write their native formats: PyTorch checkpoints, safetensors, TensorFlow
+weights, NumPy arrays, or joblib parameters.
 Swarm history is retained at the sites that persist models.
 
 History follows the workflow's persistence calls. A workflow that saves only at
 selected rounds or only on improvement does not create history for other rounds.
-For scikit-learn and XGBoost persistors, enabling history can write intermediate
-round snapshots even when their latest-file policy writes only the final model.
+For the scikit-learn persistor, enabling history can write intermediate round
+snapshots even when its latest-file policy writes only the final model.
 History files are not automatically added to cross-site evaluation inventories.
 All selected checkpoints are retained; account for the additional storage use.
 Custom persistors can support the common ``save_model_history`` hook; unsupported
