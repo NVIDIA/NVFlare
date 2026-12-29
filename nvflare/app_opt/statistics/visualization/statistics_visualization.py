@@ -76,11 +76,8 @@ class Visualization:
             white_list_features = []
         display, pd = self.import_modules()
         (hists, edges) = self._prepare_histogram_data(data, display_format, white_list_features)
-        all_features = [k for k in edges]
-        target_features = self._get_target_features(all_features, white_list_features)
-
         feature_dfs = {}
-        for feature in target_features:
+        for feature in edges:
             hist_data = hists[feature]
             index = edges[feature]
             df = pd.DataFrame(hist_data, index=index)
@@ -98,24 +95,42 @@ class Visualization:
         feature_edges = {}
 
         for feature in target_features:
+            if feature not in data:
+                print(f"No statistics available for feature '{feature}'.")
+                continue
             converted = convert_data(data[feature])
-            xs = converted["histogram"]
+            xs = converted.get("histogram", {})
+            if not xs:
+                print(f"No histogram available for '{feature}'. Use show_stats() to inspect the reported statistics.")
+                continue
+            reported_datasets = {dataset for values in converted.values() for dataset in values}
+            unavailable = reported_datasets.difference(xs)
+            if unavailable:
+                print(f"Histogram unavailable for '{feature}' at: {', '.join(sorted(unavailable))}.")
             hists = {}
-            feature_edges[feature] = []
-            for i, ds in enumerate(xs):
+            edges = None
+            for ds in xs:
                 ds_hist = xs[ds]
+                if not ds_hist:
+                    print(f"Histogram unavailable for '{feature}' at: {ds}.")
+                    continue
+                sum_value = self.sum_counts_in_histogram(ds_hist)
+                if display_format == "percent" and sum_value == 0:
+                    print(f"No histogram samples available for '{feature}' at: {ds}.")
+                    continue
+                if edges is None:
+                    edges = [bucket[0] for bucket in ds_hist]
                 ds_bucket_counts = []
 
                 for bucket in ds_hist:
-                    if i == 0:
-                        feature_edges[feature].append(bucket[0])
                     if display_format == "percent":
-                        sum_value = self.sum_counts_in_histogram(ds_hist)
                         ds_bucket_counts.append(bucket[2] / sum_value)
                     else:
                         ds_bucket_counts.append(bucket[2])
-                    hists[ds] = ds_bucket_counts
-            feature_hists[feature] = hists
+                hists[ds] = ds_bucket_counts
+            if hists:
+                feature_hists[feature] = hists
+                feature_edges[feature] = edges
 
         return feature_hists, feature_edges
 
