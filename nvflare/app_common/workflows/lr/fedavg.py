@@ -105,6 +105,7 @@ class FedAvgLR(BaseFedAvg):
 
         self.info("Server side model loader: {}".format(model))
 
+        has_update = False
         for self.current_round in range(self.start_round, self.start_round + self.num_rounds):
             self.info(f"Round {self.current_round} started.")
 
@@ -142,11 +143,14 @@ class FedAvgLR(BaseFedAvg):
             # weights = weights + updates, where
             # updates = -damping_factor * Hessian^{-1} . Gradient
             self.update_model(model, aggregate_results)
+            has_update = has_update or not _keeps_model(aggregate_results)
 
             # Save global model.
             self.save_model(model)
             self.event(AppEventType.ROUND_DONE)
 
+        if has_update:
+            self.evaluate_final_global_model(model, clients)
         self.info("Finished FedAvg.")
 
     def newton_raphson_aggregator_fn(self, results: List[FLModel]):

@@ -118,6 +118,7 @@ class Scaffold(BaseFedAvg):
         self.info("Start Scaffold.")
         self.fl_ctx.set_prop(AppConstants.NUM_ROUNDS, self.num_rounds, private=True, sticky=False)
 
+        has_update = False
         for self.current_round in range(self.start_round, self.start_round + self.num_rounds):
             self.info(f"Round {self.current_round} started.")
             self.model.current_round = self.current_round
@@ -138,11 +139,11 @@ class Scaffold(BaseFedAvg):
 
             aggregate_results = self.aggregate(results, aggregate_fn=scaffold_aggregate_fn)
 
-            ctr_diff = (
-                {}
-                if _keeps_model(aggregate_results)
-                else aggregate_results.meta.pop(AlgorithmConstants.SCAFFOLD_CTRL_DIFF)
-            )
+            if _keeps_model(aggregate_results):
+                ctr_diff = {}
+            else:
+                ctr_diff = aggregate_results.meta.pop(AlgorithmConstants.SCAFFOLD_CTRL_DIFF)
+                has_update = True
             self.model = self.update_model(self.model, aggregate_results)
 
             # update SCAFFOLD global controls
@@ -159,6 +160,8 @@ class Scaffold(BaseFedAvg):
             self._maybe_cleanup_memory()
             self.event(AppEventType.ROUND_DONE)
 
+        if has_update:
+            self.evaluate_final_global_model(self.model, clients)
         self.info("Finished Scaffold.")
 
 

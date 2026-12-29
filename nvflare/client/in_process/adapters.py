@@ -61,7 +61,10 @@ class TaskInProcessAdapter:
     def publish_result(self, shareable):
         if self._result is not None:
             raise RuntimeError("a task worker may send exactly one result")
-        if self._current_round is not None:
+        # An evaluation result keeps a round the script set explicitly, so the server
+        # can reject metrics that were computed on another round's model.
+        keep_round = self.api.is_evaluate() and shareable.get_header(AppConstants.CURRENT_ROUND) is not None
+        if self._current_round is not None and not keep_round:
             shareable.set_header(AppConstants.CURRENT_ROUND, self._current_round)
         if self._on_result is None:
             raise RuntimeError("task result writer is not configured")
