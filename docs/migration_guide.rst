@@ -454,10 +454,12 @@ Match each client's parameter shapes to the global model. Arrays such as
 ``(2,)`` and ``(1,)`` can no longer be silently broadcast together.
 Disk-backed FedAvg also checks tensor dtypes across contributions.
 
-Built-in FedAvg rejects an entire contribution for an incompatible parameter
-or metric shape and continues with the remaining valid clients. If all
-contributions are rejected for mismatches, the round fails before updating
-or saving the model.
+In-memory FedAvg rejects an entire contribution for an incompatible parameter
+or metric shape, an invalid weight, or a nonfinite parameter, and continues
+with the remaining valid clients. If all contributions are rejected, the round
+fails before updating or saving the model. A nonfinite metric is dropped and
+the client's model is kept. Disk-backed FedAvg fails the round if it rejects
+any contribution with a nonzero weight.
 
 Use ``NUM_STEPS_CURRENT_ROUND=0`` to report that no local training took
 place. FedAvg and the classic ScatterAndGather weighted aggregator skip
@@ -478,6 +480,43 @@ Privacy Filters
 - For ``ExcludeVars``, use a list of exact variable names, a nonempty valid
   regular expression, or ``None`` to skip filtering. Invalid specifications
   now fail during setup.
+- ``PercentilePrivacy`` blocks an update that contains integer or boolean
+  entries, such as BatchNorm counters, or nonfinite values. Put
+  ``ExcludeVars`` before it in the same scope of ``local/privacy.json`` to
+  remove those buffers, for example with
+  ``"exclude_vars": "(^|[.])num_batches_tracked$"``. It also clips scalar
+  floating-point weights and rejects invalid ``percentile`` and ``gamma``
+  values at construction.
+- Filters configured for ``WEIGHTS`` or ``WEIGHT_DIFF`` now also apply to
+  native ``FLModel`` parameters, which they previously skipped. The built-in
+  variable exclusion, percentile, SVT, and quantization filters support both
+  forms. A custom ``DXOFilter`` that does not support native parameters now
+  blocks the result. Derive it from ``ModelParameterFilter`` or
+  ``ModelFilter``, or keep exchanging legacy weight DXOs.
+
+Container Streaming Types
+-------------------------
+
+Container streams support only exact ``dict``, ``list``, ``set``, and
+``collections.OrderedDict`` values. Convert custom container subclasses to one
+of these types before sending or registration. See the
+:github_nvflare_link:`streaming guide <examples/advanced/streaming/README.md>`
+for the supported wire types.
+
+Job Archives
+------------
+
+FLARE rejects a job ZIP with duplicate destinations, paths
+that differ only by case or Unicode normalization, backslashes, or empty,
+``.``, or ``..`` path components. This also applies to jobs stored before the
+upgrade. Repack affected jobs with unique canonical paths and resubmit them.
+
+Audit Log File
+--------------
+
+FLARE writes audit events to ``audit.jsonl`` as JSON Lines with UTC timestamps.
+It no longer writes ``audit.log``. Update log collectors and scripts that read
+the old name or format. Existing files are left unchanged.
 
 Docker GPU Reservation
 ----------------------
@@ -572,8 +611,15 @@ New in 2.10 (No Migration Required)
   access is unchanged).
 - Outbound HTTP proxy support for the HTTPS transport.
 
-See :doc:`release_notes/flare_2100` for details, and see the job clone
-deprecation under "Upcoming Main-Branch Changes" below.
+See :doc:`release_notes/flare_2100` for details. These 2.10 changes are
+described under "Upcoming Main-Branch Changes" below. Review them before
+upgrading:
+
+- `Job Clone Deprecation`_
+- `Job Templates Removed`_
+- `HOCON and OmegaConf Config Support Removed`_
+- `Tensor Streaming Removed`_
+- `Flower Integration Requires Flower 1.43 or Later`_
 
 Upgrading from 2.7.2 to 2.8.0
 =============================

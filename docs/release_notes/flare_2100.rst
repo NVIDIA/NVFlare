@@ -257,7 +257,7 @@ Developer Experience
   ``FLModel``, so applications that use ``FLModel`` need not rebuild model
   fields from DXO payloads. Job filters and executors accept a single task
   name or a list of names.
-- **Data partitioning.** ``nvflare.utils.data`` adds three deterministic
+- **Data partitioning.** ``nvflare.utils.data.partition`` adds three deterministic
   NumPy splitters for simulating sites. Use ``dirichlet_label_partition``,
   ``iid_partition``, and ``quantity_skew_partition``. Each takes a seed, and the
   returned ``PartitionResult`` can be saved to and loaded from JSON.
@@ -367,7 +367,7 @@ Per-Job Credentials and Studies
   no file or an empty ``studies`` map, the site accepts every study, so default
   deployments are unchanged. A study entry may be empty (``default: {}``).
 - **Audit records.** FLARE writes JSON Lines with UTC timestamps to
-  ``audit.jsonl`` by default. Events cover administration, task execution,
+  ``audit.jsonl`` by default, replacing ``audit.log``. Events cover administration, task execution,
   model initialization and saving, model retrieval, and evaluation results.
   Existing audit files are left in their original format.
 
@@ -480,9 +480,11 @@ Aggregation and Workflows
 - An expired ``LazyAggregator.accept_timeout`` now raises ``TimeoutError``
   before the round is aggregated or saved. Discard the failed instance.
 - Aggregation rejects incompatible parameter shapes before weighted
-  aggregation and preflights full-model weight diffs before mutation; built-in
-  FedAvg continues with the shape-compatible client contributions (see the
-  :ref:`migration_guide`).
+  aggregation and preflights full-model weight diffs before mutation. In-memory
+  FedAvg continues with the valid client contributions, while disk-backed
+  FedAvg fails the round (see the :ref:`migration_guide`).
+- PyTorch aggregation accumulates integral tensors such as BatchNorm counters
+  in at least FP32, which avoids integer overflow.
 - Fixed FedBuff reselection stalls and lost buffered updates, late
   ``ModelController`` results, cross-site evaluation exceeding
   ``max_parallel_actions`` per site, wildcard task-filter matching, and a
@@ -565,6 +567,8 @@ Recipes, Simulator, and POC
 Logging and Job Isolation
 -------------------------
 
+- A surviving Client Job keeps authenticated communication with its server job
+  after the Client Parent restarts.
 - Job-scoped live logs survive graceful shutdown. A replacement Client Job
   can resume streaming logs.
 - W&B receivers and XGBoost client runners start correctly with the
@@ -589,7 +593,8 @@ Examples
   3.5 Lightning federated LoRA training, prediction, and evaluation, and the
   Nemotron 3 Nano defaults are unchanged.
 - **Hello PyTorch.** The quickstart runs on CPU with synthetic data.
-  The advanced variant keeps the Python environment across the job.
+  The advanced variant runs the same application in simulation, POC, and
+  production.
 - **Collab API (technical preview).** The
   :github_nvflare_link:`FedBuff examples <examples/advanced/collab/fedbuff>`
   use ``FedBuffRecipe`` for buffered asynchronous training.
@@ -605,6 +610,10 @@ Examples
 - **K-Means and SVM.** Documentation states what each site shares with the
   server, and K-Means no longer produces NaN centers when a cluster receives
   no assignments.
+- **Self-paced training.** Chapters 3 through 12 are updated for 2.10. They
+  cover systems and deployment, privacy and security, advanced workflows and
+  language models, low-level APIs and XGBoost, and healthcare, life sciences,
+  and financial services.
 - **External code.** The examples README links public NVFlare implementations
   from partners and the community.
 
@@ -718,51 +727,31 @@ Other Compatibility Changes
 - When configuring ``StatisticsPrivacyFilter``, register and enable every
   required cleanser. ``ExcludeVars`` now rejects invalid specifications at
   setup.
+- ``PercentilePrivacy`` blocks updates with integer, boolean, or nonfinite
+  entries. Put ``ExcludeVars`` before it to remove BatchNorm counters.
+- Weight filters also apply to native ``FLModel`` parameters. A custom
+  ``DXOFilter`` without native support blocks those results.
+- Job ZIP archives with ambiguous entries, such as duplicate destinations or
+  paths that differ only by case, are rejected, including stored jobs.
+- Container streaming accepts only exact ``dict``, ``list``, ``set``, and
+  ``collections.OrderedDict`` values.
 
 .. _flare_2100_proposals:
 
 Proposed Changes for 2.10
 =========================
 
-These proposals were open in the 2.10 milestone on December 23, 2026.
+These proposals were open in the 2.10 milestone on December 29, 2026.
 Their scope can change before release. The upgrade instructions above
 cover changes already merged.
 
 - **Dependencies.** `#6115`_ proposes NumPy 2.0 or later, with minimum
   versions of scikit-learn 1.4.2 and pandas 2.2.2 for ``nvflare[SKLEARN]``.
-- **Job archives.** `#6112`_ would reject ambiguous ZIP entries, including
-  duplicate destinations and paths that differ only by case.
-- **Privacy.** `#6100`_ would block invalid ``PercentilePrivacy`` updates and
-  apply clipping to scalar floating-point weights.
-- **Client authentication.** `#6067`_ would let a surviving Client Job
-  continue authenticated communication with its server job after the
-  Client Parent restarts.
-- **PyTorch aggregation.** `#5529`_ would accumulate integral tensors such
-  as BatchNorm counters in at least FP32 to avoid integer overflow.
-- **Edge training.** `#5824`_ would align ``EdgeFedBuffRecipe`` and
-  ``ETFedBuffRecipe`` keywords with Collab FedBuff while keeping existing
-  calls compatible.
-- **Self-paced training.** `#6129`_ clarifies when to run the Chapter 2
-  visualizations. The proposed revisions to Chapters 3–12 cover systems
-  and deployment (`#6116`_), privacy and security (`#6114`_), advanced
-  workflows and language models (`#6117`_), low-level APIs and XGBoost
-  (`#6127`_), and healthcare, life sciences, and financial services (`#6128`_).
 - **Agent workflows.** `#5226`_ proposes FedReady, a research example of
   agent-assisted federation setup, data adaptation, and FedAvg training.
   `#5995`_ would extend the plugin development benchmark to cover Auto-FL
   optimization, reporting, and active campaign status.
 
 .. _`#5226`: https://github.com/NVIDIA/NVFlare/pull/5226
-.. _`#5529`: https://github.com/NVIDIA/NVFlare/pull/5529
-.. _`#5824`: https://github.com/NVIDIA/NVFlare/pull/5824
 .. _`#5995`: https://github.com/NVIDIA/NVFlare/pull/5995
-.. _`#6067`: https://github.com/NVIDIA/NVFlare/pull/6067
-.. _`#6100`: https://github.com/NVIDIA/NVFlare/pull/6100
-.. _`#6112`: https://github.com/NVIDIA/NVFlare/pull/6112
-.. _`#6114`: https://github.com/NVIDIA/NVFlare/pull/6114
 .. _`#6115`: https://github.com/NVIDIA/NVFlare/pull/6115
-.. _`#6116`: https://github.com/NVIDIA/NVFlare/pull/6116
-.. _`#6117`: https://github.com/NVIDIA/NVFlare/pull/6117
-.. _`#6127`: https://github.com/NVIDIA/NVFlare/pull/6127
-.. _`#6128`: https://github.com/NVIDIA/NVFlare/pull/6128
-.. _`#6129`: https://github.com/NVIDIA/NVFlare/pull/6129
