@@ -205,9 +205,18 @@ module relies on those hooks to release resources.
 Check for an empty training DataLoader or ``limit_train_batches=0`` before retrying. In fit-per-round
 mode, also check that ``max_steps`` and ``max_epochs`` allow another round. A skipped fit sends no
 result, so retrying it unchanged inside ``while flare.is_running()`` cannot advance the round.
-With data available, step mode lets the server drive training even when the trainer has already
-reached ``max_steps`` or ``max_epochs``. This includes a zero limit and an empty first epoch
-that used up ``max_epochs=1`` without taking a step.
+
+In step mode, NVFlare lifts any ``max_steps`` or ``max_epochs`` limit the trainer has already
+reached at ``on_fit_start``. This includes a zero limit and an empty first epoch that used up
+``max_epochs=1`` without taking a step.
+
+.. note::
+
+   When you resume on a fresh trainer with ``trainer.fit(model, ckpt_path=...)``, Lightning
+   restores the saved step and epoch counts **after** ``on_fit_start``. If either count reaches
+   its limit, Lightning can skip training and the patched ``fit()`` raises ``RuntimeError``
+   before exchanging a model. Set ``max_steps`` and ``max_epochs`` above the corresponding
+   saved counts, or use ``max_steps=-1, max_epochs=-1`` to disable both limits.
 
 If an iterable loader has no known length and an empty epoch would repeat indefinitely, training
 stops after that epoch. This also applies when ``training_step`` fetches its own batches from
@@ -318,8 +327,8 @@ ranks, since only rank 0 can call ``is_evaluate()``:
             break
         trainer.validate(model, datamodule=dm)
 
-The server's ``num_rounds`` decides how long training runs: step mode lifts the trainer's ``max_epochs``
-and ``max_steps``, so epochs keep cycling the data until the server stops sending training tasks. A site
+Once training starts, the server's ``num_rounds`` decides how long training runs. Step mode lifts the
+remaining trainer limits, so epochs keep cycling the data until the server stops sending training tasks. A site
 that stops on its own (``EarlyStopping``, ``max_time``) sends its open round and leaves without answering
 later rounds. When the FedAvg server sends it a task again, that task fails and the job aborts, because the
 round can no longer reach ``min_clients`` responses. ``min_clients`` is also the number of sites sampled
