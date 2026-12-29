@@ -109,6 +109,10 @@ def test_poc_launch_runs_generated_local_scripts(tmp_path, monkeypatch, path_nam
     fake_python.write_text(
         "#!/usr/bin/env python\n"
         "import json, os, pathlib, sys, time\n"
+        # The server also launches a Python helper to copy stderr. Run that
+        # helper normally so only the service writes the argv capture file.
+        "if sys.argv[1:2] == ['-c']:\n"
+        "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
         "output = pathlib.Path(os.environ['ARGV_OUTPUT'])\n"
         "pending = output.with_suffix('.tmp')\n"
         "pending.write_text(json.dumps(sys.argv[1:]))\n"

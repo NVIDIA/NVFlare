@@ -313,7 +313,16 @@ def test_server_once_forwards_sigint(server_kit, tmp_path):
     stderr_path = workspace / "server-stderr.log"
     with OwnedProcesses() as owner:
         process = owner.start(
-            [str(startup / "sub_start.sh"), "--once"],
+            # Bash cannot trap SIGINT if it was ignored when Bash started.
+            # Establish the signal baseline in the child without changing pytest's handler.
+            [
+                sys.executable,
+                "-c",
+                "import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                "os.execv(sys.argv[1], sys.argv[1:])",
+                str(startup / "sub_start.sh"),
+                "--once",
+            ],
             env={**env, "SERVER_STUB_CHECK_INT": "1"},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
