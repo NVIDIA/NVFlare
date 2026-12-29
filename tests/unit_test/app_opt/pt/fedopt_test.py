@@ -19,9 +19,12 @@ torch = pytest.importorskip("torch")
 
 from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_opt.pt.fedopt import PTFedOptModelShareableGenerator
+from nvflare.app_opt.pt.fedopt_ctl import FedOpt
+from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
 
 class SimpleModel(torch.nn.Module):
@@ -83,6 +86,91 @@ def _empty_global_model_fl_ctx():
     fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable({}, {}), private=True, sticky=True)
     fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0, private=True, sticky=False)
     return fl_ctx
+
+
+def _make_server(server_type, model, **sgd_args):
+    if server_type is FedOpt:
+        server = FedOpt(source_model=model, device="cpu")
+        server.torch_model = model
+    else:
+        server = _make_generator(model)
+    server.optimizer = torch.optim.SGD(model.parameters(), **sgd_args)
+    return server
+
+
+def _step(server, weights, diff, current_round):
+    if isinstance(server, FedOpt):
+        server.current_round = current_round
+        update = FLModel(params=diff, params_type=ParamsType.DIFF)
+        return server.update_model(FLModel(params=weights), update).params
+
+    ctx = FLContext()
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(weights, {}), private=True, sticky=True)
+    ctx.set_prop(AppConstants.CURRENT_ROUND, current_round, private=True, sticky=False)
+    result = server.shareable_to_learnable(DXO(DataKind.WEIGHT_DIFF, diff).to_shareable(), ctx)
+    return result[ModelLearnableKey.WEIGHTS]
+
+
+@pytest.mark.parametrize("server_type", [PTFedOptModelShareableGenerator, FedOpt])
+@pytest.mark.parametrize("use_numpy", [True, False])
+@pytest.mark.filterwarnings("ignore:To copy construct from a tensor:UserWarning")
+def test_fedopt_uses_checkpoint_and_replaced_global_weights(tmp_path, server_type, use_numpy):
+    model = SimpleModel()
+    checkpoint = tmp_path / "initial.pt"
+    torch.save({k: torch.full_like(v, 5) for k, v in model.state_dict().items()}, checkpoint)
+    persistor = PTFileModelPersistor(
+        model=model, source_ckpt_file_full_name=str(checkpoint), allow_numpy_conversion=use_numpy, load_device="cpu"
+    )
+    weights = persistor.load_model(FLContext())[ModelLearnableKey.WEIGHTS]
+    server = _make_server(server_type, model, lr=1.0, momentum=0.5)
+
+    # A zero update must keep even the checkpoint values omitted from the diff.
+    fill = np.full_like if use_numpy else torch.full_like
+    result = _step(server, weights, {"lin.weight": fill(weights["lin.weight"], 0)}, 0)
+    for name in ("lin.weight", "lin.bias", "offset"):
+        np.testing.assert_allclose(result[name], 5.0, err_msg=name)
+
+    diff = {"lin.weight": fill(weights["lin.weight"], 1), "offset": fill(weights["offset"], 2)}
+    result = _step(server, result, diff, 1)
+    np.testing.assert_allclose(result["lin.weight"], 6.0)
+    np.testing.assert_allclose(result["offset"], 7.0)
+
+    # Replace the parameter independently of the server's storage. Momentum contributes another 0.5.
+    result["lin.weight"] = fill(weights["lin.weight"], 10)
+    result = _step(server, result, {"lin.weight": diff["lin.weight"]}, 2)
+    np.testing.assert_allclose(result["lin.weight"], 11.5)
+    np.testing.assert_allclose(result["offset"], 7.0)
+
+
+@pytest.mark.parametrize("server_type", [PTFedOptModelShareableGenerator, FedOpt])
+def test_fedopt_updates_tied_weights_once_per_round(server_type):
+    model = torch.nn.Module()
+    model.x = model.y = torch.nn.Parameter(torch.zeros(1))
+    server = _make_server(server_type, model, lr=0.5)
+    weights = {name: np.zeros(1, dtype=np.float32) for name in ("x", "y")}
+    diff = {name: np.ones_like(value) for name, value in weights.items()}
+
+    for current_round, expected in enumerate((0.5, 1.0)):
+        weights = _step(server, weights, diff, current_round)
+        np.testing.assert_allclose(weights["x"], expected)
+        np.testing.assert_allclose(weights["y"], expected)
+
+
+def test_fedopt_averages_expanded_buffer_without_writing_to_its_shared_storage():
+    model = SimpleModel()
+    model.register_buffer("grid", torch.zeros(1).expand(3))
+    server = _make_generator(model)
+    weights = {name: np.full_like(value.numpy(), 5) for name, value in model.state_dict().items()}
+    result = _step(server, weights, {"grid": np.ones(3, dtype=np.float32)}, 0)
+    np.testing.assert_allclose(result["grid"], [6, 6, 6])
+    np.testing.assert_allclose(model.grid.numpy(), [0, 0, 0])
+
+
+def test_fedopt_rejects_unmatched_global_weights_before_optimizing():
+    server = _make_generator(SimpleModel())
+    value = np.ones((1, 2), dtype=np.float32)
+    with pytest.raises(RuntimeError, match="None of the 1 incoming model parameter"):
+        _step(server, {"module.lin.weight": value}, {"lin.weight": value}, 0)
 
 
 @pytest.mark.filterwarnings("ignore:To copy construct from a tensor:UserWarning")
