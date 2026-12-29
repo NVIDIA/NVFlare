@@ -573,6 +573,9 @@ class SimpleJobDefManager(JobDefManagerSpec):
                 meta = store.get_meta(job_uri)
                 if not isinstance(meta, dict) or not meta:
                     raise ValueError("job metadata must be a nonempty dictionary")
+                stored_jid = meta.get(JobMetaKey.JOB_ID.value)
+                if not isinstance(stored_jid, str) or stored_jid != jid:
+                    raise ValueError("metadata job_id must match the job ID in the storage URI")
                 if not job_filter.filter_job(JobInfo(meta, jid, job_uri)):
                     break
             except Exception as error:

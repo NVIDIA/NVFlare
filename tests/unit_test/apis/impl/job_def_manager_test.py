@@ -301,7 +301,23 @@ def filesystem_job_scan(tmp_path, monkeypatch):
     return manager, store, bad, good
 
 
-@pytest.mark.parametrize("corrupt_meta", ["{not json", "[1]", "[]", "123", "null", "{}", json.dumps("not a literal")])
+@pytest.mark.parametrize(
+    "corrupt_meta",
+    [
+        "{not json",
+        "[1]",
+        "[]",
+        "123",
+        "null",
+        "{}",
+        json.dumps("not a literal"),
+        json.dumps({"status": RunStatus.SUBMITTED.value}),
+        json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": ""}),
+        json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": []}),
+        json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": "other-job"}),
+        json.dumps({"status": RunStatus.FINISHED_COMPLETED.value, "job_id": "other-job"}),
+    ],
+)
 def test_real_storage_corrupt_job_does_not_hide_healthy_job(tmp_path, filesystem_job_scan, corrupt_meta):
     manager, store, bad, good = filesystem_job_scan
     (tmp_path / "jobs" / bad / "meta").write_text(corrupt_meta)

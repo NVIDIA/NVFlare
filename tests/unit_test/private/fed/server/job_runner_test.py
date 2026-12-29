@@ -2423,6 +2423,24 @@ def storage_fault_scheduler(tmp_path, monkeypatch):
     return runner, manager, store, engine, ctx, scheduler, bad, flags
 
 
+def test_malformed_stored_job_id_does_not_block_healthy_job(storage_fault_scheduler):
+    runner, manager, store, engine, ctx, scheduler, bad, flags = storage_fault_scheduler
+    flags["denied"] = False
+    store.update_meta(f"jobs/{bad}", {JobMetaKey.JOB_ID.value: []}, replace=False)
+    store.create_object(
+        "jobs/healthy",
+        b"data",
+        {JobMetaKey.JOB_ID.value: "healthy", JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value},
+    )
+
+    for _ in range(3):
+        runner._run_scheduling_pass(engine, manager, ctx)
+
+    assert scheduler.scheduled_jobs == ["healthy"]
+    assert manager.get_job("healthy", ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+    runner._deploy_job.assert_called_once()
+
+
 @pytest.mark.parametrize("phase", ["deploy", "running", "detail"])
 def test_failed_write_retries_persistence_not_deployment_and_allows_healthy_job(storage_fault_scheduler, phase):
     from nvflare.apis.job_def import new_job_id
