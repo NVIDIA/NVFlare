@@ -224,14 +224,15 @@ class IntimeModelSelector(Widget):
         if self.val_metric > self.best_val_metric:
             self.best_val_metric = self.val_metric
             self.best_raw_val_metric = self.raw_val_metric
-            current_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
-            self.log_info(fl_ctx, f"new best validation metric at round {current_round}: {self.best_val_metric}")
+            if model_round is None:
+                model_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
+            self.log_info(fl_ctx, f"new best validation metric at round {model_round}: {self.best_val_metric}")
 
             # Fire event to notify that the current global model is a new best
             fl_ctx.set_prop(AppConstants.VALIDATION_RESULT, self.best_val_metric, private=True, sticky=False)
             fl_ctx.set_prop(
                 AppConstants.METRICS_SELECTION_INFO,
-                self._make_metrics_selection_info(current_round if model_round is None else model_round, metric_source),
+                self._make_metrics_selection_info(model_round, metric_source),
                 private=True,
                 sticky=False,
             )

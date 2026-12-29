@@ -135,6 +135,8 @@ def test_final_metrics_select_the_final_model_even_after_one_training_round(mode
         selector.best_raw_val_metric = best
     events = []
     selector.fire_event = lambda event, ctx: events.append(event)
+    messages = []
+    selector.log_info = lambda ctx, msg, **kwargs: messages.append(msg)
     ctx = FLContext()
     ctx.set_prop(AppConstants.CURRENT_ROUND, 0, private=True, sticky=False)
     ctx.set_prop(AppConstants.GLOBAL_MODEL, {"weights": {"weight": [9.0]}, "meta": {}}, private=True, sticky=True)
@@ -154,6 +156,7 @@ def test_final_metrics_select_the_final_model_even_after_one_training_round(mode
         assert selection["best_round"] == 1
         assert selection["metric_source"] == "final_model_evaluation"
         assert selection["best_metrics"]["score"] == final
+        assert any("new best validation metric at round 1:" in m for m in messages)
 
 
 def test_final_selection_honors_client_weights_and_rejects_partial_key_metrics():
