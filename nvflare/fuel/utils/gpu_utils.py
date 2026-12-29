@@ -196,7 +196,7 @@ def _rocm_gpu_ids(*, timeout: Optional[float] = None) -> List:
     return ids
 
 
-def _rocm_gpu_mem(unit="MiB", which: str = "total") -> List:
+def _rocm_gpu_mem(unit="MiB", which: str = "total", *, timeout: Optional[float] = _NVIDIA_SMI_TIMEOUT_SECONDS) -> List:
     """Enumerates per-card VRAM in the requested unit via rocm-smi.
 
     rocm-smi VRAM is reported in BYTES per card; we convert to MiB to match the
@@ -212,10 +212,14 @@ def _rocm_gpu_mem(unit="MiB", which: str = "total") -> List:
     report ``free == total`` rather than failing: rocm-smi is telling us it has
     no usage figure for this device, and an optimistic answer keeps the
     scheduler running where a hard error would take the client down.
+
+    Defaults to the same finite timeout as the nvidia-smi path: rocm-smi's own
+    default (``use_rocm_smi``'s ``timeout=None``) is unbounded, which would let
+    a stalled rocm-smi call hang GPUResourceManager/GPUResourceConsumer forever.
     """
     if unit != "MiB":
         raise RuntimeError("rocm-smi enumeration only supports the MiB unit.")
-    lines = use_rocm_smi(["--showmeminfo", "vram", "--csv"]) or []
+    lines = use_rocm_smi(["--showmeminfo", "vram", "--csv"], timeout=timeout) or []
     header, data = _rocm_csv_rows(lines)
     if not data:
         return []
@@ -241,18 +245,24 @@ def _amdsmi_gpu_ids(*, timeout: Optional[float] = None) -> List:
     return [int(entry["gpu"]) for entry in data]
 
 
-def _amdsmi_gpu_mem(unit: str = "MiB", which: str = "total") -> List:
+def _amdsmi_gpu_mem(
+    unit: str = "MiB", which: str = "total", *, timeout: Optional[float] = _NVIDIA_SMI_TIMEOUT_SECONDS
+) -> List:
     """Enumerates per-card VRAM in the requested unit via ``amd-smi metric --json --mem-usage``.
 
     amd-smi reports ``free_vram`` natively, so unlike the rocm-smi path there is
     no total-minus-used arithmetic needed, and no unit conversion (captured live
     on this machine: values are already in MiB-equivalent units) beyond rejecting
     units amd-smi can't produce, matching the nvidia-smi/rocm-smi contract.
+
+    Defaults to the same finite timeout as the nvidia-smi path: amd-smi's own
+    default (``use_amd_smi``'s ``timeout=None``) is unbounded, which would let
+    a stalled amd-smi call hang GPUResourceManager/GPUResourceConsumer forever.
     """
     if unit != "MiB":
         raise RuntimeError("amd-smi enumeration only supports the MiB unit.")
     key = "total_vram" if which == "total" else "free_vram"
-    result = use_amd_smi(["metric", "--json", "--mem-usage"]) or {}
+    result = use_amd_smi(["metric", "--json", "--mem-usage"], timeout=timeout) or {}
     gpu_data = result.get("gpu_data", []) if isinstance(result, dict) else []
     return [int(entry["mem_usage"][key]["value"]) for entry in gpu_data]
 

@@ -432,6 +432,36 @@ class TestAmdQueryTimeoutPropagation:
         gpu_utils.get_host_gpu_ids(timeout=3.0)
         assert mock_run.call_args.kwargs["timeout"] == 3.0
 
+    @patch.object(gpu_utils, "has_nvidia_smi", return_value=False)
+    @patch.object(gpu_utils, "has_amd_smi", return_value=False)
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_rocm_memory_query_uses_finite_default_timeout(
+        self, mock_run, mock_has_rocm, mock_has_amd, mock_has_nvidia
+    ):
+        # A stalled rocm-smi call must not hang GPUResourceManager/GPUResourceConsumer
+        # forever: the memory path has no caller-supplied timeout, so it must fall
+        # back to a finite default (matching the nvidia-smi path's 30s), not
+        # use_rocm_smi's own unbounded (None) default.
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = "\n".join(ROCM_MEMINFO_CSV)
+        gpu_utils.get_host_gpu_memory_total()
+        assert mock_run.call_args.kwargs["timeout"] == gpu_utils._NVIDIA_SMI_TIMEOUT_SECONDS
+
+    @patch.object(gpu_utils, "has_nvidia_smi", return_value=False)
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=False)
+    @patch.object(gpu_utils, "has_amd_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_amdsmi_memory_query_uses_finite_default_timeout(
+        self, mock_run, mock_has_amd, mock_has_rocm, mock_has_nvidia
+    ):
+        # Same concern as above for the amd-smi fallback: use_amd_smi's own
+        # default timeout is also unbounded (None).
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = json.dumps(AMDSMI_MEM_USAGE_JSON)
+        gpu_utils.get_host_gpu_memory_total()
+        assert mock_run.call_args.kwargs["timeout"] == gpu_utils._NVIDIA_SMI_TIMEOUT_SECONDS
+
 
 class TestInternalHelpersEdgeCases:
     """Edge-case branches in the CSV/column helpers that the higher-level tests above never hit."""
