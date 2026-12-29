@@ -86,11 +86,12 @@ def train(train_data, valid_data, writer):
         print(f"current_round={curr_round}")
 
         if curr_round == 0:
+            print("Initializing cluster centers")
             # first round, compute initial center with kmeans++ method
             n_clusters = global_param["n_clusters"]
             center_local, _ = kmeans_plusplus(x_train, n_clusters=n_clusters, random_state=0)
             params = {"center": center_local, "count": None}
-            homo = 0
+            metrics = None
         else:
             center_global = global_param["center"]
 
@@ -102,6 +103,8 @@ def train(train_data, valid_data, writer):
             (x_valid, y_valid, valid_size) = valid_data
             y_pred = kmeans_global.predict(x_valid)
             homo = homogeneity_score(y_valid, y_pred)
+            metrics = {"homogeneity": homo}
+            writer.add_scalar("Homogeneity", homo, curr_round)
             print(f"Homogeneity {homo:.4f}")
 
             # local training starting from global center
@@ -119,13 +122,10 @@ def train(train_data, valid_data, writer):
             count_local = kmeans._counts
             params = {"center": center_local, "count": count_local}
 
-        # log metric
-        writer.add_scalar("Homogeneity", homo, curr_round)
-
         # construct trained FL model
         output_model = flare.FLModel(
             params=params,
-            metrics={"homogeneity": homo},
+            metrics=metrics,
             meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: n_samples},
         )
         # send model back to NVFlare
