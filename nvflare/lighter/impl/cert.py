@@ -96,6 +96,21 @@ class _CertState:
             with open(cert_file, "rt") as f:
                 self.content.update(json.load(f))
 
+    def validate_root(self, root_cert: x509.Certificate):
+        stored_root = self.get_root_cert()
+        if stored_root and load_crt_bytes(stored_root.encode("ascii")) != root_cert:
+            raise ValueError("The supplied root CA differs from the workspace root CA")
+
+        # Older workspaces may have no stored root or may already contain mixed certificates.
+        for subject, entry in self.content.items():
+            if not isinstance(entry, dict) or self.PROP_CERT not in entry:
+                continue
+            cert = load_crt_bytes(entry[self.PROP_CERT].encode("ascii"))
+            try:
+                cert.verify_directly_issued_by(root_cert)
+            except (InvalidSignature, ValueError) as e:
+                raise ValueError(f"The supplied root CA did not issue the cached certificate for {subject}") from e
+
     def get_root_cert(self):
         return self.content.get(self.PROP_ROOT_CERT)
 
@@ -236,6 +251,7 @@ class CertBuilder(Builder):
             # using project provided credentials
             self.serialized_cert = project.serialized_root_cert
             self.root_cert = x509.load_pem_x509_certificate(self.serialized_cert, default_backend())
+            state.validate_root(self.root_cert)
             self.pri_key = project.root_private_key
             self.pub_key = self.pri_key.public_key()
             self.subject = self.root_cert.subject
