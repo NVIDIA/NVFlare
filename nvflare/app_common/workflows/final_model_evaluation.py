@@ -29,8 +29,9 @@ def evaluate_final_global_model(controller, model: FLModel, clients, timeout: in
 
     Replies use a dedicated callback rather than the training-result pipeline.
     Only complete, metrics-only replies are published for best-model selection.
-    An incomplete evaluation is logged and skipped: training has already finished
-    and its checkpoints are saved, so it must not fail the job.
+    An incomplete evaluation is logged and skipped rather than raised: training has
+    already finished and its checkpoints are saved. Runtime checks outside this function
+    can still abort the job, such as a min_sites violation or a TASK_UNKNOWN reply.
     The training round counter is unchanged; model_round identifies the number
     of completed training updates represented by the final evaluation broadcast.
     """

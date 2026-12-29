@@ -112,10 +112,16 @@ The final evaluation does not overwrite the final model with client weights.
 
 ``final_evaluation_timeout`` is a positive number of seconds (default 6000).
 Aborted, missing, failed, stale, or weight-bearing validation replies cannot
-promote the final model. If any targeted client does not return valid metrics,
-the server logs a warning that names those clients and skips best-model selection
-for the final model. The job still completes, and the checkpoints saved during
-training are unchanged.
+promote the final model. A reply that sets ``current_round`` must use the round of
+the received model; if omitted, it is filled in. If any targeted client does not
+return valid metrics, the server logs a warning that names those clients and skips
+best-model selection for the final model. The checkpoints saved during training
+are unchanged, and the missing metrics do not by themselves fail the job.
+
+The usual runtime checks still apply during final evaluation and can abort the job.
+Examples are a disconnect that leaves fewer clients than the job's required minimum
+(with ``min_clients`` equal to the number of enrolled clients, any disconnect), and
+a client that has no executor for the ``validate`` task.
 
 The job still has N training rounds. The evaluation request uses
 ``current_round=N`` for a run starting at zero, while ``total_rounds`` remains N;

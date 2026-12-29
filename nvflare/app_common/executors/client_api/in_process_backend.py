@@ -40,7 +40,6 @@ from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.signal import Signal
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
 from nvflare.apis.workspace import Workspace
-from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
 from nvflare.app_common.executors.task_script_runner import TaskScriptRunner
 from nvflare.client.api_spec import CLIENT_API_KEY
@@ -213,9 +212,7 @@ class InProcessBackend(ClientAPIBackendSpec):
                         )
                         return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
-                    current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
-                    if current_round is not None:
-                        result.set_header(AppConstants.CURRENT_ROUND, current_round)
+                    self._context.set_result_round(task_name, shareable, result)
                     return result
 
                 if not self._trainer_thread_is_alive():
