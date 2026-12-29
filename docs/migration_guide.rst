@@ -131,7 +131,10 @@ each client target too. Otherwise the receiver gets no metrics:
 
    job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), "site-1", id="event_to_fed")
 
-``BaseFedJob`` adds it for you if you pass ``analytics_receiver``.
+``BaseFedJob`` automatically adds the converter when ``analytics_receiver``
+subscribes to client metrics, unless you supply your own ``convert_to_fed_event``.
+If you supply one, make sure it forwards ``analytix_log_stats`` with the default
+``fed.`` prefix.
 
 ``ConvertToFedEvent`` with an empty ``fed_event_prefix`` no longer sends events to
 the server, because an event without a prefix is a local event. Use the default
