@@ -198,13 +198,16 @@ so the fit-per-round loop, which validates each received global model before tra
     flare.patch(trainer, sync_every_n_steps=10)
     trainer.fit(model, datamodule=dm)  # in-fit validation scores the site's local weights
 
-If Lightning skips the training loop entirely, ``fit()`` raises ``RuntimeError`` in both modes.
+If Lightning skips the training loop entirely, the patched ``fit()`` raises ``RuntimeError`` after
+Lightning finishes cleanup in both modes.
 Check for an empty training DataLoader or ``limit_train_batches=0`` before retrying. In fit-per-round
 mode, also check that ``max_steps`` and ``max_epochs`` allow another round. A skipped fit sends no
 result, so retrying it unchanged inside ``while flare.is_running()`` cannot advance the round.
 With data available, step mode lets the server drive training even when ``max_steps=0`` or
-``max_epochs=0``. If an iterable loader has no known length and training has no epoch limit,
-an empty epoch raises an error to prevent an endless loop.
+``max_epochs=0``. If an iterable loader has no known length and an empty epoch would repeat
+indefinitely, training stops after that epoch. This also applies when ``training_step`` fetches
+its own batches from ``dataloader_iter``. In fit-per-round mode with the default ``restore_state=True``,
+a retry with corrected data retains the optimizer and scheduler state.
 
 The two kinds of validation differ:
 

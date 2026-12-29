@@ -55,9 +55,10 @@ def patch(
 ):
     """Patches the PyTorch Lightning Trainer for usage with NVFlare.
 
-    If Lightning skips the training loop entirely, ``fit()`` raises ``RuntimeError``
-    so the client cannot silently leave a training task unanswered. Check the
-    training loader, ``limit_train_batches`` and the per-round training budget.
+    If Lightning skips the training loop or an unbounded fit completes an empty
+    epoch, the patched ``fit()`` raises ``RuntimeError`` after Lightning finishes
+    cleanup. Check the training loader, ``limit_train_batches`` and the per-round
+    training budget before retrying.
 
     Args:
         trainer: the PyTorch Lightning trainer.
@@ -192,6 +193,27 @@ def patch(
         callbacks.append(RestoreState())
 
     trainer.callbacks = callbacks
+    if hasattr(trainer, "fit") and not isinstance(trainer.fit, _CheckedFit):
+        trainer.fit = _CheckedFit(trainer)
+
+
+class _CheckedFit:
+    """Report a skipped fit only after Lightning has finished all teardown hooks."""
+
+    def __init__(self, trainer):
+        self.trainer = trainer
+        self.__wrapped__ = trainer.fit
+
+    def __call__(self, *args, **kwargs):
+        try:
+            result = self.__wrapped__(*args, **kwargs)
+        finally:
+            # Lightning returns TrainerState from spawned ranks. Consume the error even if
+            # another hook failed, so the original exception wins and a retry starts clean.
+            error = vars(self.trainer.state).pop("_nvflare_fit_error", None)
+        if error:
+            raise RuntimeError(error)
+        return result
 
 
 class _FLCallbackBase(Callback):
@@ -212,7 +234,7 @@ class _FLCallbackBase(Callback):
         self._load_state_dict_strict = load_state_dict_strict
         self._algorithm_handler_manager = _AlgorithmHandlerManager()
         self._pending_train_model = None
-        self._awaiting_train_start = False
+        self._fit_error = None
         self._empty_epoch = False
         self._training_round_started = False
         self._round_start_global_step = None
@@ -220,17 +242,16 @@ class _FLCallbackBase(Callback):
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def on_fit_start(self, trainer, pl_module):
-        # A fit can span several rounds or finish without a task. Track the Lightning loop separately.
-        self._awaiting_train_start = True
+        # Only on_train_start confirms that Lightning entered the training loop.
+        self._fit_error = (
+            "Lightning skipped training before NVFlare could complete a round. "
+            "Check that the training DataLoader yields batches and limit_train_batches is positive. "
+            "In fit-per-round mode, check that max_steps and max_epochs allow another round."
+        )
 
-    def teardown(self, trainer, pl_module, stage):
-        # Let RestoreState.on_fit_end save the optimizer and scheduler before reporting a skipped fit.
-        if stage == TrainerFn.FITTING and self._awaiting_train_start:
-            raise RuntimeError(
-                "Lightning skipped training before NVFlare could complete a round. "
-                "Check that the training DataLoader yields batches and limit_train_batches is positive. "
-                "In fit-per-round mode, check that max_steps and max_epochs allow another round."
-            )
+    def on_fit_end(self, trainer, pl_module):
+        if self._fit_error:
+            trainer.state._nvflare_fit_error = self._fit_error
 
     def reset_state(self, trainer):
         """Resets the state after a round has been sent."""
@@ -254,18 +275,24 @@ class _FLCallbackBase(Callback):
     def on_train_epoch_start(self, trainer, pl_module):
         self._empty_epoch = True
 
-    def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
-        self._empty_epoch = False
-
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        # With training_step(dataloader_iter), batch start precedes the first next() call.
+        if batch is not None:
+            self._empty_epoch = False
         self._algorithm_handler_manager.after_train_batch(pl_module)
 
     def on_train_epoch_end(self, trainer, pl_module):
         # An unsized iterable can enter training but yield nothing. Without an epoch limit it would spin.
-        if self._empty_epoch and trainer.max_epochs == -1 and not trainer.should_stop:
-            raise RuntimeError(
-                "The training DataLoader yielded no batches. Check the site's training data and sampler."
-            )
+        if self._empty_epoch and trainer.max_epochs == -1 and not trainer.fit_loop.done:
+            self._fit_error = "The training DataLoader yielded no batches. Check the site's training data and sampler."
+            # A stop request alone is ignored while min_steps is unmet. End this fit normally so
+            # RestoreState.on_fit_end saves the optimizer and scheduler for a corrected retry.
+            trainer.should_stop = True
+            trainer.fit_loop.max_epochs = trainer.current_epoch + 1
+            if self._training_round_started:
+                self._algorithm_handler_manager.abort_round()
+                self._training_round_started = False
+                self._round_start_global_step = None
 
     def _finish_round_and_send(self, trainer, pl_module):
         if hasattr(pl_module, FL_META_KEY):
@@ -509,7 +536,7 @@ class FLCallback(_FLCallbackBase):
                 trainer.fit_loop.epoch_loop.max_steps = self.max_steps_per_round + self.total_local_steps
 
     def on_train_start(self, trainer, pl_module):
-        self._awaiting_train_start = False
+        self._fit_error = None
         input_model = self._pending_train_model
         self._pending_train_model = None
         if input_model is None:
@@ -520,6 +547,9 @@ class FLCallback(_FLCallbackBase):
             self._start_round(trainer, pl_module, input_model)
 
     def on_train_end(self, trainer, pl_module):
+        if self._fit_error:
+            trainer.fit_loop.max_epochs = -1
+            return
         self._finish_round_and_send(trainer, pl_module)
 
     def _params_to_send(self, trainer, pl_module):
@@ -551,7 +581,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
             self._lift_trainer_limits(trainer)
 
     def on_train_start(self, trainer, pl_module):
-        self._awaiting_train_start = False
+        self._fit_error = None
         budget = trainer.estimated_stepping_batches
         self._trainer_step_budget = int(budget) if 0 < budget < float("inf") else None
         if self._trainer_limits is None:
@@ -580,7 +610,6 @@ class _StepSyncFLCallback(_FLCallbackBase):
         trainer.should_stop = True
 
     def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
-        super().on_train_batch_start(trainer, pl_module, batch, batch_idx)
         if self._training_round_started:
             return
         input_model, self._pending_train_model = self._pending_train_model, None
@@ -647,6 +676,11 @@ class _StepSyncFLCallback(_FLCallbackBase):
 
     def on_exception(self, trainer, pl_module, exception):
         self._restore_trainer_limits(trainer)
+
+    def on_fit_end(self, trainer, pl_module):
+        if self._trainer_limits is not None:  # A skipped training loop also skips on_train_end.
+            self._restore_trainer_limits(trainer)
+        super().on_fit_end(trainer, pl_module)
 
     def _restore_lr_scheduler_configs(self, trainer):
         if self._held_lr_scheduler_configs is not None:
