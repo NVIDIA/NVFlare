@@ -196,6 +196,8 @@ Streaming metrics to FL clients
 
 If streaming metrics to the FL server isn't preferred due to privacy or other concerns, users can alternatively stream metrics to the FL client.
 In such cases, there's no need to add the ``ConvertToFedEvent`` component on the client side.
+If you exported the job from a recipe, remove the ``event_to_fed`` component from the client configuration when it is present.
+FedAvg-style recipes add it even without ``add_experiment_tracking()``, and it sends metrics to the server.
 Additionally, since we're not streaming to the server side, there's no requirement to configure receivers in the server configuration.
 
 Instead to receive records on the client side, configure the metrics receiver in the client configuration instead of the server configuration.
