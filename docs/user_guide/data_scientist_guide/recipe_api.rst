@@ -234,25 +234,38 @@ options.
 PyTorch persistor conversion
 ----------------------------
 
-For a supplied ``PTFileModelPersistor``, the PyTorch ``FedAvgRecipe`` configures
-an unspecified ``allow_numpy_conversion`` setting to match
-``server_expected_format``: PyTorch exchange preserves tensors, and NumPy
-exchange enables conversion. Explicit ``True`` or ``False`` values are respected.
-For example::
+For a supplied ``PTFileModelPersistor``, the PyTorch ``FedAvgRecipe`` resolves
+conversion and exchange settings in this order:
 
-   persistor = PTFileModelPersistor(source_ckpt_file_full_name="/models/initial.pt")
+* An explicit ``server_expected_format`` takes precedence.
+* If the exchange format is omitted, an explicit ``allow_numpy_conversion=False``
+  selects PyTorch exchange, and explicit ``True`` selects NumPy exchange.
+* If both settings are omitted, the existing NumPy exchange default is retained.
+
+An unspecified persistor conversion setting follows the resolved exchange format.
+Explicit conversion choices remain unchanged. For example::
+
+   from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+   from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+
+   persistor = PTFileModelPersistor(
+       source_ckpt_file_full_name="/models/initial.pt",
+       allow_numpy_conversion=False,
+   )
    recipe = FedAvgRecipe(
        name="training",
        min_clients=2,
        train_script="client.py",
        model_persistor=persistor,
-       server_expected_format=ExchangeFormat.PYTORCH,
    )
 
-The resulting persistor preserves tensors without requiring
-``allow_numpy_conversion=False``. Other custom persistor types retain their own
-conversion policy. When used outside a recipe, ``PTFileModelPersistor`` continues
-to enable NumPy conversion by default.
+This selects PyTorch exchange and preserves tensors without also specifying
+``server_expected_format=ExchangeFormat.PYTORCH``. Alternatively, specify only
+the exchange format and let the unspecified persistor conversion follow it.
+Other custom persistor types retain their own conversion policy. When used
+outside a recipe, ``PTFileModelPersistor`` continues to enable NumPy conversion
+by default. Disk aggregation continues to require PyTorch exchange and uses
+its own persistor.
 
 Recipe Execution
 ----------------

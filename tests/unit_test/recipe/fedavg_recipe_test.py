@@ -1548,18 +1548,18 @@ class TestNumpyFedAvgRecipeInitialCkpt:
         assert recipe._np_model is None
 
 
-@pytest.mark.parametrize("exchange_format", ["pytorch", "numpy"])
+@pytest.mark.parametrize("exchange_format", [None, "pytorch", "numpy"])
 @pytest.mark.parametrize("conversion", [None, True, False])
 def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_format, conversion):
     from nvflare.apis.fl_context import FLContext
     from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
-    from nvflare.client.config import ExchangeFormat
 
     train_script = tmp_path / "train.py"
     train_script.write_text("# training script\n")
     checkpoint = tmp_path / "initial.pt"
     torch.save({"weight": torch.tensor([1.0, 2.0])}, checkpoint)
-    expected_conversion = conversion if conversion is not None else exchange_format == "numpy"
+    expected_format = exchange_format or ("pytorch" if conversion is False else "numpy")
+    expected_conversion = conversion if conversion is not None else expected_format == "numpy"
     persistor = PTFileModelPersistor(
         source_ckpt_file_full_name=str(checkpoint),
         load_device="cpu",
@@ -1570,9 +1570,13 @@ def test_supplied_pt_persistor_conversion_survives_export(tmp_path, exchange_for
         min_clients=1,
         train_script=str(train_script),
         model_persistor=persistor,
-        server_expected_format=ExchangeFormat.PYTORCH if exchange_format == "pytorch" else ExchangeFormat.NUMPY,
+        **({"server_expected_format": exchange_format} if exchange_format is not None else {}),
     )
+    assert recipe.server_expected_format == expected_format
     recipe.export(str(tmp_path / "export"))
+    exported_client = json.loads(next((tmp_path / "export").rglob("config_fed_client.json")).read_text())
+    runner_args = exported_client["executors"][0]["executor"]["args"]
+    assert runner_args.get("server_expected_format", "numpy") == expected_format
     config_path = next((tmp_path / "export").rglob("config_fed_server.json"))
     components = json.loads(config_path.read_text())["components"]
     config = next(c for c in components if c["id"] == recipe._job.comp_ids["persistor_id"])

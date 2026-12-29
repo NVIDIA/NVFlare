@@ -68,8 +68,10 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             declares expected_data_kind, the declaration must match. Defaults to DataKind.WEIGHTS.
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3 -u".
-        server_expected_format (str): Parameter exchange format. Defaults to NumPy for in-memory
-            aggregation and PyTorch for disk aggregation. Disk aggregation rejects other formats.
+        server_expected_format (str): Parameter exchange format. When omitted, an explicit conversion
+            policy on a supplied PTFileModelPersistor selects NumPy or PyTorch exchange. Otherwise,
+            defaults to NumPy for in-memory aggregation and PyTorch for disk aggregation.
+            An explicit exchange format takes precedence. Disk aggregation rejects other formats.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
@@ -187,7 +189,12 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             aggregator = DiskFedAvgAggregator(aggregation_weights=aggregation_weights, exclude_vars=exclude_vars)
             server_expected_format = ExchangeFormat.PYTORCH
         elif server_expected_format is None:
-            server_expected_format = ExchangeFormat.NUMPY
+            from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+            if isinstance(model_persistor, PTFileModelPersistor) and model_persistor.allow_numpy_conversion is False:
+                server_expected_format = ExchangeFormat.PYTORCH
+            else:
+                server_expected_format = ExchangeFormat.NUMPY
 
         # Store PyTorch-specific model_locator before calling parent
         self._pt_model_locator = model_locator

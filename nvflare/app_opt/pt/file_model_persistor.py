@@ -141,6 +141,11 @@ class PTFileModelPersistor(ModelPersistor):
         # a server-side path that doesn't exist on the job submission machine.
         # Existence is validated at runtime in load_model() when the job executes.
 
+    @property
+    def allow_numpy_conversion(self) -> Optional[bool]:
+        """Return the configured conversion policy, or None when it is unspecified."""
+        return self._allow_numpy_conversion
+
     def set_default_numpy_conversion(self, allow_numpy_conversion: bool):
         """Set the conversion default when the constructor did not specify a policy.
 
