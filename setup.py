@@ -70,13 +70,26 @@ cmdclass = versioneer.get_cmdclass()
 # These resource trees are importable namespace packages, even without __init__.py.
 resource_roots = (
     "nvflare.dashboard.application.static",
-    "nvflare.lighter.cc.image_builder",
+    "nvflare.lighter.cc.image_builder.config",
+    "nvflare.lighter.cc.image_builder.images",
+    "nvflare.lighter.cc.image_builder.initramfs",
+    "nvflare.lighter.cc.image_builder.services",
+    "nvflare.lighter.cc.image_builder.templates",
+    "nvflare.lighter.cc.image_builder.trustee",
     "nvflare.tool.deploy.templates",
 )
+operator_roots = tuple(
+    prefix + "." + name
+    for prefix in ("nvflare.lighter.cc.image_builder", "nvflare.lighter.cc.image_builder.*")
+    for name in ("credentials", "inputs", "scratch", "target", "base_images", "binaries")
+)
+excluded_packages = ["tests", "tests.*", "dev_tools", "dev_tools.*", "*.__pycache__", "*.__pycache__.*"] + [
+    pattern for root in operator_roots for pattern in (root, root + ".*")
+]
 resource_packages = find_namespace_packages(
     where=".",
     include=[pattern for root in resource_roots for pattern in (root, root + ".*")],
-    exclude=["*.__pycache__", "*.__pycache__.*"],
+    exclude=excluded_packages,
 )
 
 
@@ -84,9 +97,7 @@ setup(
     name="nvflare",
     version=version,
     cmdclass=cmdclass,
-    packages=sorted(
-        set(find_packages(where=".", exclude=["tests", "tests.*", "dev_tools", "dev_tools.*"])) | set(resource_packages)
-    ),
+    packages=sorted(set(find_packages(where=".", exclude=excluded_packages)) | set(resource_packages)),
     package_data={
         "": ["*.yml", "*.yaml", "*.tpl", "*.html", "*.js", "poc.zip", "*.config"],
         "nvflare.dashboard.application": extra_files,

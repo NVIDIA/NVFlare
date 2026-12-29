@@ -15,7 +15,8 @@ include nvflare/lighter/cc/image_builder/cvmctl
 include nvflare/lighter/cc/image_builder/requirements.txt
 include nvflare/lighter/cc/image_builder/*.md
 include nvflare/lighter/cc/image_builder/*.yml
-recursive-include nvflare/lighter/cc/image_builder/cvm *.py *.patch
+# Python sources follow package discovery; include only the required patch input.
+include nvflare/lighter/cc/image_builder/cvm/build/kbs_client_policy_selector.patch
 include nvflare/lighter/cc/image_builder/config/*.yml
 include nvflare/lighter/cc/image_builder/config/*.json
 include nvflare/lighter/cc/image_builder/config/*.rego
