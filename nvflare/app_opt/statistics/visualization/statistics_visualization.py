@@ -64,13 +64,24 @@ class Visualization:
     def show_dataframe_plots(self, feature_dfs, plot_type="both"):
         for feature in feature_dfs:
             df = feature_dfs[feature]
+            # a numeric index holding -inf leaves the first point off the axis, so plot by position
+            positional = _NEG_INF in df.index
+
+            def plot(subplots=False):
+                plot_df = df.reset_index(drop=True) if positional else df
+                axes = plot_df.plot.line(rot=40, title=feature, subplots=subplots)
+                if positional:
+                    for ax in axes.flat if subplots else [axes]:
+                        ax.set_xticks(range(len(df)), labels=df.index.astype(str), rotation=40)
+                return axes
+
             if plot_type == "both":
-                axes = df.plot.line(rot=40, title=feature)
-                axes = df.plot.line(rot=40, subplots=True, title=feature)
+                plot()
+                plot(subplots=True)
             elif plot_type == "main":
-                axes = df.plot.line(rot=40, title=feature)
+                plot()
             elif plot_type == "subplot":
-                axes = df.plot.line(rot=40, subplots=True, title=feature)
+                plot(subplots=True)
             else:
                 print(f"not supported plot type: '{plot_type}'")
 

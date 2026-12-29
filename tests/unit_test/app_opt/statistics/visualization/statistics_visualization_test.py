@@ -134,6 +134,7 @@ def test_datasets_on_different_grids_are_rejected():
     with pytest.raises(ValueError, match="incompatible histogram grids"):
         Visualization().get_histogram_dataframes(data)
 
+
 def test_buckets_loaded_from_json_still_plot():
     # reports are saved as JSON, where a Bin becomes a plain three-item list
     data = {"f": {"histogram": {"A": {"train": _hist((0.0, 0.5, 1), (0.5, 1.0, 1))}}}}
@@ -141,3 +142,23 @@ def test_buckets_loaded_from_json_still_plot():
 
     assert list(frame.index) == [0.0, 0.5]
     assert frame["A-train"].tolist() == [1, 1]
+
+
+@pytest.mark.parametrize("plot_type", ["main", "subplot"])
+def test_infinite_edges_are_plotted_at_finite_positions(plot_type):
+    pytest.importorskip("matplotlib")
+    import matplotlib.pyplot as plt
+
+    frame = _frame({"A": _hist((0.0, 0.5, 1), (0.5, 1.0, 1)), "B": _hist((NEG_INF, 0.5, 2), (0.5, 1.0, 1))})
+
+    Visualization().show_dataframe_plots({"f": frame}, plot_type=plot_type)
+    axes = plt.gcf().axes
+    plt.close("all")
+
+    # -inf used to be read as an x coordinate, which leaves one point per series and no line
+    assert axes
+    for ax in axes:
+        for line in ax.lines:
+            assert list(line.get_xdata()) == [0.0, 1.0]
+    # shared subplots only draw tick labels under the last axes
+    assert [label.get_text() for label in axes[-1].get_xticklabels()][0] == "-inf"
