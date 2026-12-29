@@ -19,6 +19,7 @@ import torch
 
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.workflows.fedavg import FedAvg
+from nvflare.app_opt.pt.fedopt import _prepare_fedopt_update, _set_fedopt_gradients
 from nvflare.security.logging import secure_format_exception
 
 
@@ -112,14 +113,6 @@ class FedOpt(FedAvg):
 
         super().run()
 
-    def _load_global_weights(self, weights):
-        """Copy the current global weights into the server model.
-
-        They can differ from the server model, for example when training starts from a checkpoint.
-        The copy is in place, so the optimizer keeps its parameter references and state.
-        """
-        self.torch_model.load_state_dict({k: torch.as_tensor(v) for k, v in weights.items()}, strict=False)
-
     def optimizer_update(self, model_diff):
         """Updates the global model using the specified optimizer.
 
@@ -133,13 +126,7 @@ class FedOpt(FedAvg):
         self.torch_model.train()
         self.optimizer.zero_grad()
 
-        # Apply the update to the model. We must multiply weights_delta by -1.0 to
-        # view it as a gradient that should be applied to the server_optimizer.
-        updated_params = []
-        for name, param in self.torch_model.named_parameters():
-            if name in model_diff:
-                param.grad = torch.tensor(-1.0 * model_diff[name]).to(self.device)
-                updated_params.append(name)
+        updated_params = _set_fedopt_gradients(self.torch_model, model_diff, self.device)
 
         self.optimizer.step()
         if self.lr_scheduler is not None:
@@ -151,8 +138,9 @@ class FedOpt(FedAvg):
         model_diff = aggr_result.params
 
         start = time.time()
-        self._load_global_weights(global_model.params or {})
+        buffers = _prepare_fedopt_update(self.torch_model, global_model.params)
         weights, updated_params = self.optimizer_update(model_diff)
+        weights.update(buffers)
         secs = time.time() - start
 
         # convert to numpy dict of weights
@@ -165,7 +153,11 @@ class FedOpt(FedAvg):
         n_fedavg = 0
         for key, value in model_diff.items():
             if key not in updated_params:
-                weights[key] = global_model.params[key] + value
+                # The controller returns NumPy weights, including the global buffers above.
+                base = weights[key] if key in weights else global_model.params[key]
+                if isinstance(value, torch.Tensor):
+                    value = value.detach().cpu().numpy()
+                weights[key] = base + value
                 n_fedavg += 1
 
         self.info(

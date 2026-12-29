@@ -24,7 +24,45 @@ from nvflare.app_common.abstract.learnable import Learnable
 from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
+from nvflare.app_opt.pt.utils import feed_vars
 from nvflare.security.logging import secure_format_exception
+
+
+def _prepare_fedopt_update(model, global_weights):
+    """Start the optimizer from the current global parameters and return the buffers for FedAvg."""
+    if not global_weights:
+        return {}
+
+    # Validate the full payload before touching the parameters owned by the optimizer.
+    # Copy in place so that momentum and other per-parameter state survive across rounds.
+    _, state = feed_vars(model, global_weights)
+    copied = set()
+    with torch.no_grad():
+        for name, param in model.named_parameters(remove_duplicate=False):
+            if name in global_weights and name in state and param not in copied:
+                param.copy_(state[name])
+                copied.add(param)
+
+    # Buffers are averaged separately. Carry them forward even if a client omits
+    # their diff, without writing into potentially overlapping views in the module.
+    return {
+        name: state[name]
+        for name, _ in model.named_buffers(remove_duplicate=False)
+        if name in global_weights and name in state
+    }
+
+
+def _set_fedopt_gradients(model, model_diff, device):
+    """Apply one negative delta per parameter and keep all its names out of buffer averaging."""
+    updated_params = []
+    assigned = set()
+    for name, param in model.named_parameters(remove_duplicate=False):
+        if name in model_diff:
+            updated_params.append(name)
+            if param not in assigned:
+                param.grad = torch.tensor(-1.0 * model_diff[name]).to(device)
+                assigned.add(param)
+    return updated_params
 
 
 class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
@@ -154,14 +192,6 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
                     )
                     return
 
-    def _load_global_weights(self, weights):
-        """Copy the current global weights into the server model.
-
-        They can differ from the server model, for example when training starts from a checkpoint.
-        The copy is in place, so the optimizer keeps its parameter references and state.
-        """
-        self.model.load_state_dict({k: torch.as_tensor(v) for k, v in weights.items()}, strict=False)
-
     def server_update(self, model_diff):
         """Updates the global model using the specified optimizer.
 
@@ -175,13 +205,7 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
         self.model.train()
         self.optimizer.zero_grad()
 
-        # Apply the update to the model. We must multiply weights_delta by -1.0 to
-        # view it as a gradient that should be applied to the server_optimizer.
-        updated_params = []
-        for name, param in self.model.named_parameters():
-            if name in model_diff:
-                param.grad = torch.tensor(-1.0 * model_diff[name]).to(self.device)
-                updated_params.append(name)
+        updated_params = _set_fedopt_gradients(self.model, model_diff, self.device)
 
         self.optimizer.step()
         if self.lr_scheduler is not None:
@@ -232,8 +256,9 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
             preserve_torch_weights = any(isinstance(value, torch.Tensor) for value in model_diff.values())
 
         start = time.time()
-        self._load_global_weights(base_model_weights)
+        buffers = _prepare_fedopt_update(self.model, base_model_weights)
         weights, updated_params = self.server_update(model_diff)
+        weights.update(buffers)
         secs = time.time() - start
 
         # Keep the updated model in the same representation as the current global model.
