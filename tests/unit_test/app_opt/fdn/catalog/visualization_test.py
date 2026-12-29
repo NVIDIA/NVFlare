@@ -48,7 +48,7 @@ def test_loads_a_catalog_read_result_without_modifying_it(results, tmp_path, sou
         ("site-2", "omop", "published"),
         ("site-3", "omop", "unavailable"),
     ]
-    assert frame["source"].fillna("unavailable").tolist() == ["parquet", "unavailable", "sql", "unavailable"]
+    assert frame["format"].fillna("unavailable").tolist() == ["parquet", "unavailable", "sql", "unavailable"]
     assert pd.isna(frame.loc[3, "tables"])  # unavailable never means an empty database
     assert results == original
 
@@ -310,7 +310,7 @@ def test_runner_notebook_reads_the_catalog_and_passes_the_result_to_the_explorer
             exec(transformer.transform_cell("".join(cell["source"])), namespace)
     assert any("python job.py" in command for command in commands)
     assert not any("nvflare catalog" in command for command in commands)
-    assert namespace["vis"].get_datasets()["source"].fillna("unavailable").tolist() == [
+    assert namespace["vis"].get_datasets()["format"].fillna("unavailable").tolist() == [
         "parquet",
         "unavailable",
         "sql",
@@ -352,6 +352,40 @@ def test_native_contracts_distinguish_present_untyped_missing_and_unavailable(so
     assert pd.isna(frame.at["id", ("two", "visits")])
     assert frame.at["date", ("two", "visits")] == "DATE"
     assert frame.attrs["unavailable"] == [("three", "visits")]
+
+
+def test_unreported_properties_are_unknown_and_not_a_difference():
+    def contract(**properties):
+        return {
+            "apiVersion": "v3.2.0",
+            "kind": "DataContract",
+            "id": "shared",
+            "version": "1",
+            "schema": [{"name": "person", "properties": [{"name": "id", **properties}]}],
+        }
+
+    contracts = {
+        "one": contract(physicalType="INT64"),
+        "two": contract(physicalType="INT64", required=True, primaryKey=True),
+        "three": contract(physicalType="INT64", required=False, primaryKey=True),
+    }
+    sites = {
+        site: SiteEntry(SiteStatus.OK, catalogs=({"dataset": "d", "contract": doc},)) for site, doc in contracts.items()
+    }
+    view = CatalogVisualization(build_catalog_results("study", "job", "2026-11-09T00:00:00Z", sites))
+    assert view.get_datasets()["format"].tolist() == ["ODCS"] * 3
+
+    keys = view.get_column_comparison("person", field="primary_key")
+    assert keys.at["id", ("one", "d")] == "unknown"
+    assert not view._comparison_styles(keys, differences=True).to_numpy().any()
+    # Two reported values differ; the site that reported nothing is not part of the difference.
+    nullable = view._comparison_styles(view.get_column_comparison("person", field="nullable"), differences=True)
+    assert nullable.at["id", ("one", "d")] == ""
+    assert nullable.at["id", ("two", "d")] == nullable.at["id", ("three", "d")] != ""
+
+    pytest.importorskip("jinja2")
+    page = view.show_schema("person", site="one").to_html()
+    assert "not published" not in page and page.count("unknown") >= 2
 
 
 def test_legacy_composite_key_retains_its_declared_order(results):

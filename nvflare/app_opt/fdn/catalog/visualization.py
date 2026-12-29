@@ -31,6 +31,7 @@ from nvflare.app_common.fdn.catalog.common.odcs import check_contract
 from nvflare.app_common.fdn.catalog.common.payload import PayloadError, check_catalog_results
 from nvflare.app_opt.fdn.catalog._legacy_snapshot import CatalogInfo, Relationship, ValidationError
 
+UNKNOWN = "unknown"  # a published field without this property
 PUBLISHED, UNAVAILABLE, SKIPPED = "published", "unavailable", "skipped"
 
 
@@ -40,7 +41,7 @@ class _Entry:
     dataset: str
     status: str  # published, unavailable or skipped
     tables: list | None = None
-    source: str | None = None
+    format: str | None = None  # ODCS, or the source type a version 1 snapshot recorded
     observed_at: str | None = None
 
 
@@ -227,14 +228,14 @@ class CatalogVisualization:
         return styled
 
     def get_datasets(self, site=None, dataset=None):
-        """One row per site/dataset: its source, status and schema size."""
+        """One row per site/dataset: its metadata format (the source type in version 1), status and schema size."""
         rows = []
         for entry in self._select(site, dataset):
             rows.append(
                 {
                     "site": entry.site,
                     "dataset": entry.dataset,
-                    "source": entry.source,
+                    "format": entry.format,
                     "status": entry.status,
                     "tables": len(entry.tables) if entry.tables is not None else None,
                     "columns": (
@@ -243,14 +244,15 @@ class CatalogVisualization:
                     "observed_at": entry.observed_at,
                 }
             )
-        return pd.DataFrame(rows, columns=["site", "dataset", "source", "status", "tables", "columns", "observed_at"])
+        return pd.DataFrame(rows, columns=["site", "dataset", "format", "status", "tables", "columns", "observed_at"])
 
     def show_datasets(self, site=None, dataset=None):
         """Display the site/dataset overview."""
         return self._titled(
             self.get_datasets(site, dataset),
-            "Site datasets and data sources",
-            "One row per site and dataset, with its source, status and published table/column counts.",
+            "Site datasets",
+            "One row per site and dataset, with its metadata format, status and published table/column counts. "
+            "Contracts do not name the kind of database or file behind a dataset.",
         ).format(escape="html", na_rep="unknown", subset=["observed_at"])
 
     def show_contract(self, site: str, dataset: str):
@@ -327,7 +329,7 @@ class CatalogVisualization:
                                 "dataset": entry.dataset,
                                 "position": position,
                                 "column": path,
-                                "type": field.get("physicalType") or field.get("logicalType") or "unknown",
+                                "type": field.get("physicalType") or field.get("logicalType") or UNKNOWN,
                                 "nullable": None if field.get("required") is None else not field["required"],
                                 "primary_key": field.get("primaryKey"),
                             }
@@ -339,7 +341,7 @@ class CatalogVisualization:
             self.get_schema(table, site, dataset),
             f"Table schema: {table}",
             "Columns in source order, with reported types, nullability and primary-key membership.",
-        ).format(escape="html", na_rep="unknown", subset=["nullable"])
+        ).format(escape="html", na_rep="unknown", subset=["nullable", "primary_key"])
 
     def _comparison(self, values, index, site, dataset):
         entries = self._select(site, dataset)
@@ -371,7 +373,7 @@ class CatalogVisualization:
         for row in schema.to_dict("records"):
             value = row[field]
             if field in ("nullable", "primary_key"):
-                value = "unknown" if value is None else ("yes" if value else "no")
+                value = UNKNOWN if value is None else ("yes" if value else "no")
             values.setdefault((row["site"], row["dataset"]), {})[row["column"]] = value
         # Preserve first observed order, appending columns found only at later sources.
         columns = list(dict.fromkeys(schema["column"]))
@@ -385,8 +387,10 @@ class CatalogVisualization:
         styles[frame.isna()] = "background-color: #fce4e4"
         if differences:
             for index, row in frame.iterrows():
-                if row.dropna().nunique() > 1:
-                    styles.loc[index, row.notna()] = "background-color: #fff0c2"
+                # A source that did not report a value does not disagree with one that did.
+                reported = row.notna() & (row != UNKNOWN)
+                if row[reported].nunique() > 1:
+                    styles.loc[index, reported] = "background-color: #fff0c2"
         for column in frame.attrs.get("unavailable", []):
             styles[column] = "background-color: #e5e7eb"
         return styles
@@ -414,7 +418,10 @@ class CatalogVisualization:
                 "Column nullability comparison",
                 "Yes means nullable; no means not nullable; unknown means nullability was not reported.",
             ),
-            "primary_key": ("Primary key comparison", "Yes marks a primary-key column; no marks a non-key column."),
+            "primary_key": (
+                "Primary key comparison",
+                "Yes marks a primary-key column; no marks a non-key column; unknown means it was not reported.",
+            ),
         }[field]
         return self._show_comparison(
             frame,
