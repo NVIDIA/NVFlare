@@ -19,8 +19,10 @@ import os
 import warnings
 from typing import Any, Dict, List, Optional
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DataKind
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME, USER_SETTABLE_JOB_META_KEYS, JobMetaKey
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
 from nvflare.fuel.utils.import_utils import optional_import
 from nvflare.fuel.utils.secret_utils import warn_on_potential_secrets, warn_on_unsupported_secret_refs
 from nvflare.job_config.api import FedJob, validate_target_name
@@ -400,8 +402,9 @@ def add_experiment_tracking(
 
     receiver = receiver_class(**tracking_config)
     recipe._job.to_server(receiver, "receiver")
-    # The recipe uses this to decide whether clients need to send their metrics.
-    recipe._tracking_receiver_events.append(receiver.events)
+    # Do not send client metrics unless a server receiver subscribes to them.
+    if FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE in receiver.events:
+        recipe._stream_client_metrics = True
 
 
 def add_final_global_evaluation(

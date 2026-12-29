@@ -206,7 +206,7 @@ class Recipe(ABC):
         self._configured_site_names = None
         self._client_apps_prepared = False
         self._cse_added = False
-        self._tracking_receiver_events = []  # event types accepted by each tracking receiver
+        self._stream_client_metrics = False
         warn_on_potential_secrets(getattr(job, "name", None), context="recipe parameter 'name'")
 
     def _warn_potential_secrets_in_params(self):
@@ -311,23 +311,25 @@ class Recipe(ABC):
         self._client_apps_prepared = True
 
     def _add_client_metric_streaming(self) -> None:
-        """Make client apps send their metrics to the server's tracking receivers.
+        """Make every client app stream its metrics to the server when experiment tracking is enabled.
 
-        Runs after finalize(), when all client apps exist. A converter is added only when a receiver
-        accepts client metrics that no existing converter sends it. Otherwise the metrics would be sent
-        for nothing or recorded twice.
+        Runs after finalize(), when all client apps exist. Client apps that already convert metric
+        events for the receiver are left alone, because a second converter would record every metric twice.
         """
-        event = FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE
+        if not self._stream_client_metrics:
+            return
+
         for target, app in self._job._deploy_map.items():
             if not isinstance(app.app_config, ClientAppConfig):
                 continue
-            sent = {
-                component.fed_event_prefix + ANALYTIC_EVENT_TYPE
+            if any(
+                isinstance(component, ConvertToFedEvent)
+                and ANALYTIC_EVENT_TYPE in component.events_to_convert
+                and component.fed_event_prefix == FED_EVENT_PREFIX
                 for component in app.app_config.components.values()
-                if isinstance(component, ConvertToFedEvent) and ANALYTIC_EVENT_TYPE in component.events_to_convert
-            }
-            if any(event in accepted and sent.isdisjoint(accepted) for accepted in self._tracking_receiver_events):
-                self._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), target, id="event_to_fed")
+            ):
+                continue
+            self._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), target, id="event_to_fed")
 
     def _validate_before_use(self) -> None:
         """Validate recipe state immediately before export or execution."""

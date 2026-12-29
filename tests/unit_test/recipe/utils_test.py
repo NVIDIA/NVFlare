@@ -977,32 +977,21 @@ class TestAddExperimentTracking:
 
         assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
 
-    @pytest.mark.parametrize(
-        "prefix, accepted, expected",
-        [
-            # The receiver ignores the existing event, so tracking needs its own converter.
-            ("audit.", ["analytix_log_stats", "fed.analytix_log_stats"], ["audit.", "fed."]),
-            ("", ["fed.analytix_log_stats"], ["", "fed."]),
-            # The receiver already gets the existing event; another converter would duplicate metrics.
-            ("", ["analytix_log_stats", "fed.analytix_log_stats"], [""]),
-        ],
-    )
-    def test_tracking_adds_a_converter_only_if_the_receiver_needs_it(
-        self, dummy_tracking, tmp_path, prefix, accepted, expected
-    ):
+    @pytest.mark.parametrize("prefix", ["audit.", ""])
+    def test_tracking_adds_its_converter_next_to_one_with_another_prefix(self, dummy_tracking, tmp_path, prefix):
         from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
         from nvflare.recipe.utils import add_experiment_tracking
 
         recipe = self._make_pt_recipe("cyclic", tmp_path)
         existing = ConvertToFedEvent(["analytix_log_stats"], fed_event_prefix=prefix)
         recipe._job.to_clients(existing, id="event_to_fed")
-        add_experiment_tracking(recipe, dummy_tracking, {"events": accepted})
+        add_experiment_tracking(recipe, dummy_tracking)
         recipe.export(str(tmp_path / "first"))
         recipe.export(str(tmp_path / "second"))
 
         client_app = next(app for target, app in recipe._job._deploy_map.items() if target != "server")
         converters = [c for c in client_app.app_config.components.values() if isinstance(c, ConvertToFedEvent)]
-        assert sorted(c.fed_event_prefix for c in converters) == expected
+        assert sorted(c.fed_event_prefix for c in converters) == [prefix, "fed."]
 
     def test_tracking_streams_client_metrics_when_run(self, dummy_tracking, tmp_path):
         from nvflare.recipe.utils import add_experiment_tracking

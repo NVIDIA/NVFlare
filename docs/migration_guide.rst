@@ -133,6 +133,10 @@ each client target too. Otherwise the receiver gets no metrics:
 
 ``BaseFedJob`` adds it for you if you pass ``analytics_receiver``.
 
+``ConvertToFedEvent`` with an empty ``fed_event_prefix`` no longer sends events to
+the server, because an event without a prefix is a local event. Use the default
+``fed.`` prefix.
+
 Keeping metrics at the site by default applies to jobs you create or export with
 2.10. Jobs exported with 2.9 keep their configuration, so FedAvg-style jobs still
 include ``ConvertToFedEvent`` and Flower jobs still send metrics to the server.
