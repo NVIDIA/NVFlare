@@ -18,6 +18,7 @@ from typing import Callable, Optional
 import torch
 
 from nvflare.app_common.abstract.fl_model import FLModel
+from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.utils.math_utils import parse_compare_criteria
 from nvflare.app_common.workflows.base_fedavg import BaseFedAvg
 from nvflare.app_opt.pt.decomposers import TensorDecomposer
@@ -90,6 +91,13 @@ class FedAvg(BaseFedAvg):
             model = self.update_model(model, aggregate_results)
 
             self.info(f"Round {self.current_round} global metrics: {model.metrics}")
+
+            # If clients reported the target metric only as NaN or inf, don't select this model or stop.
+            if self.stop_condition:
+                target_metric = self.stop_condition[0]
+                if target_metric in model.meta.get(AppConstants.NON_FINITE_METRIC_KEYS, []):
+                    self.warning(f"No finite value of '{target_metric}' in round {self.current_round}.")
+                    continue
 
             self.select_best_model(model)
 
