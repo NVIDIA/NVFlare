@@ -73,6 +73,9 @@ class SVMFedAvgRecipe(FedAvgRecipe):
       records and validates against its local validation data.
 
     Args:
+        evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
+            Clients must handle evaluation-only tasks and return metrics only.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         name: Name of the federated learning job. Defaults to "svm_fedavg".
         min_clients: Minimum number of clients required to start and number sampled per round.
         kernel: Kernel type for SVM. Options: 'linear', 'poly', 'rbf', 'sigmoid'.
@@ -160,6 +163,8 @@ class SVMFedAvgRecipe(FedAvgRecipe):
         key_metric: str = "AUC",  # Matches client's metric key
         key_metric_mode: Literal["min", "max"] = "max",
         execution_lifetime: str = "job",
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         v = _SVMValidator(kernel=kernel, model_path=model_path)
         self.kernel = v.kernel
@@ -197,6 +202,8 @@ class SVMFedAvgRecipe(FedAvgRecipe):
             key_metric=key_metric,
             key_metric_mode=key_metric_mode,
             execution_lifetime=execution_lifetime,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )
 
         # Add the SVMAssembler as a component to the job
