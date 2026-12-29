@@ -15,7 +15,8 @@ Looking for something else?
 - **Example catalog:** browse all runnable examples on the
   [NVFLARE website](https://nvidia.github.io/NVFlare/catalog/).
 - **Structured training:** the [self-paced course](./self-paced-training)
-  (NVFLARE 2.6 edition) remains available as versioned training.
+  includes [NVFlare 2.10 system lessons](./self-paced-training/part-2_federated_learning_system/README.md)
+  on running, monitoring and deploying a federation.
 
 ## Setup
 
@@ -25,9 +26,10 @@ Looking for something else?
    a fresh kernel. Follow each section's prerequisites before running it;
    optional Docker, HE, and production sections need additional setup.
 
-Notebooks that exercise the simulator run jobs under `/tmp/nvflare` by
-default; notebooks that exercise POC mode require a provisioned POC system
-(see each notebook for its terminal prerequisites).
+The simulator uses `/tmp/nvflare` by default. The CLI and FLARE API tutorials
+below assume a running POC system. To create the services, submit a job and
+stop the services from one notebook, use the self-paced
+[submission exercise](./self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/03.3_interact_with_federated_computing_system/ways_to_interact_with_fl_system.ipynb).
 
 ## Notebook index
 
@@ -94,7 +96,8 @@ Report problems as [GitHub issues](https://github.com/NVIDIA/NVFlare/issues).
 - [Federated Learning with NVIDIA FLARE](./self-paced-training/README.md)
   - A five-part course covering fundamentals, system architecture, privacy
     and security, advanced topics, and industry applications.
-  - Developed with NVFLARE 2.6: not all content reflects the latest APIs.
+  - Check each section’s setup instructions for its NVFlare version.
+    To follow the original videos, use the [archived 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training).
 
 ## NVIDIA DLI courses
 

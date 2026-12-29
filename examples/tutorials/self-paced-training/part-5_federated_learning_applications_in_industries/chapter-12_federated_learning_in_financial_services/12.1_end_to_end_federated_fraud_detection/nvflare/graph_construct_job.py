@@ -14,10 +14,13 @@
 
 
 import argparse
+import os
 
 from nvflare import FedJob
 from nvflare.app_common.workflows.etl_controller import ETLController
-from nvflare.job_config.script_runner import ScriptRunner
+from nvflare.job_config.script_runner import FrameworkType, ScriptRunner
+from nvflare.recipe import SimEnv
+from nvflare.recipe.spec import Recipe
 
 
 def main():
@@ -29,22 +32,24 @@ def main():
     task_script_path = args.task_script_path
     task_script_args = args.task_script_args
 
-    job = FedJob(name=job_name)
+    job = FedJob(name=job_name, min_clients=len(site_names))
 
     graph_construct_ctrl = ETLController(task_name="graph_construct")
     job.to(graph_construct_ctrl, "server", id="graph_construct")
 
     # Add clients
     for site_name in site_names:
-        executor = ScriptRunner(script=task_script_path, script_args=task_script_args)
+        executor = ScriptRunner(script=task_script_path, script_args=task_script_args, framework=FrameworkType.NUMPY)
         job.to(executor, site_name, tasks=["graph_construct"])
 
+    recipe = Recipe(job)
     if work_dir:
-        print(f"{work_dir=}")
-        job.export_job(work_dir)
+        recipe.export(work_dir)
 
     if not args.config_only:
-        job.simulator_run(work_dir)
+        env = SimEnv(clients=site_names, workspace_root=os.path.join(work_dir, "simulation"))
+        run = recipe.execute(env)
+        print("Results:", run.get_result())
 
 
 def define_parser():
@@ -52,9 +57,9 @@ def define_parser():
     parser.add_argument(
         "-c",
         "--sites",
-        nargs="*",  # 0 or more values expected => creates a list
+        nargs="+",
         type=str,
-        default=[],  # default if nothing is provided
+        required=True,
         help="Space separated site names",
     )
     parser.add_argument(
@@ -69,7 +74,6 @@ def define_parser():
         "-w",
         "--work_dir",
         type=str,
-        nargs="?",
         default="/tmp/nvflare/jobs/xgb/workdir",
         help="work directory, default to '/tmp/nvflare/jobs/xgb/workdir'",
     )
@@ -78,7 +82,7 @@ def define_parser():
         "-p",
         "--task_script_path",
         type=str,
-        nargs="?",
+        required=True,
         help="task script",
     )
 

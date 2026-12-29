@@ -18,16 +18,55 @@ from typing import List, Tuple
 
 from nvflare.apis.client import Client
 from nvflare.apis.fl_component import FLComponent
-from nvflare.apis.fl_constant import ConfigVarName, ProcessType, ReturnCode, SystemConfigs
+from nvflare.apis.fl_constant import ConfigVarName, FedEventHeader, FLContextKey, ProcessType, ReturnCode, SystemConfigs
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_reply
 from nvflare.fuel.f3.cellnet.core_cell import Message, MessageHeaderKey
 from nvflare.fuel.f3.cellnet.core_cell import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.cellnet.core_cell import TargetMessage
+from nvflare.fuel.f3.cellnet.defs import MessagePropKey
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.sec.authn import is_message_origin_trusted
 from nvflare.fuel.utils.config_service import ConfigService
-from nvflare.private.defs import CellChannel
+from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, InternalFLContextKey
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
+
+
+def _from_server_parent(request: Message, job_cell) -> bool:
+    """Only the configured parent connection or the in-process parent can vouch for a job event."""
+    peer = request.get_prop(MessagePropKey.ENDPOINT)
+    if not peer or peer.name != FQCN.ROOT_SERVER:
+        return False
+    connection = request.get_prop(MessagePropKey.CONNECTION)
+    core = job_cell.core_cell
+    if connection is None:
+        parent = core.ALL_CELLS.get(FQCN.ROOT_SERVER)
+        return parent is not None and peer is parent.communicator.local_endpoint
+    connector = core.bb_int_connector
+    return connector is not None and connection.connector.handle == connector.handle
+
+
+def set_server_aux_context(request: Message, fl_ctx: FLContext, clients: dict, job_cell=None):
+    """Keep the raw aux headers separate from a verified client identity on both server paths."""
+    name = request.get_header(CellMessageHeaderKeys.CLIENT_NAME)
+    origin = request.get_header(MessageHeaderKey.ORIGIN)
+    fl_ctx.set_prop(FLContextKey.CLIENT_NAME, name, private=True, sticky=False)
+    fl_ctx.set_prop(InternalFLContextKey.AUX_MESSAGE_ORIGIN, origin, private=True, sticky=False)
+
+    # The parent checks signatures and live registration policy. A job's
+    # participant snapshot alone cannot establish that a client is still enabled.
+    token = request.get_header(CellMessageHeaderKeys.TOKEN)
+    client = clients.get(token) if isinstance(token, str) and token else None
+    verified_name = None
+    if client and client.name == name and client.get_fqcn():
+        expected = client.get_fqcn()
+        if job_cell is not None:
+            job_id = fl_ctx.get_job_id()
+            if job_id and origin == FQCN.join([expected, job_id]) and _from_server_parent(request, job_cell):
+                verified_name = client.name
+        elif origin == expected and is_message_origin_trusted(request, FQCN.ROOT_SERVER):
+            verified_name = client.name
+    fl_ctx.put(InternalFLContextKey.VERIFIED_AUX_CLIENT_NAME, verified_name, private=True, sticky=False)
 
 
 class AuxMsgTarget:
@@ -390,6 +429,16 @@ class AuxRunner(FLComponent):
             fqcn_to_name[cell_fqcn] = t.name
 
         cell_msg = Message(payload=request)
+        # Federated events use the parent's live authorization even when a
+        # direct job connection is cached. The event topic is configurable.
+        if (
+            request.get_header(FedEventHeader.EVENT_TYPE) is not None
+            and fl_ctx.get_process_type() == ProcessType.CLIENT_JOB
+            and len(targets) == 1
+            and targets[0].fqcn == FQCN.ROOT_SERVER
+            and targets[0].job_scoped
+        ):
+            cell_msg.set_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, True)
         if timeout > 0:
             msg_root_id = request.get_header(ReservedHeaderKey.MSG_ROOT_ID)
             if msg_root_id:
