@@ -977,21 +977,32 @@ class TestAddExperimentTracking:
 
         assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
 
-    def test_tracking_works_alongside_a_converter_with_another_prefix(self, dummy_tracking, tmp_path):
+    @pytest.mark.parametrize(
+        "prefix, accepted, expected",
+        [
+            # The receiver ignores the existing event, so tracking needs its own converter.
+            ("audit.", ["analytix_log_stats", "fed.analytix_log_stats"], ["audit.", "fed."]),
+            ("", ["fed.analytix_log_stats"], ["", "fed."]),
+            # The receiver already gets the existing event; another converter would duplicate metrics.
+            ("", ["analytix_log_stats", "fed.analytix_log_stats"], [""]),
+        ],
+    )
+    def test_tracking_adds_a_converter_only_if_the_receiver_needs_it(
+        self, dummy_tracking, tmp_path, prefix, accepted, expected
+    ):
         from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
         from nvflare.recipe.utils import add_experiment_tracking
 
         recipe = self._make_pt_recipe("cyclic", tmp_path)
-        audit = ConvertToFedEvent(["analytix_log_stats"], fed_event_prefix="audit.")
-        recipe._job.to_clients(audit, id="event_to_fed")
-        add_experiment_tracking(recipe, dummy_tracking)
+        existing = ConvertToFedEvent(["analytix_log_stats"], fed_event_prefix=prefix)
+        recipe._job.to_clients(existing, id="event_to_fed")
+        add_experiment_tracking(recipe, dummy_tracking, {"events": accepted})
         recipe.export(str(tmp_path / "first"))
         recipe.export(str(tmp_path / "second"))
 
-        # Tracking receivers ignore the audit event, so tracking needs its own converter.
         client_app = next(app for target, app in recipe._job._deploy_map.items() if target != "server")
         converters = [c for c in client_app.app_config.components.values() if isinstance(c, ConvertToFedEvent)]
-        assert sorted(c.fed_event_prefix for c in converters) == ["audit.", "fed."]
+        assert sorted(c.fed_event_prefix for c in converters) == expected
 
     def test_tracking_streams_client_metrics_when_run(self, dummy_tracking, tmp_path):
         from nvflare.recipe.utils import add_experiment_tracking
