@@ -99,7 +99,11 @@ def _final_evaluation_lines(summary_path):
             for site in evaluation["sites"][:6]
         ]
         if not rows:
-            return []
+            count = evaluation["site_count"]
+            if not count:
+                return []
+            message = f"  Final model evaluation completed for {count} client{'s' if count != 1 else ''}."
+            return ["", f"{message} No client metrics are included in the saved summary."]
         lines = ["", "  Final model evaluation · client metrics", "", format_metric_table(rows, label="Client")]
         if evaluation["site_count"] > len(rows):
             lines.append(f"  Showing {len(rows)} of {evaluation['site_count']} clients.")

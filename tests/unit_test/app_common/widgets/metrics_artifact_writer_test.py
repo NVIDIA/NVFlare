@@ -1276,10 +1276,15 @@ def test_final_evaluation_reports_omitted_clients(tmp_path):
 
 
 def test_oversized_summary_keeps_final_evaluation_counts(tmp_path):
+    from nvflare.recipe._run_summary import result_summary
+
     # The compact list fits its quarter of the budget, but the indented summary does not fit the whole.
     limits = {"max_summary_bytes": 900}
     final = _write_final_evaluation(tmp_path, 100, limits=limits)["final_model_evaluation"]
     assert final == {"model_round": 1, "site_count": 100, "omitted_site_count": 100, "sites": []}
+    report = result_summary(tmp_path)
+    assert "Final model evaluation completed for 100 clients." in report
+    assert "Training details" not in report
 
 
 def test_final_only_evaluation_does_not_reference_a_missing_round_file(tmp_path):

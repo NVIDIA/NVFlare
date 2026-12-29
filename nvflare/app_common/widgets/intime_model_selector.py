@@ -229,7 +229,14 @@ class IntimeModelSelector(Widget):
         if self.validation_metric_sum_of_weights == 0:
             self.log_debug(fl_ctx, "nothing accumulated")
             return False
-        self.val_metric = self.validation_metric_weighted_sum / self.validation_metric_sum_of_weights
+        val_metric = self.validation_metric_weighted_sum / self.validation_metric_sum_of_weights
+        # Finite metrics and weights can still overflow when multiplied or summed.
+        totals = (self.validation_metric_weighted_sum, self.validation_metric_sum_of_weights, val_metric)
+        if not all(math.isfinite(value) for value in totals):
+            self.log_warning(fl_ctx, "Model selection skipped because the weighted validation metric is not finite")
+            self._reset_stats()
+            return False
+        self.val_metric = val_metric
         self.raw_val_metric = self.raw_validation_metric_weighted_sum / self.validation_metric_sum_of_weights
         self.logger.debug(f"weighted validation metric {self.val_metric}")
         if self.val_metric > self.best_val_metric:

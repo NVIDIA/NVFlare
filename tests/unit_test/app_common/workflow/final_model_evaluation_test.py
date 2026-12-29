@@ -212,6 +212,32 @@ def test_final_selection_rejects_invalid_step_counts(steps):
     assert len(warnings) == 1 and "site-2" in warnings[0] and "Step count" in warnings[0]
 
 
+@pytest.mark.parametrize(
+    "negate,scores,best",
+    [
+        (False, (80.0, 20.0), 90.0),  # The weighted score overflows.
+        (True, (0.5, 0.5), 0.1),  # Only the total weight overflows, giving a perfect loss of zero.
+    ],
+)
+def test_final_selection_rejects_overflowing_weights(negate, scores, best):
+    selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True, negate_key_metric=negate)
+    selector.best_val_metric = -best if negate else best
+    selector.best_raw_val_metric = best
+    events, warnings = [], []
+    selector.fire_event = lambda event, ctx: events.append(event)
+    selector.log_warning = lambda ctx, msg, **kwargs: warnings.append(msg)
+    ctx = FLContext()
+    sites = [
+        {"name": f"site-{i}", "metrics": {"score": score}, "meta": {"NUM_STEPS_CURRENT_ROUND": 1e308}}
+        for i, score in enumerate(scores)
+    ]
+    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert events == []
+    assert selector.best_raw_val_metric == best
+    assert len(warnings) == 1 and "not finite" in warnings[0]
+
+
 def test_final_selection_weighs_valid_step_counts():
     selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True)
     selector.fire_event = lambda *args, **kwargs: None
