@@ -146,7 +146,8 @@ class MetricsArtifactWriter(Widget):
                     "omitted_site_count": len(evaluated_sites) - len(fitted_sites),
                     "sites": fitted_sites,
                 }
-                self._has_metrics = self._has_metrics or bool(sites)
+                # Keep evaluation counts and best-model metadata even if every site metric was filtered out.
+                self._has_metrics = self._has_metrics or bool(evaluated_sites)
 
     @staticmethod
     def _is_progress_owner(fl_ctx: FLContext) -> bool:
