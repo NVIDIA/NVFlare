@@ -136,9 +136,10 @@ def convert_params(
     if source == target == ExchangeFormat.PYTORCH and isinstance(params, dict):
         # A custom aggregator can return NumPy arrays; PyTorch clients still receive tensors.
         np = _load_dependency("numpy", "", ExchangeFormat.PYTORCH)
-        if any(isinstance(v, np.ndarray) for v in params.values()):
+        array_types = (np.ndarray, np.generic)
+        if any(isinstance(v, array_types) for v in params.values()):
             torch = _load_dependency("torch", "", ExchangeFormat.PYTORCH)
-            return {k: torch.as_tensor(v) if isinstance(v, np.ndarray) else v for k, v in params.items()}
+            return {k: torch.as_tensor(v) if isinstance(v, array_types) else v for k, v in params.items()}
     if source == target or ExchangeFormat.RAW in (source, target):
         return params
 

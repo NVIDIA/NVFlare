@@ -126,11 +126,12 @@ def test_pytorch_exchange_converts_numpy_values_from_custom_aggregators():
     tensor = torch.tensor([1.0], dtype=torch.bfloat16)
 
     params = convert_params(
-        {"array": np.array([2.0], dtype=np.float32), "tensor": tensor},
+        {"array": np.array([2.0], dtype=np.float32), "scalar": np.median([1, 3]), "tensor": tensor},
         ExchangeFormat.PYTORCH,
         ExchangeFormat.PYTORCH,
         {},
     )
 
     torch.testing.assert_close(params["array"], torch.tensor([2.0]))
+    assert isinstance(params["scalar"], torch.Tensor) and params["scalar"].item() == 2
     assert params["tensor"] is tensor

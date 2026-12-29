@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import numpy as np
 import pytest
 
 from nvflare.apis.dxo import DXO, DataKind, from_shareable
@@ -122,3 +123,15 @@ class TestFLModelUtils:
         result = FLModelUtils.from_dxo(dxo)
         assert result.start_round == start_round
         assert result.current_round == current_round
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_tensor_diff_updates_numpy_weights(dtype):
+    torch = pytest.importorskip("torch")
+    model = FLModel(params={"w": np.array([1.0], dtype=np.float32)})
+    diff = FLModel(params={"w": torch.tensor([0.5], dtype=getattr(torch, dtype))}, params_type=ParamsType.DIFF)
+
+    updated = FLModelUtils.update_model(model, diff).params["w"]
+
+    assert isinstance(updated, np.ndarray)
+    np.testing.assert_array_equal(updated, np.array([1.5], dtype=np.float32))

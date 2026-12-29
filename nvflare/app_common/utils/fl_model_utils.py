@@ -107,6 +107,15 @@ def restore_batch_counts(global_params, params):
     return restored if any(restored[name] is not value for name, value in params.items()) else params
 
 
+def add_weight_diff(name, weight, diff):
+    """Add an update, keeping a NumPy weight in NumPy when the client sent a tensor."""
+    if isinstance(weight, (np.ndarray, np.generic)) and callable(getattr(diff, "detach", None)):
+        diff = diff.detach().cpu()
+        # NumPy has no bfloat16 dtype.
+        diff = (diff.float() if str(diff.dtype) == "torch.bfloat16" else diff).numpy()
+    return restore_batch_count(name, weight, weight + diff, diff)
+
+
 class FLModelUtils:
     @staticmethod
     def to_shareable(fl_model: FLModel) -> Shareable:
@@ -313,8 +322,7 @@ class FLModelUtils:
             model.params = restore_batch_counts(model.params, model_update.params)
         elif model_update.params_type == ParamsType.DIFF:
             for v_name, v_value in model_update.params.items():
-                old_value = model.params[v_name]
-                model.params[v_name] = restore_batch_count(v_name, old_value, old_value + v_value, v_value)
+                model.params[v_name] = add_weight_diff(v_name, model.params[v_name], v_value)
         else:
             raise RuntimeError(f"params_type {model_update.params_type} of `model_update` not supported!")
         return model
