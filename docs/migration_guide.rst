@@ -109,12 +109,20 @@ send metrics from in-process training scripts, and Flower jobs recorded nothing
 in MLflow. If those jobs already call this function, their metrics now reach the
 server.
 
-Without this function, client metrics stay at the site. In 2.9, FedAvg-style
+Without this function, metrics that training scripts log stay at the site. In 2.9, FedAvg-style
 recipes, external-process scripts, and Flower jobs sent metrics to the server
-even when nothing there recorded them. Metrics now leave a site only through a
+even when nothing there recorded them. Logged metrics now leave a site only through a
 ``ConvertToFedEvent`` client component, which this function adds. The
 histogram-based XGBoost recipes still include that component and a TensorBoard
 receiver by default.
+
+This covers metrics logged with a tracking writer, such as ``SummaryWriter``.
+Metrics that a script returns in ``FLModel.metrics`` are part of the training
+result and still go to the server, with or without experiment tracking.
+
+If you set ``{"events": ["analytix_log_stats"]}`` to make MLflow record Flower
+metrics in 2.9, remove ``events``. The default now works, and the old setting
+records nothing.
 
 If your job adds a tracking receiver to the server itself, add that component to
 each client target too. Otherwise the receiver gets no metrics:

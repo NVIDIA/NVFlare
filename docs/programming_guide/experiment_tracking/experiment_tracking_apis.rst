@@ -196,6 +196,7 @@ If streaming metrics to the FL server isn't preferred due to privacy or other co
 In such cases, there's no need to add the ``ConvertToFedEvent`` component on the client side.
 Recipes add it only when you call ``add_experiment_tracking()``. The exceptions are the histogram-based XGBoost recipes,
 which always record metrics on the server. For those, remove ``event_to_fed`` from the exported client configuration.
+Metrics returned in ``FLModel.metrics`` are part of the training result and always go to the server.
 Additionally, since we're not streaming to the server side, there's no requirement to configure receivers in the server configuration.
 
 Instead to receive records on the client side, configure the metrics receiver in the client configuration instead of the server configuration.

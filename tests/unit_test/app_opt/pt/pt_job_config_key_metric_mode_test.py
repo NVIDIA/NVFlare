@@ -14,9 +14,15 @@
 
 """Tests for key_metric_mode pass-through in the legacy PyTorch job config wrappers."""
 
+from contextlib import nullcontext
+from unittest.mock import MagicMock
+
 import pytest
 import torch.nn as nn
 
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ReservedKey
+from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME
 from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
 from nvflare.app_opt.pt.job_config.base_fed_job import BaseFedJob
@@ -73,11 +79,29 @@ class TestPTFedAvgJobKeyMetricMode:
 
 
 class TestSAGMLFlowJobKeyMetricMode:
-    def test_clients_stream_metrics_to_mlflow_receiver(self):
+    def test_logged_metric_reaches_the_event_the_mlflow_receiver_records(self):
         job = SAGMLFlowJob(initial_model=SimpleModel(), n_clients=2, num_rounds=1)
         job.to_clients({"param": 1})
+        client = job._deploy_map[ALL_SITES].app_config.components
+        receiver = job._deploy_map[SERVER_SITE_NAME].app_config.components["mlflow_receiver_with_tracking_uri"]
 
-        assert "event_to_fed" in job._deploy_map[ALL_SITES].app_config.components
+        sent = []
+        engine = MagicMock()
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(ReservedKey.ENGINE, engine, private=True, sticky=False)
+        engine.new_context.side_effect = lambda: nullcontext(fl_ctx)
+
+        def dispatch(event_type, ctx):
+            if ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
+                sent.append(event_type)
+            client["event_to_fed"].handle_event(event_type, ctx)
+
+        engine.fire_event.side_effect = dispatch
+        client["log_writer"].handle_event(EventType.ABOUT_TO_START_RUN, fl_ctx)
+        client["log_writer"].log_metric("loss", 0.5, 1)
+
+        assert len(sent) == 1
+        assert sent[0] in receiver.events
 
     def test_min_mode_sets_negate_on_selector(self):
         job = SAGMLFlowJob(

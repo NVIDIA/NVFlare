@@ -93,5 +93,5 @@ class SAGMLFlowJob(BaseFedJob):
     def set_up_client(self, target: str):
         super().set_up_client(target)
 
-        ml_flow_writer = MLflowWriter(event_type="event_type")
+        ml_flow_writer = MLflowWriter()
         self.to(id="log_writer", obj=ml_flow_writer, target=target)
