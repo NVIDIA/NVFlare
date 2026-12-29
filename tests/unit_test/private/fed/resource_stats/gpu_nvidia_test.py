@@ -125,8 +125,14 @@ def test_empty_unverified_inventory_is_unavailable(monkeypatch):
 
 
 def test_missing_nvidia_smi_is_unavailable_not_zero(monkeypatch):
+    # Pin all three tool probes so this test's outcome does not depend on whether
+    # rocm-smi/amd-smi happen to be installed on the host running it (e.g. a real
+    # AMD GPU host), the same concern gpu_utils_test.py documents for its own
+    # "no vendor tool" case.
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(gpu_utils, "has_nvidia_smi", lambda: False)
+    monkeypatch.setattr(gpu_utils, "has_rocm_smi", lambda: False)
+    monkeypatch.setattr(gpu_utils, "has_amd_smi", lambda: False)
     run = Mock()
     monkeypatch.setattr(gpu_utils.subprocess, "run", run)
 
