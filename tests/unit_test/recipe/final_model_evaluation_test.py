@@ -18,15 +18,35 @@ import pytest
 import torch
 
 from nvflare.app_common.np.recipes.fedavg import NumpyFedAvgRecipe
+from nvflare.app_common.np.recipes.lr.fedavg import FedAvgLrRecipe
+from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.app_opt.pt.recipes.fedce import FedCERecipe
 from nvflare.app_opt.pt.recipes.fedprox import FedProxRecipe
+from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
 from nvflare.app_opt.sklearn.recipes.fedavg import SklearnFedAvgRecipe
 from nvflare.app_opt.sklearn.recipes.kmeans import KMeansFedAvgRecipe
 from nvflare.app_opt.sklearn.recipes.svm import SVMFedAvgRecipe
 
 
-@pytest.mark.parametrize("kind", ["pt", "fedprox", "fedce", "numpy", "sklearn", "kmeans", "svm"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "pt",
+        "fedprox",
+        "fedce",
+        "numpy",
+        "sklearn",
+        "kmeans",
+        "svm",
+        "lr",
+        "scaffold",
+        "cyclic",
+        "tf_fedopt",
+        "tf_scaffold",
+        "tf_cyclic",
+    ],
+)
 def test_final_evaluation_recipe_options_reach_exported_controller(tmp_path, kind):
     script = tmp_path / "train.py"
     script.write_text("# training script\n")
@@ -37,7 +57,20 @@ def test_final_evaluation_recipe_options_reach_exported_controller(tmp_path, kin
         evaluate_final_model=True,
         final_evaluation_timeout=17,
     )
-    if kind == "numpy":
+    if kind.startswith("tf_"):
+        pytest.importorskip("tensorflow")
+        from nvflare.app_opt.tf.recipes.cyclic import CyclicRecipe as TFCyclicRecipe
+        from nvflare.app_opt.tf.recipes.fedopt import FedOptRecipe as TFFedOptRecipe
+        from nvflare.app_opt.tf.recipes.scaffold import ScaffoldRecipe as TFScaffoldRecipe
+
+        cls = {"tf_fedopt": TFFedOptRecipe, "tf_scaffold": TFScaffoldRecipe, "tf_cyclic": TFCyclicRecipe}[kind]
+        if kind == "tf_cyclic":
+            recipe = cls(initial_ckpt="/server/model.keras", **kwargs)
+        else:
+            recipe = cls(model={"class_path": "tensorflow.keras.Sequential", "args": {}}, **kwargs)
+    elif kind == "lr":
+        recipe = FedAvgLrRecipe(**kwargs)
+    elif kind == "numpy":
         recipe = NumpyFedAvgRecipe(model=[[1.0]], **kwargs)
     elif kind == "sklearn":
         recipe = SklearnFedAvgRecipe(model_params={"n_clusters": 2}, **kwargs)
@@ -46,11 +79,25 @@ def test_final_evaluation_recipe_options_reach_exported_controller(tmp_path, kin
     elif kind == "svm":
         recipe = SVMFedAvgRecipe(**kwargs)
     else:
-        cls = {"pt": FedAvgRecipe, "fedprox": FedProxRecipe, "fedce": FedCERecipe}[kind]
+        cls = {
+            "pt": FedAvgRecipe,
+            "fedprox": FedProxRecipe,
+            "fedce": FedCERecipe,
+            "scaffold": ScaffoldRecipe,
+            "cyclic": CyclicRecipe,
+        }[kind]
         recipe = cls(model=torch.nn.Linear(1, 1), **kwargs)
     recipe.export(str(tmp_path / "export"))
     path = next((tmp_path / "export").rglob("config_fed_server.json"))
-    workflow = json.loads(path.read_text())["workflows"][0]
+    config = json.loads(path.read_text())
+    workflow = config["workflows"][0]
+    if kind == "tf_cyclic":
+        persistor = next(c for c in config["components"] if c["id"] == "persistor")
+        assert persistor["args"]["source_ckpt_file_full_name"] == "/server/model.keras"
+    if kind in ("lr", "scaffold", "cyclic", "tf_fedopt", "tf_scaffold", "tf_cyclic"):
+        selectors = [c for c in config["components"] if c["id"] == "model_selector"]
+        assert len(selectors) == 1
+        assert selectors[0]["args"]["key_metric"] == "accuracy"
     assert workflow["args"]["evaluate_final_model"] is True
     assert workflow["args"]["final_evaluation_timeout"] == 17
 

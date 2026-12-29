@@ -81,6 +81,9 @@ class ScaffoldRecipe(Recipe):
             Note: TensorFlow can load full models from .h5/SavedModel without model.
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the training script that will be executed on each client.
         train_args: Command line arguments to pass to the training script. Defaults to "".
         launch_external_process: Whether to launch the script in external process. Defaults to False.
@@ -132,6 +135,8 @@ class ScaffoldRecipe(Recipe):
         params_transfer_type: TransferType = TransferType.FULL,
         server_memory_gc_rounds: int = 0,
         client_memory_gc_rounds: int = 0,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         # Validate inputs internally
         v = _ScaffoldValidator(
@@ -185,6 +190,8 @@ class ScaffoldRecipe(Recipe):
             num_clients=self.min_clients,
             num_rounds=self.num_rounds,
             memory_gc_rounds=self.server_memory_gc_rounds,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )
         # Send the controller to the server
         job.to(controller, "server")

@@ -17,16 +17,21 @@ from types import SimpleNamespace
 import pytest
 
 from nvflare.apis.client import Client
-from nvflare.apis.controller_spec import ClientTask
+from nvflare.apis.controller_spec import ClientTask, TaskCompletionStatus
 from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.fl_model import FLModel
-from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.abstract.model import make_model_learnable
+from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
 from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.shareablegenerators import FullModelShareableGenerator
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
-from nvflare.app_common.workflows.final_model_evaluation import evaluate_final_global_model
+from nvflare.app_common.workflows.cyclic import Cyclic
+from nvflare.app_common.workflows.cyclic_ctl import CyclicController
+from nvflare.app_common.workflows.fedavg import FedAvg
+from nvflare.app_common.workflows.scaffold import Scaffold
 
 
 def test_final_broadcast_uses_last_weights_without_training_or_changing_round_counters():
@@ -40,6 +45,7 @@ def test_final_broadcast_uses_last_weights_without_training_or_changing_round_co
         task = kwargs["task"]
         request = FLModelUtils.from_shareable(task.data)
         assert task.name == "validate"
+        assert task.timeout == 60
         assert request.params == {"weight": [9.0]}
         assert request.current_round == 3
         assert request.total_rounds == 3
@@ -51,15 +57,13 @@ def test_final_broadcast_uses_last_weights_without_training_or_changing_round_co
             task.result_received_cb(reply, ctx)
             assert reply.result is None
 
-    controller = SimpleNamespace(
-        current_round=2,
-        fl_ctx=ctx,
-        abort_signal=Signal(),
-        info=lambda *args: None,
-        broadcast_and_wait=broadcast,
-        event=events.append,
-    )
-    evaluate_final_global_model(controller, model, ["site-1", "site-2"], 60)
+    controller = FedAvg(evaluate_final_model=True, final_evaluation_timeout=60)
+    controller.current_round = 2
+    controller.fl_ctx = ctx
+    controller.abort_signal = Signal()
+    controller.broadcast_and_wait = broadcast
+    controller.fire_event = lambda event, ctx: events.append(event)
+    controller.evaluate_final_global_model(model, ["site-1", "site-2"])
     assert len(calls) == 1
     assert events == [AppEventType.FINAL_MODEL_EVALUATION_COMPLETED]
     assert controller.current_round == 2
@@ -74,14 +78,11 @@ def test_failed_final_evaluation_does_not_publish_results(kind):
     events = []
     warnings = []
     retained = []
-    controller = SimpleNamespace(
-        current_round=0,
-        fl_ctx=ctx,
-        abort_signal=Signal(),
-        info=lambda *args: None,
-        warning=warnings.append,
-        event=events.append,
-    )
+    controller = Cyclic(evaluate_final_model=True)
+    controller.fl_ctx = ctx
+    controller.abort_signal = Signal()
+    controller.log_warning = lambda ctx, msg: warnings.append(msg)
+    controller.fire_event = lambda event, ctx: events.append(event)
 
     def broadcast(**kwargs):
         task = kwargs["task"]
@@ -98,7 +99,7 @@ def test_failed_final_evaluation_does_not_publish_results(kind):
         task.result_received_cb(client_task, ctx)
 
     controller.broadcast_and_wait = broadcast
-    evaluate_final_global_model(controller, FLModel(params={"weight": [1.0]}), ["site-1"], 60)
+    controller.evaluate_final_global_model(FLModel(params={"weight": [1.0]}, current_round=0), ["site-1"])
     assert len(warnings) == 1
     assert "0/1 clients" in warnings[0]
     assert "site-1" in warnings[0]
@@ -114,8 +115,9 @@ def test_failed_final_evaluation_does_not_publish_results(kind):
 def test_aborted_final_evaluation_does_not_broadcast():
     signal = Signal()
     signal.trigger(True)
-    controller = SimpleNamespace(abort_signal=signal)
-    evaluate_final_global_model(controller, FLModel(params={"weight": [1.0]}), ["site-1"], 60)
+    controller = Cyclic(evaluate_final_model=True)
+    controller.abort_signal = signal
+    controller.evaluate_final_global_model(FLModel(params={"weight": [1.0]}, current_round=0), ["site-1"])
 
 
 @pytest.mark.parametrize(
@@ -261,7 +263,6 @@ def test_training_then_one_final_evaluation_saves_matching_best_checkpoint(
 
     from nvflare.apis.event_type import EventType
     from nvflare.apis.fl_constant import FLContextKey, FLMetaKey, ReservedKey
-    from nvflare.app_common.workflows.fedavg import FedAvg
     from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
     ctx = FLContext()
@@ -322,7 +323,6 @@ def test_training_then_one_final_evaluation_saves_matching_best_checkpoint(
 @pytest.mark.parametrize("all_skipped", [False, True])
 def test_final_phase_runs_after_early_stop_but_not_when_all_updates_are_skipped(all_skipped):
     from nvflare.app_common.workflows.base_fedavg import _make_unchanged_model_result
-    from nvflare.app_common.workflows.fedavg import FedAvg
 
     controller = FedAvg(
         num_clients=1,
@@ -362,8 +362,6 @@ def test_final_phase_runs_after_early_stop_but_not_when_all_updates_are_skipped(
 
 
 def test_client_lost_during_final_evaluation_does_not_fail_completed_training():
-    from nvflare.app_common.workflows.fedavg import FedAvg
-
     controller = FedAvg(num_clients=2, num_rounds=1, model={"w": 0.0}, evaluate_final_model=True)
     controller.engine = SimpleNamespace()
     events = []
@@ -393,3 +391,135 @@ def test_client_lost_during_final_evaluation_does_not_fail_completed_training():
     assert saved == [1.0]
     assert panics == []
     assert AppEventType.FINAL_MODEL_EVALUATION_COMPLETED not in events
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_cyclic_model_controller_publishes_the_last_clients_weights_only_when_enabled(enabled):
+    controller = Cyclic(num_rounds=1, evaluate_final_model=enabled)
+    ctx = FLContext()
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable({"w": 0}, {}), private=True, sticky=True)
+    controller.fl_ctx = ctx
+    controller.abort_signal = Signal()
+    controller.load_model = lambda: FLModel(params={"w": 0})
+    controller.sample_clients = lambda count: ["a", "b"]
+    controller.send_model_and_wait = lambda targets, data: [FLModel(params={"w": data.params["w"] + 1})]
+    saved, events = [], []
+    controller.save_model = lambda model: saved.append(model.params["w"])
+    controller.fire_event = lambda event, ctx: events.append(event)
+
+    def evaluate(task, targets, **kwargs):
+        assert enabled and saved == [2]
+        assert targets == ["a", "b"]
+        assert FLModelUtils.from_shareable(task.data).params == {"w": 2}
+        for name in targets:
+            reply = ClientTask(Client(name, name), task)
+            reply.result = DXO(DataKind.METRICS, {"accuracy": 0.7}).to_shareable()
+            task.result_received_cb(reply, ctx)
+
+    controller.broadcast_and_wait = evaluate
+    controller.run()
+    assert saved == [2]
+    assert events == ([AppEventType.FINAL_MODEL_EVALUATION_COMPLETED] if enabled else [])
+    assert ctx.get_prop(AppConstants.GLOBAL_MODEL)["weights"]["w"] == (2 if enabled else 0)
+
+
+@pytest.mark.parametrize("status", [TaskCompletionStatus.OK, TaskCompletionStatus.TIMEOUT])
+def test_cyclic_evaluates_last_completed_relay_once_per_site(status):
+    ctx = FLContext()
+    controller = CyclicController(
+        num_rounds=2,
+        order=["a", "b", "a"],
+        persist_every_n_rounds=0,
+        snapshot_every_n_rounds=0,
+        memory_gc_rounds=0,
+        evaluate_final_model=True,
+        final_evaluation_timeout=17,
+    )
+    controller.shareable_generator = FullModelShareableGenerator()
+    controller._last_learnable = make_model_learnable({"w": 0}, {})
+    controller._participating_clients = [Client(name, name) for name in ("a", "b", "c")]
+    controller.get_client_disconnect_time = lambda name: None
+    controller.system_panic = lambda reason, ctx: pytest.fail(reason)
+    events, requests = [], []
+    controller.fire_event = lambda event, ctx: events.append(event)
+
+    def relay(task, targets, **kwargs):
+        for client in targets:
+            previous = FLModelUtils.from_shareable(task.data)
+            reply = ClientTask(client, task)
+            reply.result = FLModelUtils.to_shareable(
+                FLModel(params={"w": previous.params["w"] + 1}, metrics={"accuracy": 0.4})
+            )
+            task.result_received_cb(reply, ctx)
+        task.completion_status = status
+
+    def evaluate(task, targets, **kwargs):
+        assert targets == ["a", "b"]
+        assert task.name == "validate" and task.timeout == 17
+        requests.append(FLModelUtils.from_shareable(task.data))
+        for name in targets:
+            reply = ClientTask(Client(name, name), task)
+            reply.result = DXO(DataKind.METRICS, {"accuracy": 0.7}).to_shareable()
+            task.result_received_cb(reply, ctx)
+
+    controller.relay_and_wait = relay
+    controller.broadcast_and_wait = evaluate
+    controller.control_flow(Signal(), ctx)
+    if status == TaskCompletionStatus.TIMEOUT:
+        assert not requests
+        assert AppEventType.FINAL_MODEL_EVALUATION_COMPLETED not in events
+        return
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.params == {"w": 6}
+    assert request.metrics is None
+    assert request.current_round == request.total_rounds == 2
+    assert ctx.get_prop(AppConstants.CURRENT_ROUND) == 1
+    assert ctx.get_prop(AppConstants.GLOBAL_MODEL)["weights"] == request.params
+    assert events[-2:] == [AppEventType.ROUND_DONE, AppEventType.FINAL_MODEL_EVALUATION_COMPLETED]
+
+
+@pytest.mark.parametrize("steps", [0, 1])
+def test_scaffold_only_validates_updated_weights_without_controls(steps):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import FLMetaKey
+
+    controller = Scaffold(num_clients=1, num_rounds=2, evaluate_final_model=True)
+    controller.fl_ctx = FLContext()
+    controller.abort_signal = Signal()
+    controller.model = FLModel(params={"w": np.array([0.0])}, total_rounds=2)
+    controller._global_ctrl_weights = {"w": np.array([0.0])}
+    controller.sample_clients = lambda count: [f"site-{controller.current_round}"]
+    controller.fire_event = lambda *args, **kwargs: None
+    controller.save_model = lambda model: None
+    requests = []
+
+    def train(targets, data):
+        assert AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL in data.meta
+        return [
+            FLModel(
+                params={"w": data.params["w"] + 1},
+                meta={
+                    "client_name": targets[0],
+                    FLMetaKey.NUM_STEPS_CURRENT_ROUND: steps,
+                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: {"w": np.array([0.5])},
+                },
+            )
+        ]
+
+    def evaluate(task, targets, **kwargs):
+        assert targets == ["site-1"]
+        requests.append(FLModelUtils.from_shareable(task.data))
+        reply = ClientTask(Client(targets[0], "token"), task)
+        reply.result = DXO(DataKind.METRICS, {"accuracy": 0.9}).to_shareable()
+        task.result_received_cb(reply, controller.fl_ctx)
+
+    controller.send_model_and_wait = train
+    controller.broadcast_and_wait = evaluate
+    controller._run_rounds()
+    assert len(requests) == steps
+    if steps:
+        assert requests[0].params["w"].item() == 2
+        assert not requests[0].meta
+        assert controller._global_ctrl_weights["w"].item() == 1.0

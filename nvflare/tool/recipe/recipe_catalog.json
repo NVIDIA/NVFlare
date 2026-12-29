@@ -177,6 +177,20 @@
             "required": false,
             "default": null,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -356,6 +370,20 @@
             "required": false,
             "default": null,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -530,6 +558,20 @@
             "type": "Optional[Dict[str, Any]]",
             "required": false,
             "default": null,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],
@@ -2922,6 +2964,20 @@
             "required": false,
             "default": 0,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3644,6 +3700,20 @@
             "required": false,
             "default": false,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -3798,6 +3868,20 @@
             "required": false,
             "default": false,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3940,6 +4024,20 @@
             "type": "int",
             "required": false,
             "default": 0,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
             "kind": "keyword_only"
           }
         ],

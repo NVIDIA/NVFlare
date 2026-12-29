@@ -61,6 +61,7 @@ class Cyclic(ModelController):
         model.start_round = self.start_round
         model.total_rounds = self.num_rounds
 
+        clients = []
         for self.current_round in range(self.start_round, self.start_round + self.num_rounds):
             self.info(f"Round {self.current_round} started.")
             model.current_round = self.current_round
@@ -76,4 +77,6 @@ class Cyclic(ModelController):
             # Memory cleanup at end of round (if configured)
             self._maybe_cleanup_memory()
 
+        if clients:
+            self.evaluate_final_global_model(model, clients)
         self.info("Finished Cyclic.")

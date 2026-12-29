@@ -18,35 +18,40 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import OperatorMethod, Task, TaskOperatorKey
 from nvflare.apis.dxo import DataKind, from_shareable
 from nvflare.apis.fl_constant import ReturnCode
-from nvflare.app_common.abstract.fl_model import FLModel
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.shareable import Shareable
+from nvflare.apis.signal import Signal
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
-from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 
 
-def evaluate_final_global_model(controller, model: FLModel, clients, timeout: int):
-    """Evaluate the last aggregate without another training or aggregation round.
+def validate_final_evaluation_options(evaluate_final_model: bool, final_evaluation_timeout: int):
+    if not isinstance(evaluate_final_model, bool):
+        raise TypeError("evaluate_final_model must be a bool")
+    if type(final_evaluation_timeout) is not int or final_evaluation_timeout <= 0:
+        raise ValueError("final_evaluation_timeout must be a positive integer")
+
+
+def broadcast_final_model(
+    controller, data: Shareable, clients, model_round: int, fl_ctx: FLContext, abort_signal: Signal
+):
+    """Evaluate the final weights without another training or aggregation round.
 
     Replies use a dedicated callback rather than the training-result pipeline.
     Only complete, metrics-only replies are published for best-model selection.
-    An incomplete evaluation is logged and skipped rather than raised: training has
-    already finished and its checkpoints are saved. Runtime checks outside this function
-    can still abort the job, such as a min_sites violation or a TASK_UNKNOWN reply.
-    The training round counter is unchanged; model_round identifies the number
-    of completed training updates represented by the final evaluation broadcast.
+    An incomplete evaluation logs a warning and leaves existing checkpoints intact.
+    Runtime checks such as a min_sites violation or a TASK_UNKNOWN reply can still
+    abort the job. The evaluation uses the next model round without advancing
+    the training round counter.
     """
-    if controller.abort_signal.triggered:
+    if abort_signal.triggered:
         return
-    targets = [client.name if isinstance(client, Client) else client for client in clients]
+    # A custom cyclic order may visit the same client more than once.
+    targets = list(dict.fromkeys(client.name if isinstance(client, Client) else client for client in clients))
     if not targets:
         raise RuntimeError("Final model evaluation requires at least one client")
-    model_round = controller.current_round + 1
-    request = FLModel(
-        params=model.params,
-        current_round=model_round,
-        start_round=model.start_round,
-        total_rounds=model.total_rounds,
-    )
+    timeout = controller.final_evaluation_timeout
+    data.set_header(AppConstants.CURRENT_ROUND, model_round)
     replies = {}
     failures = {}
     state = {"closed": False}
@@ -76,7 +81,7 @@ def evaluate_final_global_model(controller, model: FLModel, clients, timeout: in
 
     task = Task(
         name=AppConstants.TASK_VALIDATION,
-        data=FLModelUtils.to_shareable(request),
+        data=data,
         operator={
             TaskOperatorKey.OP_ID: AppConstants.TASK_VALIDATION,
             TaskOperatorKey.METHOD: OperatorMethod.BROADCAST,
@@ -85,29 +90,30 @@ def evaluate_final_global_model(controller, model: FLModel, clients, timeout: in
         timeout=timeout,
         result_received_cb=receive,
     )
-    controller.info("Evaluating the final global model (no local training)")
+    controller.log_info(fl_ctx, "Evaluating the final global model (no local training)")
     try:
         controller.broadcast_and_wait(
             task=task,
             targets=targets,
             min_responses=len(targets),
             wait_time_after_min_received=0,
-            fl_ctx=controller.fl_ctx,
-            abort_signal=controller.abort_signal,
+            fl_ctx=fl_ctx,
+            abort_signal=abort_signal,
         )
     finally:
         with lock:
             state["closed"] = True
-    if controller.abort_signal.triggered:
+    if abort_signal.triggered:
         return
     if failures or len(replies) != len(targets):
         problems = ", ".join(f"{name}: {failures.get(name, 'no reply')}" for name in targets if name not in replies)
-        controller.warning(
+        controller.log_warning(
+            fl_ctx,
             f"Final model evaluation skipped: {len(replies)}/{len(targets)} clients returned valid metrics "
             f"({problems}). The final model is not considered for best-model selection; saved checkpoints are "
-            "unchanged. Clients must handle flare.is_evaluate() and return metrics only."
+            "unchanged. Clients must handle flare.is_evaluate() and return metrics only.",
         )
         return
     payload = {"model_round": model_round, "sites": [replies[name] for name in targets]}
-    controller.fl_ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, payload, private=True, sticky=False)
-    controller.event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED)
+    fl_ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, payload, private=True, sticky=False)
+    controller.fire_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, fl_ctx)
