@@ -391,6 +391,8 @@ class StatsPoolManager:
 
     @classmethod
     def _check_name(cls, name, scope):
+        if "@" in name:
+            raise ValueError(f"invalid pool name '{name}': '@' is reserved for scopes")
         name = name.lower()
         if name not in cls.pools:
             return name
@@ -448,16 +450,20 @@ class StatsPoolManager:
         cls.pools[name] = p
         return p
 
+    @staticmethod
+    def _pool_key(name: str) -> str:
+        # Registration lowercases the base name before appending the cell scope.
+        base, separator, scope = name.partition("@")
+        return base.lower() + separator + scope
+
     @classmethod
     def get_pool(cls, name: str):
-        name = name.lower()
-        return cls.pools.get(name)
+        return cls.pools.get(cls._pool_key(name))
 
     @classmethod
     def delete_pool(cls, name: str):
         with cls.lock:
-            name = name.lower()
-            return cls.pools.pop(name, None)
+            return cls.pools.pop(cls._pool_key(name), None)
 
     @classmethod
     def get_table(cls):
