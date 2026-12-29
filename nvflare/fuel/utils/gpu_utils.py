@@ -67,34 +67,38 @@ def use_nvidia_smi(query: str, report_format: str = "csv", *, timeout: float = _
     return None
 
 
-def use_rocm_smi(args: List[str]):
+def use_rocm_smi(args: List[str], *, timeout: Optional[float] = None):
     """Runs rocm-smi with the given arguments and returns stdout lines.
 
-    Returns None if rocm-smi is not present. Raises on a non-zero return code so
-    the caller can surface the failure the same way the nvidia-smi path does.
+    Returns None if rocm-smi is not present. Raises on a non-zero return code
+    (including a negative one from a signal-killed process, so a stalled or
+    killed command surfaces as a failure instead of an empty inventory) so the
+    caller can surface the failure the same way the nvidia-smi path does.
     """
     if has_rocm_smi():
         result = subprocess.run(
             ["rocm-smi", *args],
             capture_output=True,
             text=True,
+            timeout=timeout,
         )
         rc = result.returncode
-        if rc > 0:
+        if rc != 0:
             raise Exception(f"Failed to call rocm-smi with args {args}", result.stderr)
         return result.stdout.splitlines()
     return None
 
 
-def use_amd_smi(args: List[str]):
+def use_amd_smi(args: List[str], *, timeout: Optional[float] = None):
     """Runs amd-smi with the given arguments and returns the parsed JSON output.
 
     Returns None if amd-smi is not present. Confirmed in the actual Jenkins tester
     image: amd-smi exits with rc==255 and no usable stdout when no GPU/driver is
     visible to the process (e.g. no /dev/kfd or /dev/dri passthrough) -- that is
     "no GPU here", not a tool failure, so it yields an empty result rather than
-    raising. Any other non-zero return code is a genuine failure and still raises,
-    the same way the nvidia-smi/rocm-smi wrappers do.
+    raising. Any other non-zero return code (including a negative one from a
+    signal-killed process) is a genuine failure and still raises, the same way
+    the nvidia-smi/rocm-smi wrappers do.
     """
     if not has_amd_smi():
         return None
@@ -102,11 +106,12 @@ def use_amd_smi(args: List[str]):
         ["amd-smi", *args],
         capture_output=True,
         text=True,
+        timeout=timeout,
     )
     rc = result.returncode
     if rc == 255:
         return []
-    if rc > 0:
+    if rc != 0:
         raise Exception(f"Failed to call amd-smi with args {args}", result.stderr)
     try:
         return json.loads(result.stdout)
@@ -170,17 +175,17 @@ def _rocm_mem_col(header: List[str], kw: str, required: bool = True) -> Optional
     raise RuntimeError(f"rocm-smi VRAM '{kw}' column not found in header: {header}")
 
 
-def _rocm_gpu_ids() -> List:
+def _rocm_gpu_ids(*, timeout: Optional[float] = None) -> List:
     """Enumerates AMD GPU indices via rocm-smi.
 
     Uses ``rocm-smi --showid --csv``; the device column is ``card<N>`` and N is
     the integer index. Falls back to ``--showmeminfo vram --csv`` (also one row
     per card) if --showid yields no card rows.
     """
-    header, data = _rocm_csv_rows(use_rocm_smi(["--showid", "--csv"]) or [])
+    header, data = _rocm_csv_rows(use_rocm_smi(["--showid", "--csv"], timeout=timeout) or [])
     if not data:
         # Fallback: derive indices from the meminfo card rows.
-        header, data = _rocm_csv_rows(use_rocm_smi(["--showmeminfo", "vram", "--csv"]) or [])
+        header, data = _rocm_csv_rows(use_rocm_smi(["--showmeminfo", "vram", "--csv"], timeout=timeout) or [])
     ids = []
     for cols in data:
         dev = cols[0].lower()
@@ -226,23 +231,26 @@ def _rocm_gpu_mem(unit="MiB", which: str = "total") -> List:
     return mem
 
 
-def _amdsmi_gpu_ids() -> List:
+def _amdsmi_gpu_ids(*, timeout: Optional[float] = None) -> List:
     """Enumerates AMD GPU indices via ``amd-smi list --json``.
 
     Each entry's ``gpu`` field is already the plain integer index -- unlike the
     rocm-smi path there is no ``cardN`` device-name prefix to strip.
     """
-    data = use_amd_smi(["list", "--json"]) or []
+    data = use_amd_smi(["list", "--json"], timeout=timeout) or []
     return [int(entry["gpu"]) for entry in data]
 
 
-def _amdsmi_gpu_mem(which: str = "total") -> List:
-    """Enumerates per-card VRAM in MiB via ``amd-smi metric --json --mem-usage``.
+def _amdsmi_gpu_mem(unit: str = "MiB", which: str = "total") -> List:
+    """Enumerates per-card VRAM in the requested unit via ``amd-smi metric --json --mem-usage``.
 
     amd-smi reports ``free_vram`` natively, so unlike the rocm-smi path there is
     no total-minus-used arithmetic needed, and no unit conversion (captured live
-    on this machine: values are already in MiB-equivalent units).
+    on this machine: values are already in MiB-equivalent units) beyond rejecting
+    units amd-smi can't produce, matching the nvidia-smi/rocm-smi contract.
     """
+    if unit != "MiB":
+        raise RuntimeError("amd-smi enumeration only supports the MiB unit.")
     key = "total_vram" if which == "total" else "free_vram"
     result = use_amd_smi(["metric", "--json", "--mem-usage"]) or {}
     gpu_data = result.get("gpu_data", []) if isinstance(result, dict) else []
@@ -273,7 +281,7 @@ def get_host_gpu_memory_total(unit="MiB") -> List:
     if has_rocm_smi():
         return _rocm_gpu_mem(unit, which="total")
     if has_amd_smi():
-        return _amdsmi_gpu_mem(which="total")
+        return _amdsmi_gpu_mem(unit, which="total")
     return _no_gpu_tool_found()
 
 
@@ -284,7 +292,7 @@ def get_host_gpu_memory_free(unit="MiB") -> List:
     if has_rocm_smi():
         return _rocm_gpu_mem(unit, which="free")
     if has_amd_smi():
-        return _amdsmi_gpu_mem(which="free")
+        return _amdsmi_gpu_mem(unit, which="free")
     return _no_gpu_tool_found()
 
 
@@ -316,9 +324,9 @@ def get_host_gpu_ids(*, timeout: float = _NVIDIA_SMI_TIMEOUT_SECONDS) -> List[in
             raise RuntimeError("nvidia-smi returned invalid GPU indices")
         return gpu_ids
     if has_rocm_smi():
-        return _rocm_gpu_ids()
+        return _rocm_gpu_ids(timeout=timeout)
     if has_amd_smi():
-        return _amdsmi_gpu_ids()
+        return _amdsmi_gpu_ids(timeout=timeout)
     return _no_gpu_tool_found()
 
 

@@ -187,7 +187,7 @@ class TestRocmPath:
     @patch.object(gpu_utils, "has_rocm_smi", return_value=True)
     def test_ids_fallback_to_meminfo_when_showid_empty(self, mock_rocm, mock_amd, mock_nvidia):
         # --showid yields no card rows -> fall back to the meminfo card rows.
-        def _fake(args):
+        def _fake(args, **kwargs):
             if "--showid" in args:
                 return ["device,Device Name"]  # header only, no cards
             return ROCM_MEMINFO_CSV
@@ -238,6 +238,16 @@ class TestAmdSmiPath:
         # the public entry points must pass that through, not raise.
         assert gpu_utils.get_host_gpu_ids() == []
 
+    @patch.object(gpu_utils, "has_nvidia_smi", return_value=False)
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=False)
+    @patch.object(gpu_utils, "has_amd_smi", return_value=True)
+    @patch.object(gpu_utils, "use_amd_smi", return_value=AMDSMI_MEM_USAGE_JSON)
+    def test_amdsmi_unit_must_be_mib(self, mock_use, mock_amd, mock_rocm, mock_nvidia):
+        with pytest.raises(RuntimeError, match="MiB"):
+            gpu_utils.get_host_gpu_memory_total(unit="GiB")
+        with pytest.raises(RuntimeError, match="MiB"):
+            gpu_utils.get_host_gpu_memory_free(unit="GiB")
+
     @patch.object(gpu_utils, "has_amd_smi", return_value=True)
     @patch("subprocess.run")
     def test_use_amd_smi_rc255_returns_empty_list(self, mock_run, mock_has):
@@ -250,6 +260,16 @@ class TestAmdSmiPath:
     def test_use_amd_smi_raises_on_other_nonzero_rc(self, mock_run, mock_has):
         mock_run.return_value.returncode = 1
         mock_run.return_value.stderr = "boom"
+        with pytest.raises(Exception):
+            gpu_utils.use_amd_smi(["list", "--json"])
+
+    @patch.object(gpu_utils, "has_amd_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_use_amd_smi_raises_on_signal_killed_negative_rc(self, mock_run, mock_has):
+        # A negative returncode means the process was killed by a signal; it must
+        # not be mistaken for amd-smi's rc==255 "no GPU" success case.
+        mock_run.return_value.returncode = -9
+        mock_run.return_value.stderr = "killed"
         with pytest.raises(Exception):
             gpu_utils.use_amd_smi(["list", "--json"])
 
@@ -320,6 +340,26 @@ class TestRocmSmiRealBody:
         with pytest.raises(Exception):
             gpu_utils.use_rocm_smi(["--showid"])
 
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_use_rocm_smi_raises_on_signal_killed_negative_rc(self, mock_run, mock_has):
+        # A negative returncode means the process was killed by a signal; the old
+        # `rc > 0` check silently treated this as success, yielding whatever
+        # (possibly empty) stdout the killed process had produced so far.
+        mock_run.return_value.returncode = -9
+        mock_run.return_value.stdout = ""
+        mock_run.return_value.stderr = "killed"
+        with pytest.raises(Exception):
+            gpu_utils.use_rocm_smi(["--showid"])
+
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_use_rocm_smi_passes_timeout_to_subprocess(self, mock_run, mock_has):
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = ""
+        gpu_utils.use_rocm_smi(["--showid"], timeout=2.5)
+        assert mock_run.call_args.kwargs["timeout"] == 2.5
+
     @patch.object(gpu_utils, "has_rocm_smi", return_value=False)
     def test_use_rocm_smi_none_when_absent(self, mock_has):
         assert gpu_utils.use_rocm_smi(["--showid"]) is None
@@ -329,7 +369,7 @@ class TestAmdSmiRealBody:
     """Exercises the real has_amd_smi()/use_amd_smi() bodies instead of mocking them out.
 
     TestAmdSmiPath above mocks use_amd_smi() directly for every case except rc==255
-    and rc>0, so the real has_amd_smi() shutil.which probe and use_amd_smi()'s
+    and rc!=0, so the real has_amd_smi() shutil.which probe and use_amd_smi()'s
     rc==0 JSON success/JSONDecodeError branches never actually ran under coverage.
     """
 
@@ -355,6 +395,42 @@ class TestAmdSmiRealBody:
         mock_run.return_value.stdout = "not valid json"
         with pytest.raises(Exception):
             gpu_utils.use_amd_smi(["list", "--json"])
+
+    @patch.object(gpu_utils, "has_amd_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_use_amd_smi_passes_timeout_to_subprocess(self, mock_run, mock_has):
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = "{}"
+        gpu_utils.use_amd_smi(["list", "--json"], timeout=2.5)
+        assert mock_run.call_args.kwargs["timeout"] == 2.5
+
+
+class TestAmdQueryTimeoutPropagation:
+    """get_host_gpu_ids(timeout=...) must reach the AMD subprocess calls too.
+
+    Previously only the nvidia-smi path honored the caller's timeout; a stalled
+    rocm-smi/amd-smi call could hang probe_gpu() indefinitely.
+    """
+
+    @patch.object(gpu_utils, "has_nvidia_smi", return_value=False)
+    @patch.object(gpu_utils, "has_amd_smi", return_value=False)
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_rocm_path_honors_timeout(self, mock_run, mock_has_rocm, mock_has_amd, mock_has_nvidia):
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = "\n".join(ROCM_SHOWID_CSV)
+        gpu_utils.get_host_gpu_ids(timeout=3.0)
+        assert mock_run.call_args.kwargs["timeout"] == 3.0
+
+    @patch.object(gpu_utils, "has_nvidia_smi", return_value=False)
+    @patch.object(gpu_utils, "has_rocm_smi", return_value=False)
+    @patch.object(gpu_utils, "has_amd_smi", return_value=True)
+    @patch("subprocess.run")
+    def test_amdsmi_path_honors_timeout(self, mock_run, mock_has_amd, mock_has_rocm, mock_has_nvidia):
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = json.dumps(AMDSMI_LIST_JSON)
+        gpu_utils.get_host_gpu_ids(timeout=3.0)
+        assert mock_run.call_args.kwargs["timeout"] == 3.0
 
 
 class TestInternalHelpersEdgeCases:
