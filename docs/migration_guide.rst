@@ -41,8 +41,10 @@ a recipe, pass ``server_expected_format=ExchangeFormat.NUMPY`` (or
 these settings for custom executors or homomorphic encryption filters that
 require NumPy, or when a client's job process does not have PyTorch installed.
 
-All sites in a PyTorch ``FedAvgRecipe`` must use the same exchange format. Setting
-a different ``server_expected_format`` for one site raises an error.
+Sites in a PyTorch ``FedAvgRecipe`` can use different training frameworks if
+their adapters produce the same ``server_expected_format``. Mixing
+``ExchangeFormat.RAW`` with a concrete format raises an error. If all sites
+select ``RAW``, conversion is disabled and callers must supply compatible updates.
 
 Upgrading from 2.9 to 2.10
 ==========================

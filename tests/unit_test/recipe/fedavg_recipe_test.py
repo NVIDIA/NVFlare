@@ -1654,14 +1654,42 @@ def test_builtin_pt_model_defaults_to_pytorch_exchange(tmp_path):
     assert persistor["args"].get("allow_numpy_conversion", False) is False
 
 
-@pytest.mark.parametrize("site_formats", [("numpy", None), ("numpy", "pytorch")])
-def test_sites_must_share_one_exchange_format(tmp_path, site_formats):
+@pytest.mark.parametrize(
+    "site_formats, expected",
+    [
+        (("numpy", None), "numpy.*pytorch"),
+        (("numpy", "pytorch"), "numpy.*pytorch"),
+        ((ExchangeFormat.RAW, "numpy"), "numpy.*raw"),
+        (("raw", None), "pytorch.*raw"),
+        (("raw", "keras_layer_weights"), "keras_layer_weights.*raw"),
+    ],
+)
+def test_sites_must_share_one_exchange_format(tmp_path, site_formats, expected):
     script = tmp_path / "train.py"
     script.touch()
     recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=2, train_script=str(script))
     config = {f"site-{i}": {"server_expected_format": f} for i, f in enumerate(site_formats, 1)}
-    with pytest.raises(ValueError, match="same server_expected_format.*numpy.*pytorch"):
+    with pytest.raises(ValueError, match=f"same server_expected_format.*{expected}"):
         set_per_site_config(recipe, config)
+
+
+@pytest.mark.parametrize("server_format", [ExchangeFormat.RAW, ExchangeFormat.NUMPY])
+def test_sites_can_share_a_server_format_across_trainers(tmp_path, server_format):
+    script = tmp_path / "train.py"
+    script.touch()
+    recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=2, train_script=str(script))
+    set_per_site_config(
+        recipe,
+        {
+            "site-1": {"server_expected_format": server_format},
+            "site-2": {"server_expected_format": server_format.value, "framework": "numpy"},
+        },
+    )
+    recipe._ensure_client_apps_prepared()
+    for site, native in [("site-1", ExchangeFormat.PYTORCH), ("site-2", ExchangeFormat.NUMPY)]:
+        executor = get_client_executor(recipe, site)
+        assert executor._params_exchange_format == native
+        assert executor._server_expected_format == server_format
 
 
 def test_fedavg_he_loads_numpy_weights_for_pytorch_clients(tmp_path):

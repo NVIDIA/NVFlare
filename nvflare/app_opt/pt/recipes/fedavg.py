@@ -19,7 +19,7 @@ from nvflare.apis.dxo import DataKind
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.abstract.model_locator import ModelLocator
 from nvflare.app_common.abstract.model_persistor import ModelPersistor
-from nvflare.client.config import ExchangeFormat, TransferType
+from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
 from nvflare.fuel.utils.constants import FrameworkType
 from nvflare.recipe.fedavg import FedAvgRecipe as UnifiedFedAvgRecipe
 
@@ -289,11 +289,18 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         return persistor_id
 
     def _apply_per_site_config(self, config):
-        formats = {self._site_value(c, "server_expected_format", self.server_expected_format) for c in config.values()}
-        if {ExchangeFormat.NUMPY, ExchangeFormat.PYTORCH} <= formats:
+        formats = {
+            normalize_exchange_format(
+                self._site_value(site_config, "server_expected_format", self.server_expected_format),
+                "server_expected_format",
+            )
+            for site_config in config.values()
+        }
+        if len(formats) > 1:
+            names = ", ".join(sorted(fmt.value for fmt in formats))
             raise ValueError(
-                "All sites must use the same server_expected_format so the server can average their updates; "
-                "got both numpy and pytorch. Set it on the recipe instead."
+                "All sites must use the same server_expected_format so the server can average their updates. "
+                f"Got {names}. Set a common format on the recipe and remove conflicting site overrides."
             )
         super()._apply_per_site_config(config)
 
