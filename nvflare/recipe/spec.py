@@ -426,13 +426,21 @@ class Recipe(ABC):
             from nvflare.app_common.abstract.model_persistor import ModelPersistor
             from nvflare.app_common.widgets.model_history import ModelHistory
 
-            for app in self._job._deploy_map.values():
-                for component in app.app_config.components.values():
-                    if isinstance(component, LearnablePersistor) and (
-                        not isinstance(component, ModelPersistor)
-                        or type(component).save_model_history is ModelPersistor.save_model_history
-                    ):
-                        raise ValueError(f"{type(component).__name__} does not support model history")
+            persistors = [
+                component
+                for app in self._job._deploy_map.values()
+                for component in app.app_config.components.values()
+                if isinstance(component, LearnablePersistor)
+            ]
+            if not persistors:
+                # Without a persistor the controller writes its own file and never calls the history hook.
+                raise ValueError("keep_model_history=True requires a model persistor, but this recipe has none")
+            for component in persistors:
+                if (
+                    not isinstance(component, ModelPersistor)
+                    or type(component).save_model_history is ModelPersistor.save_model_history
+                ):
+                    raise ValueError(f"{type(component).__name__} does not support model history")
             self._job.to_server(ModelHistory(self.model_history_interval), id="model_history_policy")
             self._add_to_client_apps(ModelHistory(self.model_history_interval), id="model_history_policy")
             self._model_history_configured = True

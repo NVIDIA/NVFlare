@@ -191,6 +191,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -384,6 +398,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -572,6 +600,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -1049,6 +1091,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -1241,6 +1297,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -1506,6 +1576,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -1805,6 +1889,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -1993,6 +2091,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -2238,6 +2350,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -2494,6 +2620,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -2838,6 +2978,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3005,6 +3159,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -3321,6 +3489,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3597,6 +3779,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3748,6 +3944,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -3917,6 +4127,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -4074,6 +4298,20 @@
             "required": false,
             "default": 6000,
             "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -4219,6 +4457,20 @@
             "type": "int",
             "required": false,
             "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -4479,6 +4731,20 @@
             "required": false,
             "default": "max",
             "kind": "positional_or_keyword"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "positional_or_keyword"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "positional_or_keyword"
           }
         ],
         "optional_dependencies": [
@@ -4656,6 +4922,20 @@
             "type": "Optional[dict[str, dict]]",
             "required": false,
             "default": null,
+            "kind": "positional_or_keyword"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "positional_or_keyword"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "positional_or_keyword"
           }
         ],

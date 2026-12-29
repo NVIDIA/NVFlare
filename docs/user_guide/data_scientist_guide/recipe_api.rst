@@ -227,9 +227,15 @@ round snapshots even when their latest-file policy writes only the final model.
 History files are not automatically added to cross-site evaluation inventories.
 All selected checkpoints are retained; account for the additional storage use.
 Custom persistors can support the common ``save_model_history`` hook; unsupported
-persistors are rejected when the recipe is exported or run. Evaluation-only and
-external-executor recipes without a shared model persistor do not expose these
-options.
+persistors are rejected when the recipe is exported or run. A recipe with no
+persistor, such as the generic ``FedAvgRecipe`` with a dict model, is rejected
+the same way. Evaluation-only and external-executor recipes without a shared
+model persistor do not expose these options.
+
+History adds the ``nvflare.app_common.widgets.model_history.ModelHistory``
+component to the job. It is in the default component allow list. Sites with an
+explicit ``class_allow_list``, including startup kits provisioned by an earlier
+release, must add it before running non-BYOC jobs with history enabled.
 
 PyTorch persistor conversion
 ----------------------------

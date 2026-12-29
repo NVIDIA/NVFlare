@@ -89,3 +89,37 @@ def test_unsupported_custom_persistor_is_rejected_before_export(tmp_path):
     with pytest.raises(ValueError, match="UnsupportedPersistor does not support model history"):
         recipe.export(str(tmp_path / "export"))
     assert not (tmp_path / "export").exists()
+
+
+def test_history_without_a_persistor_is_rejected_before_export(tmp_path):
+    from nvflare.job_config.script_runner import FrameworkType
+    from nvflare.recipe.fedavg import FedAvgRecipe as GenericFedAvgRecipe
+
+    script = tmp_path / "train.py"
+    script.write_text("# training script\n")
+    recipe = GenericFedAvgRecipe(
+        model={"class_path": "torch.nn.Linear", "args": {"in_features": 1, "out_features": 1}},
+        min_clients=1,
+        train_script=str(script),
+        framework=FrameworkType.PYTORCH,
+        keep_model_history=True,
+    )
+    with pytest.raises(ValueError, match="requires a model persistor"):
+        recipe.export(str(tmp_path / "export"))
+    assert not (tmp_path / "export").exists()
+
+
+def test_history_keeps_non_byoc_job_within_default_component_policy(tmp_path):
+    from nvflare.app_common.default_component_policy import DEFAULT_CLASS_ALLOW_LIST
+    from nvflare.app_opt.xgboost.histogram_based_v2.csv_data_loader import CSVDataLoader
+    from nvflare.app_opt.xgboost.recipes.bagging import XGBBaggingRecipe
+
+    recipe = XGBBaggingRecipe(name="history", min_clients=1, keep_model_history=True)
+    set_per_site_config(recipe, {"site-1": {"data_loader": CSVDataLoader(folder="/data")}})
+    recipe.export(str(tmp_path / "export"))
+    assert not list((tmp_path / "export").rglob("custom"))
+    paths = []
+    for path in (tmp_path / "export").rglob("config_fed_*.json"):
+        paths.extend(c["path"] for c in json.loads(path.read_text())["components"])
+    assert "nvflare.app_common.widgets.model_history.ModelHistory" in paths
+    assert set(paths) <= set(DEFAULT_CLASS_ALLOW_LIST)
