@@ -86,10 +86,15 @@ def restore_batch_count(name, global_value, value, difference=None):
         return value
     if difference is None:
         return rounded.to(dtype)
-    # An average can end in .5, which rounds to the even number. Round the difference from an even counter, so that the
-    # result is the same as for the full counter.
-    parity = global_value % 2
-    return global_value - parity + (torch.as_tensor(difference) + parity).round().to(dtype)
+    # Add only integers, because a sum in the dtype of the difference can lose a unit. An average that ends in .5 rounds to
+    # the even number, so let the total decide such a tie, as for the full counter.
+    difference = torch.as_tensor(difference)
+    rounded = difference.round()
+    rest = difference - rounded
+    total = global_value + rounded.to(dtype)
+    if rest.abs() == 0.5 and total % 2 == 1:
+        total = total + (1 if rest > 0 else -1)
+    return total
 
 
 def restore_batch_counts(global_params, params):

@@ -86,7 +86,14 @@ def test_numpy_counter_keeps_integral_dtype(update):
 @pytest.mark.parametrize("to_value", [torch.tensor, np.array], ids=["torch", "numpy"])
 @pytest.mark.parametrize(
     "start, difference, expected",
-    [(70001, 0.5, 70002), (70001, 3.5, 70004), (70002, 3.5, 70006), (70001, 2.5, 70004), (70002, 2.5, 70004)],
+    [
+        (70001, 0.5, 70002),
+        (70001, 3.5, 70004),
+        (70002, 3.5, 70006),
+        (70001, 2.5, 70004),
+        (70002, 2.5, 70004),
+        (70001, -2.5, 69998),
+    ],
 )
 def test_tie_is_rounded_equally_for_full_and_difference(update, to_value, start, difference, expected):
     full = update({COUNTER: to_value(start)}, {COUNTER: to_value(start + difference)}, ParamsType.FULL)
@@ -112,6 +119,26 @@ def test_difference_is_added_without_fp32(update):
 
     assert updated[COUNTER].dtype == torch.int64
     assert updated[COUNTER].item() == 2**24 + 2
+
+
+@pytest.mark.parametrize(
+    "start, difference",
+    [
+        (70001, torch.tensor(2.0**24)),
+        (70001, torch.tensor(2.0**24 + 2)),
+        (2**24 + 1, torch.tensor(2.0**24)),
+        (2**25 + 1, torch.tensor(-(2.0**24) - 2)),
+        (70001, torch.tensor(-0.5 + 2.0**-25)),
+        (1, torch.tensor(2.0**11, dtype=torch.float16)),
+    ],
+    ids=["even", "next_even", "large_counter", "negative", "almost_tie", "float16"],
+)
+def test_difference_is_added_exactly_to_an_odd_counter(update, start, difference):
+    # The dtype of each difference cannot represent the difference plus one.
+    updated = update({COUNTER: torch.tensor(start)}, {COUNTER: difference}, ParamsType.DIFF)
+
+    assert updated[COUNTER].dtype == torch.int64
+    assert updated[COUNTER].item() == start + int(difference)
 
 
 @pytest.mark.parametrize(
