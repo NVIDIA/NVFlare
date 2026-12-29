@@ -41,6 +41,9 @@ class CyclicRecipe(BaseCyclicRecipe):
             Note: PyTorch requires model when using initial_ckpt (for architecture).
         num_rounds: Number of complete training rounds to execute. Defaults to 2.
         min_clients: Minimum number of clients required to participate. Must be >= 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the client training script to execute.
         train_args: Additional command-line arguments to pass to the training script.
         launch_external_process: Whether to run training in a separate process. Defaults to False.
@@ -77,6 +80,8 @@ class CyclicRecipe(BaseCyclicRecipe):
         shutdown_timeout: float = 0.0,
         server_config_overrides: Optional[Dict[str, Any]] = None,
         client_config_overrides: Optional[Dict[str, Any]] = None,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         # Validate initial_ckpt early (base class won't see it since we pass None)
         from nvflare.recipe.utils import validate_ckpt
@@ -114,6 +119,8 @@ class CyclicRecipe(BaseCyclicRecipe):
             shutdown_timeout=shutdown_timeout,
             server_config_overrides=server_config_overrides,
             client_config_overrides=client_config_overrides,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )
 
     def _setup_model_and_persistor(self, job) -> str:

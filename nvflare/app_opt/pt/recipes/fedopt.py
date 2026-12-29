@@ -78,6 +78,9 @@ class FedOptRecipe(Recipe):
             Note: PyTorch requires model when using initial_ckpt (for architecture).
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the training script that will be executed on each client.
         train_args: Command line arguments to pass to the training script.
         aggregator: Aggregator for combining client updates. If None,
@@ -153,6 +156,8 @@ class FedOptRecipe(Recipe):
         cuda_empty_cache: bool = False,
         enable_tensor_disk_offload: bool = False,
         execution_lifetime: str = "job",
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         # Validate inputs internally
         v = _FedOptValidator(
@@ -310,6 +315,8 @@ class FedOptRecipe(Recipe):
             persistor_id="persistor",
             shareable_generator_id=shareable_generator_id,
             memory_gc_rounds=self.server_memory_gc_rounds,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
             enable_tensor_disk_offload=self.enable_tensor_disk_offload,
         )
         # Send the controller to the server
