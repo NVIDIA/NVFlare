@@ -17,6 +17,7 @@ import math
 import sys
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from typing import Dict, List, Optional, Tuple
 
 from nvflare.apis.event_type import EventType
@@ -331,16 +332,30 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
         # A failed history write must not prevent terminal status updates or other jobs' writes.
         for job in metadata_updates:
             try:
-                job_manager.refresh_meta(job, self._get_update_meta_keys(), fl_ctx)
+                with self._guard_submitted_job(job_manager, job.job_id, fl_ctx) as submitted:
+                    if submitted:
+                        job_manager.refresh_meta(job, self._get_update_meta_keys(), fl_ctx)
             except Exception:
                 self._log_once(self.log_exception, fl_ctx, f"failed to save scheduling metadata for job {job.job_id}")
         for job in blocked_jobs:
             try:
-                job_manager.set_status(job.job_id, RunStatus.FINISHED_CANT_SCHEDULE, fl_ctx)
+                with self._guard_submitted_job(job_manager, job.job_id, fl_ctx) as submitted:
+                    if submitted:
+                        job_manager.set_status(job.job_id, RunStatus.FINISHED_CANT_SCHEDULE, fl_ctx)
             except Exception:
                 self._log_once(self.log_exception, fl_ctx, f"failed to mark job {job.job_id} as unschedulable")
         self._previous_schedule_messages = self._schedule_messages
         return ready_job, dispatch_info
+
+    @staticmethod
+    @contextmanager
+    def _guard_submitted_job(job_manager: JobDefManagerSpec, job_id: str, fl_ctx: FLContext):
+        """Recheck status under the abort lock, including for read-modify-write history saves."""
+        runner = getattr(fl_ctx.get_engine(), "job_runner", None)
+        guard = runner.guard_job_update(job_id) if runner is not None else nullcontext(True)
+        with guard as can_update:
+            current = job_manager.get_job(job_id, fl_ctx) if can_update else None
+            yield current is not None and current.meta.get(JobMetaKey.STATUS) == RunStatus.SUBMITTED
 
     def _log_once(self, log, fl_ctx: FLContext, message: str):
         """Report a job's failure once while it persists across consecutive scheduling passes."""

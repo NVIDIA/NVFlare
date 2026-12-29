@@ -1090,12 +1090,14 @@ class JobRunner(FLComponent):
             return status
 
     @contextmanager
-    def guard_job_deletion(self, job_id: str):
-        """Exclude admission of this job while the caller checks status and deletes it."""
+    def guard_job_update(self, job_id: str):
+        """Serialize scheduler writes and deletion with abort and startup for this job."""
         with self._get_job_start_lock(job_id):
             with self._start_lock:
-                can_delete = job_id not in self._starting_jobs
-            yield can_delete
+                can_update = job_id not in self._starting_jobs
+            yield can_update
+
+    guard_job_deletion = guard_job_update
 
     def _get_job_start_lock(self, job_id: str):
         with self._start_lock:
