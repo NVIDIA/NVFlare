@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import sys
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -58,6 +59,7 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
         self.min_schedule_interval = min_schedule_interval
         self.max_schedule_interval = max_schedule_interval
         self.scheduled_jobs = []
+        self._schedule_warnings = set()
         self.lock = threading.Lock()
 
     def _check_client_resources(
@@ -361,6 +363,35 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
         job.meta[JobMetaKey.SCHEDULE_COUNT.value] = schedule_count
         job.meta[JobMetaKey.LAST_SCHEDULE_TIME.value] = time.time()
 
+    @staticmethod
+    def _invalid_schedule_field(meta: dict) -> Optional[str]:
+        """Check the fields used for ordering and retry backoff before admission."""
+        count = meta.get(JobMetaKey.SCHEDULE_COUNT.value, 0)
+        if type(count) is not int or count < 0:
+            return JobMetaKey.SCHEDULE_COUNT.value
+        for field in (JobMetaKey.SUBMIT_TIME.value, JobMetaKey.LAST_SCHEDULE_TIME.value):
+            timestamp = meta.get(field, 0.0)
+            # Check bounds without converting oversized integers to float.
+            if type(timestamp) not in (int, float) or not 0 <= timestamp <= sys.float_info.max:
+                return field
+        return None
+
+    def _valid_candidates(self, job_candidates: List[Job], fl_ctx: FLContext) -> List[Job]:
+        """Skip damaged records until repaired, warning once per consecutive failure."""
+        valid = []
+        warnings = set()
+        for job in job_candidates:
+            field = self._invalid_schedule_field(job.meta)
+            if field is None:
+                valid.append(job)
+                continue
+            warning = f"Skipping job {job.job_id} with invalid {field}"
+            if warning not in self._schedule_warnings:
+                self.log_warning(fl_ctx, warning)
+            warnings.add(warning)
+        self._schedule_warnings = warnings
+        return valid
+
     def _do_schedule_job(
         self, job_candidates: List[Job], fl_ctx: FLContext, failed_jobs: list, blocked_jobs: list
     ) -> (Optional[Job], Optional[Dict[str, DispatchInfo]]):
@@ -369,7 +400,8 @@ class DefaultJobScheduler(JobSchedulerSpec, FLComponent):
             self.log_debug(fl_ctx, f"skipped scheduling since there are {self.max_jobs} concurrent job(s) already")
             return None, None
 
-        # sort by submitted time
+        # A malformed sort key would prevent admission of every job in the queue.
+        job_candidates = self._valid_candidates(job_candidates, fl_ctx)
         job_candidates.sort(key=lambda j: j.meta.get(JobMetaKey.SUBMIT_TIME.value, 0.0))
         engine = fl_ctx.get_engine()
         for job in job_candidates:

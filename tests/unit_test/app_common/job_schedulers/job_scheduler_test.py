@@ -343,6 +343,49 @@ def setup_and_teardown(request):
 
 
 class TestDefaultJobScheduler:
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            (JobMetaKey.SUBMIT_TIME, []),
+            (JobMetaKey.SUBMIT_TIME, -1),
+            (JobMetaKey.SUBMIT_TIME, float("nan")),
+            (JobMetaKey.SUBMIT_TIME, True),
+            (JobMetaKey.SCHEDULE_COUNT, []),
+            (JobMetaKey.SCHEDULE_COUNT, -1),
+            (JobMetaKey.SCHEDULE_COUNT, 0.5),
+            (JobMetaKey.SCHEDULE_COUNT, False),
+            (JobMetaKey.LAST_SCHEDULE_TIME, "wrong"),
+            (JobMetaKey.LAST_SCHEDULE_TIME, float("inf")),
+            pytest.param(JobMetaKey.LAST_SCHEDULE_TIME, 10**400, id="oversized-timestamp"),
+        ],
+    )
+    def test_invalid_scheduling_metadata_skips_only_affected_job(self, setup_and_teardown, field, value):
+        servers, scheduler, _, job_manager = setup_and_teardown
+        scheduler.min_schedule_interval = 0
+        scheduler.log_warning = Mock()
+        damaged = create_job("damaged", {}, {"app": [ALL_SITES]}, min_sites=1)
+        damaged.meta[JobMetaKey.SUBMIT_TIME.value] = 1
+        damaged.meta[field.value] = value
+        original = damaged.meta.copy()
+        healthy = create_job("healthy", {}, {"app": [ALL_SITES]}, min_sites=1)
+        healthy.meta[JobMetaKey.SUBMIT_TIME.value] = 2.0
+
+        with servers[0].new_context() as ctx:
+            for _ in range(3):
+                job, _ = scheduler.schedule_job(job_manager, [damaged, healthy], ctx)
+                assert job is healthy
+            assert damaged.meta == original
+            job_manager.refresh_meta.assert_not_called()
+            job_manager.set_status.assert_not_called()
+            scheduler.log_warning.assert_called_once()
+            warning = scheduler.log_warning.call_args.args[1]
+            assert damaged.job_id in warning and field.value in warning
+
+            # Repair restores the earlier job's priority on the next pass.
+            damaged.meta[field.value] = 1
+            job, _ = scheduler.schedule_job(job_manager, [healthy, damaged], ctx)
+            assert job is damaged
+
     def test_scheduling_keeps_job_id_local_to_each_context(self):
         server = create_servers(1, [Site("site1", create_resource(2, 2))])[0]
         scheduler = DefaultJobScheduler(max_jobs=2, min_schedule_interval=0)
