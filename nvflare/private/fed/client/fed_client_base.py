@@ -96,6 +96,7 @@ class FederatedClientBase:
             maint_msg_timeout=client_args.get("maint_msg_timeout", 30.0),
         )
         self._shutdown_lock = threading.Lock()
+        self._log_upload_lock = threading.Lock()
 
         self.secure_train = secure_train
         self.handlers = handlers
@@ -450,9 +451,15 @@ class FederatedClientBase:
                 return None
             return self.cell.send_request(**kwargs)
 
+    def upload_log_before_shutdown(self, upload, *args):
+        """Keep logout behind a pending upload without delaying other jobs' outcome reports."""
+        with self._log_upload_lock:
+            if not self.communicator.heartbeat_done:
+                upload(*args)
+
     def close(self):
         """Quit the remote federated server, close the local session."""
-        with self._shutdown_lock:
+        with self._log_upload_lock, self._shutdown_lock:
             # Serialize token retirement/logout after any in-flight terminal
             # report that still uses this authenticated client session.
             self.communicator.heartbeat_done = True

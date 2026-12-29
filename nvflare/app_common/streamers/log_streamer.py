@@ -221,6 +221,7 @@ class _LogTailProducer(BaseChunkProducer):
         poll_interval: float,
         stop_event: threading.Event,
         liveness_interval: float,
+        completed: bool = False,
     ):
         super().__init__()
         self.file_name = file_name
@@ -228,6 +229,7 @@ class _LogTailProducer(BaseChunkProducer):
         self.chunk_timeout = chunk_timeout
         self.poll_interval = poll_interval
         self.stop_event = stop_event
+        self._completed = completed
         self._liveness_interval = liveness_interval
         self._last_send_time = time.time()
         self.file = None
@@ -284,6 +286,9 @@ class _LogTailProducer(BaseChunkProducer):
         abort_signal = fl_ctx.get_run_abort_signal()
 
         while True:
+            if self._completed and self.stop_event.is_set():
+                return None, self.chunk_timeout
+
             # Detect and handle log rotation: close stale handle, reopen at new path.
             if self.file and self._check_rotation():
                 self.file.close()
@@ -325,6 +330,9 @@ class _LogTailProducer(BaseChunkProducer):
             # abort signal is triggered *before* ABOUT_TO_END_RUN fires, so
             # checking it first causes the producer to exit immediately and
             # lose any log bytes still buffered in the file.
+            if self._completed:
+                self.eof = True
+                break
             if self.stop_event.is_set() or (abort_signal and abort_signal.triggered):
                 if not self._draining:
                     # First empty read after stop — sleep one more interval and retry
@@ -484,8 +492,9 @@ class LogStreamer(StreamerBase):
         chunk_timeout: float = None,
         optional: bool = False,
         secure: bool = False,
+        completed: bool = False,
     ):
-        """Tail and stream a live log file to one or more targets.
+        """Stream a live log or a completed snapshot to one or more targets.
 
         Continuously reads new data appended to *file_name* (including across log
         rotations) and streams it to *targets*.  Blocks until *stop_event* is set
@@ -502,7 +511,7 @@ class LogStreamer(StreamerBase):
         The receiver's idle-timeout clock is reset on every message, including
         heartbeats, so the timeout only fires when the sender is genuinely unreachable.
 
-        If the file does not exist when ``stream_log`` is called the producer waits,
+        For a live log, if the file does not exist when ``stream_log`` is called the producer waits,
         polling every *poll_interval* seconds until it appears.
 
         Args:
@@ -527,6 +536,8 @@ class LogStreamer(StreamerBase):
             chunk_timeout: per-chunk send timeout in seconds; defaults to 5.0
             optional: whether the stream is optional
             secure: whether P2P security is required
+            completed: stream a finished file and send EOF on the first empty
+                read. In this mode stop_event cancels the upload between chunks.
 
         Returns: result from ``engine.stream_objects`` — same shape as
             :meth:`FileStreamer.stream_file`
@@ -559,7 +570,9 @@ class LogStreamer(StreamerBase):
             stream_ctx = {}
         stream_ctx[KEY_FILE_NAME] = os.path.basename(file_name)
 
-        producer = _LogTailProducer(file_name, chunk_size, chunk_timeout, poll_interval, stop_event, liveness_interval)
+        producer = _LogTailProducer(
+            file_name, chunk_size, chunk_timeout, poll_interval, stop_event, liveness_interval, completed=completed
+        )
         try:
             while True:
                 producer.restart_stream = False
@@ -576,7 +589,11 @@ class LogStreamer(StreamerBase):
                 if not producer.restart_stream:
                     return result
                 # Give the receiver time to become ready before the next attempt.
-                time.sleep(poll_interval)
+                if completed:
+                    if stop_event.wait(poll_interval):
+                        return ReturnCode.TASK_ABORTED, None
+                else:
+                    time.sleep(poll_interval)
         finally:
             producer.close()
 

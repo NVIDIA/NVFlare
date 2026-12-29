@@ -19,12 +19,12 @@ from threading import Lock, RLock
 from typing import Any, List, Tuple
 
 from nvflare.apis.fl_component import FLComponent
-from nvflare.apis.fl_constant import FLContextKey, ReturnCode
+from nvflare.apis.fl_constant import FLContextKey, ProcessType, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, ObjectProducer, StreamContext, StreamContextKey
 from nvflare.app_common.logging.constants import LIVE_LOG_TOPIC, Channels
-from nvflare.app_common.streamers.streamer_base import KEY_DATA
+from nvflare.app_common.streamers.streamer_base import KEY_DATA, KEY_EOF
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.cellnet.registry import Registry
 from nvflare.fuel.hci.proto import StreamChannel
@@ -431,6 +431,7 @@ class ObjectStreamer(FLComponent):
         tx_id: str,
         secure: bool,
         fl_ctx: FLContext,
+        timeout: float = 0.0,
     ):
         """Notify all targets to stop streaming processing in case they are still waiting.
 
@@ -449,7 +450,7 @@ class ObjectStreamer(FLComponent):
             targets=targets,
             topic=TOPIC_STREAM_ABORT,
             request=msg,
-            timeout=0,  # fire and forget
+            timeout=timeout,
             fl_ctx=fl_ctx,
             secure=secure,
             optional=True,
@@ -481,11 +482,20 @@ class ObjectStreamer(FLComponent):
 
         stream_ctx[StreamContextKey.TOPIC] = topic
         stream_ctx[StreamContextKey.CHANNEL] = channel
+        parent_log = (
+            channel == Channels.LOG_STREAMING_CHANNEL
+            and topic == LIVE_LOG_TOPIC
+            and fl_ctx.get_process_type() == ProcessType.CLIENT_PARENT
+        )
+
+        def notify_abort():
+            # A fire-and-forget control packet could outlive the parent session.
+            self._notify_abort_streaming(targets, tx_id, secure, fl_ctx, timeout=5.0 if parent_log else 0.0)
 
         while True:
             if abort_signal and abort_signal.triggered:
                 if seq > 0:
-                    self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                    notify_abort()
                 return ReturnCode.TASK_ABORTED, None
 
             try:
@@ -493,7 +503,7 @@ class ObjectStreamer(FLComponent):
                 self.logger.debug(f"produce from {producer.__class__.__name__}: {seq=} {timeout=} {tx_id=}")
             except Exception as ex:
                 if seq > 0:
-                    self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                    notify_abort()
 
                 self.logger.error(
                     f"Producer {producer.__class__.__name__} failed to produce next object: "
@@ -504,26 +514,26 @@ class ObjectStreamer(FLComponent):
             if request is None:
                 # end of the streaming
                 if seq > 0:
-                    self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                    notify_abort()
                 return ReturnCode.OK, None
 
             if not isinstance(request, Shareable):
                 if seq > 0:
-                    self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                    notify_abort()
                 raise ValueError(
                     f"Producer {producer.__class__.__name__} must produce Shareable but got {type(request)}"
                 )
 
             if not isinstance(timeout, float):
                 if seq > 0:
-                    self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                    notify_abort()
                 raise ValueError(
                     f"Producer {producer.__class__.__name__} must return a float timeout but got {type(timeout)}"
                 )
 
             if timeout <= 0:
                 if seq > 0:
-                    self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                    notify_abort()
                 raise ValueError(
                     f"Producer {producer.__class__.__name__} must return a positive float timeout but got {timeout}"
                 )
@@ -567,7 +577,9 @@ class ObjectStreamer(FLComponent):
                     rc = ReturnCode.OK
                 else:
                     rc = ReturnCode.ERROR
-                self._notify_abort_streaming(targets, tx_id, secure, fl_ctx)
+                # The log receiver already finalized a successfully acknowledged EOF.
+                if not (parent_log and rc == ReturnCode.OK and request.get(KEY_EOF)):
+                    notify_abort()
                 self.logger.debug(f"Done streaming: {rc}")
                 return rc, result
 

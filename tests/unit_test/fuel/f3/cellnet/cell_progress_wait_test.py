@@ -20,6 +20,7 @@ from nvflare.apis.signal import Signal
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.streaming.stream_types import StreamFuture
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.fuel.utils.fobs.decomposers.via_downloader import RESULT_UPLOAD_TX_CREATED_CB_CTX_KEY
 from nvflare.fuel.utils.waiter_utils import WaiterRC
@@ -43,6 +44,21 @@ def _make_cell():
     cell.decode_pass_through_topics = set()
     cell.get_fobs_context = MagicMock(return_value={})
     return cell
+
+
+def test_sending_timeout_stops_pending_retries_before_returning():
+    cell = _make_cell()
+    task = MagicMock()
+    pending = StreamFuture(stream_id=1, task_handle=task)
+    cell.send_blob.return_value = pending
+    cell._future_wait.return_value = False
+
+    reply = cell._send_one_request("aux", "server", "upload", Message(), timeout=5.0)
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.TIMEOUT
+    assert pending.cancelled()
+    task.cancel.assert_called_once_with()
+    assert not cell.requests_dict
 
 
 def test_unknown_reply_warning_does_not_log_headers(caplog):

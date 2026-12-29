@@ -93,6 +93,7 @@ def test_upgrade_probe_retries_and_cleans_up(monkeypatch, initial_state, cancel,
 def _make_client():
     client = FederatedClientBase.__new__(FederatedClientBase)
     client._shutdown_lock = threading.Lock()
+    client._log_upload_lock = threading.Lock()
     client.communicator = SimpleNamespace(heartbeat_done=False)
     client.cell = MagicMock()
     client.engine = None

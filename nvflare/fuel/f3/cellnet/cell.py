@@ -581,6 +581,9 @@ class Cell(StreamCell):
                     self.logger.debug(f"{req_id=}: receiver rejected stream: {stream_error}")
                 else:
                     self.logger.debug(f"{req_id=}: sending timeout {timeout=}")
+                # A reliable sender can otherwise keep retrying after the caller
+                # receives the timeout and retires its authenticated session.
+                future.cancel()
                 return self._get_result(req_id)
 
             self.logger.debug(f"{req_id=}: sending complete")
