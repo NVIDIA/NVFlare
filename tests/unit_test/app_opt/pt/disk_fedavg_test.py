@@ -181,7 +181,7 @@ def test_matches_fedavg_parameter_rounding(tmp_path, dtype, kind, order):
     for i in order:
         aggr.accept_model(model(refs(tmp_path, str(i), {"w": values[i]}), client=f"site-{i + 1}", steps=2, kind=kind))
     weights = [2.0, 6.0]
-    inputs = [value.float() for value in values[:2]] if dtype == torch.float16 else values[:2]
+    inputs = [value.float() for value in values[:2]]
     expected = inputs[order[0]].mul(weights[order[0]])
     expected.add_(inputs[order[1]], alpha=weights[order[1]])
     expected = expected.div_(sum(weights)).to(dtype)
