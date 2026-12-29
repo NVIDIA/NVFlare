@@ -122,11 +122,46 @@ def test_final_logistic_regression_comparison_uses_the_saved_weights(monkeypatch
     assert all(row["final_federated_accuracy"] == 0.0 and row["centralized_accuracy"] == 1.0 for row in rows)
 
 
-def test_final_model_comparison_is_an_executable_checked_notebook_step():
+@pytest.mark.parametrize("workspace", [None, "", "absolute", "relative"])
+def test_notebook_uses_effective_workspace_for_results(monkeypatch, tmp_path, workspace, capsys):
+    import os
+    import subprocess
+    import sys
+    import warnings
+
+    from nvflare.recipe import SimEnv
+
+    if workspace is None:
+        monkeypatch.delenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", raising=False)
+    else:
+        value = str(tmp_path / "preserved experiments") if workspace == "absolute" else "relative experiments"
+        monkeypatch.setenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", "" if workspace == "" else value)
+    monkeypatch.chdir(tmp_path)
     path = next(APPLICATIONS.glob("02.4*/02.4.1*/convert_logistic_regression_to_fl.ipynb"))
-    notebook = json.loads(path.read_text())
-    comparison = next(cell for cell in notebook["cells"] if cell.get("id") == "final-model-comparison")
-    source = "".join(comparison["source"])
-    assert "!python evaluate.py --model_path " in source
-    assert "models/weights.npy" in source
-    assert 'assert _exit_code == 0, "Command failed; see the output above."' in source
+    cells = {cell["id"]: "".join(cell["source"]) for cell in json.loads(path.read_text())["cells"]}
+    namespace = {"os": os, "sys": sys, "Path": Path, "code_dir": tmp_path}
+    # The setup fragment runs after the notebook enters code_dir, matching the child job's cwd.
+    exec(cells["lesson-004"].partition("%cd {code_dir}")[2], namespace)
+    configured = os.environ.get("NVFLARE_SIMULATOR_WORKSPACE_ROOT") or "/tmp/nvflare/chapter2/lr"
+    expected_root = Path(configured).resolve()
+    assert namespace["workspace_root"] == expected_root
+    expected_run = expected_root / "newton_raphson_fedavg"
+    assert namespace["job_workspace"] == expected_run
+    # SimEnv uses the same environment precedence as the notebook.
+    with warnings.catch_warnings(record=True):
+        environment = SimEnv(num_clients=4, workspace_root="/tmp/nvflare/chapter2/lr")
+    assert Path(environment.workspace_root).resolve() == expected_root
+
+    exec(cells["run-result-locations"], namespace)
+    printed = capsys.readouterr().out
+    assert str(expected_run / "server/simulate_job/tb_events") in printed
+    for site in range(1, 5):
+        assert str(expected_run / f"site-{site}/log.txt") in printed
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
+    exec(cells["final-model-comparison"], namespace)
+    run.assert_called_once_with(
+        [sys.executable, "evaluate.py", "--model_path", str(expected_run / "server/simulate_job/models/weights.npy")],
+        cwd=tmp_path,
+        check=True,
+    )
