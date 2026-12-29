@@ -18,6 +18,7 @@ from typing import Union
 import torch
 
 from nvflare.app_common.abstract.fl_model import FLModel
+from nvflare.app_common.utils.fl_model_utils import restore_batch_count
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_opt.pt.fedopt import _prepare_fedopt_update, _set_fedopt_gradients
 from nvflare.security.logging import secure_format_exception
@@ -157,7 +158,7 @@ class FedOpt(FedAvg):
                 base = weights[key] if key in weights else global_model.params[key]
                 if isinstance(value, torch.Tensor):
                     value = value.detach().cpu().numpy()
-                weights[key] = base + value
+                weights[key] = restore_batch_count(key, base, base + value, value)
                 n_fedavg += 1
 
         self.info(
