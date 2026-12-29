@@ -122,3 +122,28 @@ def test_versioneer_ignores_nearer_archive_tags(platform, source, tag_prefix, ta
     assert pieces["error"] is None
     assert pieces["closest-tag"] == tag
     assert pieces["distance"] == 156
+
+
+def test_packaging_retains_python_packages_and_declares_resource_namespaces(setup_metadata, monkeypatch):
+    monkeypatch.setattr(setuptools, "find_packages", lambda **kwargs: ["nvflare", "nvflight"])
+    monkeypatch.chdir(ROOT_DIR)
+    monkeypatch.setenv("NVFL_BASE_VERSION", "2.10.0")
+    runpy.run_path(str(ROOT_DIR / "setup.py"))
+    packages = setup_metadata[1].call_args.kwargs["packages"]
+    assert {"nvflare", "nvflight", "nvflare.dashboard.application.static", "nvflare.tool.deploy.templates"} <= set(
+        packages
+    )
+    assert "nvflare.lighter.cc.image_builder.config" in packages
+    assert not any("__pycache__" in name for name in packages)
+    assert len(packages) == len(set(packages))
+
+
+def test_package_license_uses_spdx_metadata():
+    import warnings
+
+    with warnings.catch_warnings(record=True) as emitted:
+        distribution = setuptools.Distribution()
+        distribution.parse_config_files([str(ROOT_DIR / "setup.cfg")])
+    assert distribution.metadata.license_expression == "Apache-2.0"
+    assert not any("License ::" in classifier for classifier in distribution.metadata.classifiers)
+    assert not any("License classifiers are deprecated" in str(item.message) for item in emitted)

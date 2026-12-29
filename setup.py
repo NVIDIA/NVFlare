@@ -16,7 +16,7 @@ import datetime
 import importlib.util
 import os
 
-from setuptools import find_packages, setup
+from setuptools import find_namespace_packages, find_packages, setup
 
 ROOT_DIR = os.path.abspath(os.path.dirname(__file__)) if "__file__" in globals() else os.getcwd()
 
@@ -67,18 +67,25 @@ deploy_templates = package_files(root="nvflare/tool/deploy", starting="templates
 
 cmdclass = versioneer.get_cmdclass()
 
+# These resource trees are importable namespace packages, even without __init__.py.
+resource_roots = (
+    "nvflare.dashboard.application.static",
+    "nvflare.lighter.cc.image_builder",
+    "nvflare.tool.deploy.templates",
+)
+resource_packages = find_namespace_packages(
+    where=".",
+    include=[pattern for root in resource_roots for pattern in (root, root + ".*")],
+    exclude=["*.__pycache__", "*.__pycache__.*"],
+)
+
 
 setup(
     name="nvflare",
     version=version,
     cmdclass=cmdclass,
-    package_dir={"nvflare": "nvflare"},
-    packages=find_packages(
-        where=".",
-        include=[
-            "*",
-        ],
-        exclude=["tests", "tests.*", "dev_tools", "dev_tools.*"],
+    packages=sorted(
+        set(find_packages(where=".", exclude=["tests", "tests.*", "dev_tools", "dev_tools.*"])) | set(resource_packages)
     ),
     package_data={
         "": ["*.yml", "*.yaml", "*.tpl", "*.html", "*.js", "poc.zip", "*.config"],
