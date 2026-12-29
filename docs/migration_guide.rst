@@ -100,30 +100,36 @@ already the default:
 
    add_experiment_tracking(recipe, "mlflow")
 
-Remove these arguments from your job scripts. Jobs that are already exported
-are not affected.
+Remove these arguments from your job scripts.
 
 This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did not
-send metrics from in-process training scripts, so the server recorded nothing.
-If those jobs already call this function, their metrics now leave each site.
+send metrics from in-process training scripts, and Flower jobs recorded nothing
+in MLflow. If those jobs already call this function, their metrics now reach the
+server.
 
-Without this function, FedAvg-style recipes no longer send metrics from in-process
-training scripts to the server. In 2.9 they sent them even when nothing on the
-server recorded them.
+Without this function, client metrics stay at the site. In 2.9, FedAvg-style
+recipes, external-process scripts, and Flower jobs sent metrics to the server
+even when nothing there recorded them. Metrics now leave a site only through a
+``ConvertToFedEvent`` client component, which this function adds.
 
-``BaseFedJob`` and its subclasses, such as ``FedAvgJob``, changed in the same way.
-They now send these metrics only if you pass ``analytics_receiver`` or
-``convert_to_fed_event`` to ``BaseFedJob``. If you add a tracking receiver with
-``to_server()`` instead, also add the sender to each client target:
+If your job adds a tracking receiver to the server itself, add that component to
+each client target too. Otherwise the receiver gets no metrics:
 
 .. code-block:: python
 
    job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), "site-1", id="event_to_fed")
 
+``BaseFedJob`` adds it for you if you pass ``analytics_receiver``.
+
+This also affects jobs exported with 2.9 that use ``ClientAPIExecutor`` in
+``external_process`` or ``attach`` mode with a tracking receiver on the server.
+Export them again with 2.10, or add the component to ``config_fed_client.json``
+if it is missing.
+
 To record metrics at each site instead, do not call this function. Export the
 job and add a receiver to each client configuration, as described in
-:ref:`streaming_metrics_to_clients`. This works only for in-process training
-scripts. External-process scripts always send their metrics to the server.
+:ref:`streaming_metrics_to_clients`. This now works for external-process scripts
+too.
 
 XGBoost Deprecation
 -------------------

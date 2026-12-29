@@ -21,7 +21,6 @@ are handled by the trainer-side Client API.
 import math
 from typing import Optional
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DXO
 from nvflare.apis.event_type import EventType
 from nvflare.apis.executor import Executor
@@ -35,7 +34,6 @@ from nvflare.apis.utils.task_utils import contains_lazy_download_ref, materializ
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
 from nvflare.app_common.utils.task_result_utils import requires_materialized_task_result
-from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
 from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
 from nvflare.client.converter_utils import validate_format_pair
 from nvflare.fuel.utils.fobs import FOBSContextKey
@@ -53,7 +51,6 @@ class ExecutionMode:
 
 ALL_EXECUTION_MODES = (ExecutionMode.IN_PROCESS, ExecutionMode.EXTERNAL_PROCESS, ExecutionMode.ATTACH)
 
-FED_ANALYTIC_EVENT_TYPE = FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE
 
 # Shared by constructor defaults and wrong-mode override checks.
 _DEFAULT_LAUNCH_ONCE = True
@@ -321,9 +318,6 @@ class ClientAPIExecutor(Executor):
 
         self._backend: Optional[ClientAPIBackendSpec] = None
 
-        # False uses the local event path; Cell backends enable direct federation events as needed.
-        self._analytics_fire_fed_event: bool = False
-
     @property
     def execution_mode(self) -> str:
         """Read-only view of the configured mode, for validation and diagnostics."""
@@ -420,33 +414,13 @@ class ClientAPIExecutor(Executor):
             raise TypeError(f"materialized Client API result must be Shareable but got {type(materialized)}")
         return materialized
 
-    def set_analytics_fire_fed_event(self, enabled: bool) -> None:
-        """Select direct federation events instead of the local ConvertToFedEvent path."""
-        self._analytics_fire_fed_event = bool(enabled)
-
     def fire_log_analytics(self, fl_ctx: FLContext, dxo: DXO) -> None:
-        """Emit trainer LOG data through the configured analytics path.
+        """Fire trainer LOG data as a local ``analytix_log_stats`` event.
 
-        The local path fires ``analytix_log_stats`` and ConvertToFedEvent prefixes it to
-        ``fed.analytix_log_stats``. The direct path must fire that prefixed name itself or
-        server-side consumers will miss the event.
+        The data leaves the site only when the client also has a ConvertToFedEvent component, which
+        experiment tracking adds.
         """
-        if self._analytics_fire_fed_event:
-            send_analytic_dxo(
-                self,
-                dxo=dxo,
-                fl_ctx=fl_ctx,
-                event_type=FED_ANALYTIC_EVENT_TYPE,
-                fire_fed_event=True,
-            )
-        else:
-            send_analytic_dxo(
-                self,
-                dxo=dxo,
-                fl_ctx=fl_ctx,
-                event_type=ANALYTIC_EVENT_TYPE,
-                fire_fed_event=False,
-            )
+        send_analytic_dxo(self, dxo=dxo, fl_ctx=fl_ctx)
 
     @staticmethod
     def _normalize_optional_str(value: Optional[str]) -> Optional[str]:

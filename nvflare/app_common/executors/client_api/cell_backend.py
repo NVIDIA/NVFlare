@@ -139,7 +139,6 @@ class CellBackendBase(ClientAPIBackendSpec):
 
         self._register_common_protocol_cbs()
         register_framework_decomposers(context.params_exchange_format, context.server_expected_format, self.logger)
-        context.executor.set_analytics_fire_fed_event(True)
 
     def _get_site_auth_value(self, key: str) -> str:
         value = get_scope_property(scope_name=self._site_name, key=key)
