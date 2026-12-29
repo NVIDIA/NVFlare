@@ -110,7 +110,9 @@ server.
 Without this function, client metrics stay at the site. In 2.9, FedAvg-style
 recipes, external-process scripts, and Flower jobs sent metrics to the server
 even when nothing there recorded them. Metrics now leave a site only through a
-``ConvertToFedEvent`` client component, which this function adds.
+``ConvertToFedEvent`` client component, which this function adds. The
+histogram-based XGBoost recipes still include that component and a TensorBoard
+receiver by default.
 
 If your job adds a tracking receiver to the server itself, add that component to
 each client target too. Otherwise the receiver gets no metrics:
