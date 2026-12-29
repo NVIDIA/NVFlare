@@ -651,6 +651,34 @@ def test_initial_checkpoint_is_not_advertised_when_training_overwrites_it(tmp_pa
     assert not (inventory["FL_global_model.pt"].props or {}).get("source")
 
 
+def test_initial_checkpoint_is_not_advertised_when_the_paths_differ_only_in_case(
+    tmp_path, model_audit_records, monkeypatch
+):
+    """On a case-insensitive filesystem the two spellings are one file, which path strings alone miss."""
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "fl_global_model.pt"
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    output = tmp_path / "FL_global_model.pt"
+    if not output.exists():
+        pytest.skip("filesystem is case-sensitive")
+    if os.path.realpath(source) == os.path.realpath(output):
+        # this platform canonicalises the case inside realpath; macOS keeps the spelling it was given,
+        # which is what makes the two path strings differ there
+        monkeypatch.setattr(os.path, "realpath", os.path.abspath)
+
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(source), load_device="cpu")
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    inventory = persistor.get_model_inventory(ctx)
+    assert list(inventory) == ["FL_global_model.pt"]
+    assert not (inventory["FL_global_model.pt"].props or {}).get("source")
+
+
 def _dispatched_checkpoints(tmp_path, requested, monkeypatch, model_audit_records):
     torch = pytest.importorskip("torch")
     from nvflare.apis.event_type import EventType

@@ -38,6 +38,14 @@ from nvflare.fuel.sec import model_audit
 from nvflare.fuel.utils import fobs
 
 
+def _same_file(first: str, second: str) -> bool:
+    # a training output may not exist yet, so fall back to the canonical path when samefile cannot answer
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return os.path.realpath(first) == os.path.realpath(second)
+
+
 class PTFileModelPersistor(ModelPersistor):
     def __init__(
         self,
@@ -446,12 +454,12 @@ class PTFileModelPersistor(ModelPersistor):
         # A source that resolves to a training output path is overwritten in place by the
         # first save, so it must not be advertised as the initial checkpoint.
         source = self._resolve_source_checkpoint(fl_ctx)
-        trained_paths = {
+        trained_paths = [
             path
             for path in (getattr(self, "_ckpt_save_path", None), getattr(self, "_best_ckpt_save_path", None))
             if path
-        }
-        if source and os.path.exists(source) and os.path.realpath(source) not in trained_paths:
+        ]
+        if source and os.path.exists(source) and not any(_same_file(source, path) for path in trained_paths):
             _, tail = os.path.split(source)
             # Trained outputs own their configured filenames even before they exist, so the
             # initial checkpoint keeps its basename unless that is one of them; the prefix is
