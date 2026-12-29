@@ -12,19 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import Dict
 from unittest.mock import Mock, patch
 
 import numpy as np
 
+from nvflare.apis.client import Client
+from nvflare.apis.controller_spec import ClientTask
 from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.shareable import ReturnCode
+from nvflare.apis.shareable import ReturnCode, Shareable
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.aggregators.assembler import Assembler
 from nvflare.app_common.aggregators.collect_and_assemble_model_aggregator import CollectAndAssembleModelAggregator
 from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.app_common.widgets.metrics_artifact_writer import MetricsArtifactWriter
+from nvflare.app_common.workflows.fedavg import FedAvg
 
 
 class MockAssembler(Assembler):
@@ -127,7 +135,7 @@ class TestAcceptModel:
             meta={"client_name": "site-1"},
         )
 
-        self.aggregator.accept_model(model)
+        assert self.aggregator.accept_model(model) is True
 
         # Verify assembler was initialized
         assert self.aggregator.assembler is not None
@@ -185,8 +193,8 @@ class TestAcceptModel:
             meta={"client_name": "site-1"},  # Same client
         )
 
-        self.aggregator.accept_model(model1)
-        self.aggregator.accept_model(model2)
+        assert self.aggregator.accept_model(model1) is True
+        assert self.aggregator.accept_model(model2) is False
 
         # Only first contribution should be accepted
         assert len(self.mock_assembler.collection) == 1
@@ -204,26 +212,25 @@ class TestAcceptModel:
         )
 
         # Manually set return code in the model's shareable representation
-        from nvflare.app_common.utils.fl_model_utils import FLModelUtils
-
         shareable = FLModelUtils.to_shareable(model)
         shareable.set_return_code(ReturnCode.ERROR)
 
-        # For this test, we need to patch the conversion
-        with patch("nvflare.app_common.utils.fl_model_utils.FLModelUtils.to_shareable") as mock_to_shareable:
-            mock_to_shareable.return_value = shareable
-            self.aggregator.accept_model(model)
+        with patch.object(FLModelUtils, "to_shareable", return_value=shareable):
+            assert self.aggregator.accept_model(model) is False
 
         # Model should not be added to collection
         assert len(self.mock_assembler.collection) == 0
 
+    def test_accept_model_invalid_dxo(self):
+        model = FLModel(params={"weight": 1.0}, meta={"client_name": "site-1"})
+        with patch.object(FLModelUtils, "to_shareable", return_value=Shareable()):
+            assert self.aggregator.accept_model(model) is False
+        assert not self.mock_assembler.collection
+
     def test_accept_model_wrong_data_kind(self):
         """Test that models with wrong data kind are rejected."""
-        # Create assembler expecting a specific data kind
-        assembler_expecting_collection = MockAssembler(data_kind=DataKind.COLLECTION)
-        self.aggregator.assembler = assembler_expecting_collection
-
-        # Create model with WEIGHTS data kind (wrong for this assembler)
+        assembler = MockAssembler(data_kind=DataKind.COLLECTION)
+        self.aggregator.assembler = assembler
         model = FLModel(
             params={"weight": np.array([1.0, 2.0])},
             params_type=ParamsType.FULL,
@@ -231,15 +238,8 @@ class TestAcceptModel:
             meta={"client_name": "site-1"},
         )
 
-        # Patch from_shareable to return DXO with WEIGHTS data kind
-        with patch("nvflare.apis.dxo.from_shareable") as mock_from_shareable:
-            mock_dxo = DXO(data_kind=DataKind.WEIGHTS, data={"weight": np.array([1.0, 2.0])})
-            mock_from_shareable.return_value = mock_dxo
-
-            self.aggregator.accept_model(model)
-
-        # Model should not be added to collection (wrong data kind)
-        assert len(assembler_expecting_collection.collection) == 0
+        assert self.aggregator.accept_model(model) is False
+        assert not assembler.collection
 
     def test_accept_model_wrong_round(self):
         """Test that models from wrong round are rejected."""
@@ -254,7 +254,7 @@ class TestAcceptModel:
             meta={"client_name": "site-1"},
         )
 
-        self.aggregator.accept_model(model)
+        assert self.aggregator.accept_model(model) is False
 
         # Model should not be added to collection
         assert len(self.mock_assembler.collection) == 0
@@ -268,7 +268,7 @@ class TestAcceptModel:
             meta={"client_name": "site-1"},
         )
 
-        self.aggregator.accept_model(model)
+        assert self.aggregator.accept_model(model) is True
 
         # Model should be accepted
         assert len(self.mock_assembler.collection) == 1
@@ -359,6 +359,42 @@ class TestAggregateModel:
             "metric_source": "client_reported_flmodel_metrics",
             "use_contribution_sites": True,
         }
+
+    def test_fedavg_records_only_accepted_site_metrics(self, tmp_path):
+        self.aggregator.record_site_metrics = True
+        engine = self.fl_ctx.get_engine()
+        engine.get_workspace.return_value.get_run_dir.return_value = str(tmp_path)
+        engine.fire_event.side_effect = MetricsArtifactWriter().handle_event
+        controller = FedAvg(num_clients=2, aggregator=self.aggregator)
+        controller.current_round = 0
+        task = controller._prepare_task(
+            FLModel(params={"weight": 0.0}, current_round=0),
+            AppConstants.TASK_TRAIN,
+            0,
+            controller._aggregate_one_result,
+        )
+        for site, kind, score in [("site-1", ParamsType.FULL, 0.7), ("site-2", ParamsType.DIFF, 0.9)]:
+            update = FLModel(
+                params={"weight": 1.0},
+                params_type=kind,
+                metrics={"homogeneity": score},
+                current_round=0,
+                meta={FLMetaKey.SITE_NAME: site},
+            )
+            client_task = ClientTask(Client(site, "token"), task)
+            client_task.result = FLModelUtils.to_shareable(update)
+            controller._process_result(client_task, self.fl_ctx)
+
+        result = controller._get_aggregated_result()
+        controller.fire_event_with_data(
+            AppEventType.AFTER_AGGREGATION, self.fl_ctx, AppConstants.AGGREGATION_RESULT, result
+        )
+        record = json.loads((tmp_path / "metrics" / "round_metrics.jsonl").read_text())
+        assert list(self.mock_assembler.collection) == ["site-1"]
+        assert [(s["name"], s["metrics"]) for s in record["sites"]] == [
+            ("site-1", [{"name": "homogeneity", "value": 0.7}])
+        ]
+        assert result.meta["nr_aggregated"] == 1
 
     def test_aggregate_model_multiple_clients(self):
         """Test aggregation with multiple clients (averaging)."""
