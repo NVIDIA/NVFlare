@@ -449,15 +449,19 @@ class StatsPoolManager:
         return p
 
     @classmethod
+    def _pool_key(cls, name: str) -> str:
+        # registration lowercases the base name and keeps the scope as given
+        base, sep, scope = name.partition("@")
+        return f"{base.lower()}{sep}{scope}"
+
+    @classmethod
     def get_pool(cls, name: str):
-        name = name.lower()
-        return cls.pools.get(name)
+        return cls.pools.get(cls._pool_key(name))
 
     @classmethod
     def delete_pool(cls, name: str):
         with cls.lock:
-            name = name.lower()
-            return cls.pools.pop(name, None)
+            return cls.pools.pop(cls._pool_key(name), None)
 
     @classmethod
     def get_table(cls):
