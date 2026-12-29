@@ -34,22 +34,44 @@ _SVT_PRIVACY_ACCOUNTANT = "svt_privacy_accountant"
 
 
 def _finite_real(value):
-    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, Real) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _validate_finite_positive(name, value):
-    if not _finite_real(value) or value <= 0:
-        raise ValueError(f"{name} must be finite and > 0.")
-    return float(value)
+    message = f"{name} must be finite and > 0."
+    if not isinstance(value, Real) or isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        converted = float(value)
+    except OverflowError:
+        raise ValueError(message) from None
+    if not math.isfinite(converted) or converted <= 0:
+        raise ValueError(message)
+    return converted
 
 
 def _validate_derived_finite_positive(name, value):
     # Finite inputs can still overflow to inf or underflow to 0.0 when a
     # budget or noise scale is derived from them. Either outcome silently
     # removes the noise, so refuse before sampling instead.
-    if not _finite_real(value) or value <= 0:
-        raise ValueError(f"derived {name} must be finite and > 0; check the privacy parameters for overflow.")
-    return float(value)
+    message = (
+        f"derived {name} must be finite and > 0. "
+        "Check the privacy parameters for overflow."
+    )
+    if not isinstance(value, Real) or isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        converted = float(value)
+    except OverflowError:
+        raise ValueError(message) from None
+    if not math.isfinite(converted) or converted <= 0:
+        raise ValueError(message)
+    return converted
 
 
 def _parameter_array(name, parameter):
