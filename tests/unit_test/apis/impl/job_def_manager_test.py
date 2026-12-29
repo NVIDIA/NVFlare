@@ -301,24 +301,28 @@ def filesystem_job_scan(tmp_path, monkeypatch):
     return manager, store, bad, good
 
 
+# What an admin listing does with the damaged record.
+_FAILS, _OMITS, _LISTS = "fails", "omits", "lists"
+
+
 @pytest.mark.parametrize(
-    "corrupt_meta",
+    "corrupt_meta, listing",
     [
-        "{not json",
-        "[1]",
-        "[]",
-        "123",
-        "null",
-        "{}",
-        json.dumps("not a literal"),
-        json.dumps({"status": RunStatus.SUBMITTED.value}),
-        json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": ""}),
-        json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": []}),
-        json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": "other-job"}),
-        json.dumps({"status": RunStatus.FINISHED_COMPLETED.value, "job_id": "other-job"}),
+        ("{not json", _FAILS),
+        ("[1]", _FAILS),
+        ("[]", _OMITS),
+        ("123", _FAILS),
+        ("null", _OMITS),
+        ("{}", _OMITS),
+        (json.dumps("not a literal"), _FAILS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value}), _LISTS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": ""}), _LISTS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": []}), _LISTS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": "other-job"}), _LISTS),
+        (json.dumps({"status": RunStatus.FINISHED_COMPLETED.value, "job_id": "other-job"}), _LISTS),
     ],
 )
-def test_real_storage_corrupt_job_does_not_hide_healthy_job(tmp_path, filesystem_job_scan, corrupt_meta):
+def test_real_storage_corrupt_job_does_not_hide_healthy_job(tmp_path, filesystem_job_scan, corrupt_meta, listing):
     manager, store, bad, good = filesystem_job_scan
     (tmp_path / "jobs" / bad / "meta").write_text(corrupt_meta)
 
@@ -326,14 +330,21 @@ def test_real_storage_corrupt_job_does_not_hide_healthy_job(tmp_path, filesystem
         assert [job.job_id for job in manager.get_jobs_to_schedule(FLContext())] == [good]
     manager.log_warning.assert_called_once()
     assert not (tmp_path / "jobs" / bad / "scheduled").exists()
-    # Admin callers must see the corruption rather than an apparently complete list.
-    for listing in (
+    # Unreadable metadata fails an admin listing. A readable record with a wrong job ID must not:
+    # administrators need the listing to find it.
+    statuses = [RunStatus.SUBMITTED, RunStatus.FINISHED_COMPLETED]
+    for list_jobs in (
         lambda: manager.get_all_jobs(FLContext()),
-        lambda: manager.get_jobs_by_status(RunStatus.SUBMITTED, FLContext()),
+        lambda: manager.get_jobs_by_status(statuses, FLContext()),
         lambda: manager.get_jobs_waiting_for_review("reviewer", FLContext()),
     ):
-        with pytest.raises((ValueError, SyntaxError)):
-            listing()
+        if listing == _FAILS:
+            with pytest.raises((ValueError, SyntaxError, AttributeError)):
+                list_jobs()
+        else:
+            jobs = list_jobs()
+            assert good in [job.job_id for job in jobs]
+            assert len(jobs) == (2 if listing == _LISTS else 1)
 
 
 @pytest.mark.parametrize("failure", [StorageException("read denied"), OSError("tag denied")])

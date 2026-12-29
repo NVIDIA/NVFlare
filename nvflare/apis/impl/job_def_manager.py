@@ -556,11 +556,14 @@ class SimpleJobDefManager(JobDefManagerSpec):
             )
 
     def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_unreadable: bool = False):
-        """Isolate per-job failures during scheduling; admin listings remain strict.
+        """Isolate per-job failures during scheduling; admin listings propagate read errors.
 
         Reading, decoding, converting and tagging metadata are all inside the
         per-job guard. A failed job is retried on later scans, with at most one
         warning per minute. Store-wide listing failures still propagate.
+
+        Only scheduling requires the stored job ID to match the storage URI. An
+        admin listing must still show such a record, not fail because of it.
         """
         store = self._get_job_store(fl_ctx)
         obj_uris = store.list_objects(self.uri_root, without_tag=skip_tag)
@@ -571,11 +574,13 @@ class SimpleJobDefManager(JobDefManagerSpec):
             try:
                 job_uri = self.job_uri(jid)
                 meta = store.get_meta(job_uri)
-                if not isinstance(meta, dict) or not meta:
-                    raise ValueError("job metadata must be a nonempty dictionary")
-                stored_jid = meta.get(JobMetaKey.JOB_ID.value)
-                if not isinstance(stored_jid, str) or stored_jid != jid:
-                    raise ValueError("metadata job_id must match the job ID in the storage URI")
+                if skip_unreadable:
+                    if not isinstance(meta, dict) or not meta:
+                        raise ValueError("job metadata must be a nonempty dictionary")
+                    if meta.get(JobMetaKey.JOB_ID.value) != jid:
+                        raise ValueError("metadata job_id must match the job ID in the storage URI")
+                elif not meta:
+                    continue
                 if not job_filter.filter_job(JobInfo(meta, jid, job_uri)):
                     break
             except Exception as error:
