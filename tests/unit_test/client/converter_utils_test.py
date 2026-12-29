@@ -135,3 +135,19 @@ def test_pytorch_exchange_converts_numpy_values_from_custom_aggregators():
     torch.testing.assert_close(params["array"], torch.tensor([2.0]))
     assert isinstance(params["scalar"], torch.Tensor) and params["scalar"].item() == 2
     assert params["tensor"] is tensor
+
+
+def test_pytorch_exchange_normalizes_batchnorm_scalar_from_numpy_aggregation():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.BatchNorm1d(2)
+    aggregated = {
+        key: np.median(np.stack([value.numpy(), value.numpy()]), axis=0) for key, value in model.state_dict().items()
+    }
+    assert isinstance(aggregated["num_batches_tracked"], np.generic)
+    params = convert_params(aggregated, ExchangeFormat.PYTORCH, ExchangeFormat.PYTORCH, {})
+    model.load_state_dict(params)
+    assert isinstance(params["num_batches_tracked"], torch.Tensor)
+    assert params["weight"].data_ptr() == aggregated["weight"].ctypes.data
+    scalar_only = convert_params({"count": np.int64(2)}, ExchangeFormat.PYTORCH, ExchangeFormat.PYTORCH, {})
+    assert isinstance(scalar_only["count"], torch.Tensor)
+    assert scalar_only["count"].item() == 2

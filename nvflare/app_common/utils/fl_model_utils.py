@@ -108,11 +108,16 @@ def restore_batch_counts(global_params, params):
 
 
 def add_weight_diff(name, weight, diff):
-    """Add an update, keeping a NumPy weight in NumPy when the client sent a tensor."""
+    """Add an update in the existing weight's NumPy or tensor representation."""
     if isinstance(weight, (np.ndarray, np.generic)) and callable(getattr(diff, "detach", None)):
         diff = diff.detach().cpu()
         # NumPy has no bfloat16 dtype.
         diff = (diff.float() if str(diff.dtype) == "torch.bfloat16" else diff).numpy()
+    elif isinstance(diff, (np.ndarray, np.generic)):
+        # Tensor weights imply torch is loaded; preserve shared NumPy storage when possible.
+        torch = sys.modules.get("torch")
+        if torch is not None and isinstance(weight, torch.Tensor):
+            diff = torch.as_tensor(diff, device=weight.device)
     return restore_batch_count(name, weight, weight + diff, diff)
 
 

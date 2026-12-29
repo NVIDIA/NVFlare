@@ -135,3 +135,23 @@ def test_tensor_diff_updates_numpy_weights(dtype):
 
     assert isinstance(updated, np.ndarray)
     np.testing.assert_array_equal(updated, np.array([1.5], dtype=np.float32))
+
+
+@pytest.mark.parametrize("numpy_base", [False, True])
+@pytest.mark.parametrize("bfloat16", [False, True])
+def test_difference_updates_accept_other_representation_without_mutating_inputs(numpy_base, bfloat16):
+    import numpy as np
+
+    torch = pytest.importorskip("torch")
+    dtype = torch.bfloat16 if bfloat16 else torch.float32
+    array = np.array([1.0, 2.0], dtype=np.float32)
+    tensor = torch.tensor([1.0, 2.0], dtype=dtype)
+    base, delta = (array, tensor) if numpy_base else (tensor, array)
+    model = FLModel(params={"w": base})
+    updated = FLModelUtils.update_model(model, FLModel(params={"w": delta}, params_type=ParamsType.DIFF))
+    assert isinstance(updated.params["w"], np.ndarray if numpy_base else torch.Tensor)
+    np.testing.assert_array_equal(
+        updated.params["w"].float().numpy() if not numpy_base else updated.params["w"], [2.0, 4.0]
+    )
+    np.testing.assert_array_equal(array, [1.0, 2.0])
+    torch.testing.assert_close(tensor, torch.tensor([1.0, 2.0], dtype=dtype))

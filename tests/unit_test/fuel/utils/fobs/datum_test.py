@@ -151,3 +151,65 @@ def test_tensor_handler_loads_when_first_needed():
         fobs_impl._decomposers.pop("torch.Tensor", None)
         assert isinstance(fobs_impl.get_dot_handler(dots.TENSOR_DOWNLOAD), TensorDecomposer)
         assert fobs_impl.get_dot_handler(-1) is None
+
+
+def test_native_tensor_decoder_loads_when_first_needed(isolated_fobs):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+
+    fobs.register(TensorDecomposer)
+    original = torch.tensor([1.0, 2.0], dtype=torch.bfloat16)
+    wire = fobs.serialize({"w": original}, DatumManager())
+    fobs_impl._decomposers.pop("torch.Tensor")
+    fobs_impl._dot_handlers.clear()
+    restored = fobs.deserialize(wire, DatumManager())
+    torch.testing.assert_close(restored["w"], original)
+
+
+@pytest.mark.parametrize(
+    "type_name,decomposer_name",
+    [
+        ("torch.Tensor", "untrusted.TensorDecomposer"),
+        ("untrusted.Tensor", "nvflare.app_opt.pt.decomposers.TensorDecomposer"),
+    ],
+)
+def test_tensor_decoder_does_not_trust_arbitrary_wire_types(isolated_fobs, type_name, decomposer_name):
+    wire = fobs.serialize(
+        {fobs_impl.FOBS_TYPE: type_name, fobs_impl.FOBS_DECOMPOSER: decomposer_name, fobs_impl.FOBS_DATA: {}},
+        DatumManager(),
+    )
+    with pytest.raises(ValueError, match="must be registered|not allowed"):
+        fobs.deserialize(wire, DatumManager())
+
+
+def test_concurrent_first_tensor_lookups_wait_for_complete_registration(isolated_fobs, monkeypatch):
+    import threading
+
+    pytest.importorskip("torch")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.fuel.utils.fobs import dots
+    from tests.timing_utils import ObservedLock, ThreadGroup
+
+    entered = threading.Event()
+    release = threading.Event()
+    lock = ObservedLock(threading.RLock())
+    monkeypatch.setattr(fobs_impl, "_registry_lock", lock)
+    original = TensorDecomposer.supported_aliases
+
+    def pause_registration(self):
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("registration gate was not released")
+        return original(self)
+
+    monkeypatch.setattr(TensorDecomposer, "supported_aliases", pause_registration)
+    handlers = []
+    with ThreadGroup(release) as threads:
+        threads.start(lambda: handlers.append(fobs.get_dot_handler(dots.TENSOR_DOWNLOAD)))
+        assert entered.wait(10)
+        threads.start(lambda: handlers.append(fobs.get_dot_handler(dots.TENSOR_DOWNLOAD)))
+        assert lock.blocked.wait(10), "second lookup did not wait for registration"
+        release.set()
+    assert len(handlers) == 2
+    assert isinstance(handlers[0], TensorDecomposer)
+    assert handlers[1] is handlers[0]

@@ -24,7 +24,7 @@ import torch
 
 from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
-from nvflare.client.config import ExchangeFormat
+from nvflare.client.config import ExchangeFormat, TransferType
 from nvflare.recipe import add_final_global_evaluation, set_per_site_config
 from tests.integration_test.src.utils import stop_site_processes
 
@@ -36,20 +36,30 @@ import torch
 import nvflare.client as flare
 
 flare.init()
-net = torch.nn.Linear(2, 1)
+net = torch.nn.Sequential(torch.nn.Linear(2, 1), torch.nn.BatchNorm1d(1))
 while flare.is_running():
     model = flare.receive()
     net.load_state_dict(model.params)
     if flare.is_evaluate():
-        flare.send(flare.FLModel(metrics={"weight": net.weight.mean().item()}))
+        flare.send(flare.FLModel(metrics={"weight": net[0].weight.mean().item()}))
     else:
         step = 1 if flare.get_site_name() == "site-1" else 3
         flare.send(flare.FLModel(params={k: v + step for k, v in net.state_dict().items()}, metrics={"accuracy": 0.5}))
 """
 
 
-@pytest.mark.parametrize("exchange_format", [ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY])
-def test_numpy_aggregate_reaches_pytorch_trainers(tmp_path, monkeypatch, single_threaded_torch, exchange_format):
+@pytest.mark.parametrize(
+    "exchange_format,transfer_type,numpy_source,inline",
+    [
+        (ExchangeFormat.PYTORCH, TransferType.FULL, False, False),
+        (ExchangeFormat.NUMPY, TransferType.FULL, False, False),
+        (ExchangeFormat.PYTORCH, TransferType.DIFF, True, False),
+        (ExchangeFormat.NUMPY, TransferType.DIFF, False, True),
+    ],
+)
+def test_numpy_aggregate_reaches_pytorch_trainers(
+    tmp_path, monkeypatch, single_threaded_torch, exchange_format, transfer_type, numpy_source, inline
+):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(ROOT), os.environ.get("PYTHONPATH", ""))))
@@ -61,16 +71,23 @@ def test_numpy_aggregate_reaches_pytorch_trainers(tmp_path, monkeypatch, single_
 
     (tmp_path / "train.py").write_text(TRAIN)
     checkpoint = tmp_path / "initial.pt"
-    torch.save({"weight": torch.zeros(1, 2), "bias": torch.zeros(1)}, checkpoint)
+    model = torch.nn.Sequential(torch.nn.Linear(2, 1), torch.nn.BatchNorm1d(1))
+    torch.save({key: torch.zeros_like(value) for key, value in model.state_dict().items()}, checkpoint)
     recipe = FedAvgRecipe(
         name="exchange",
-        model_persistor=PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint)),
+        model_persistor=PTFileModelPersistor(
+            source_ckpt_file_full_name=str(checkpoint), allow_numpy_conversion=numpy_source
+        ),
         train_script="train.py",
         min_clients=2,
         num_rounds=2,
-        aggregator=module.MedianAggregator(),
+        # The NumPy-source case must exercise native tensor differences from the default aggregator.
+        aggregator=None if numpy_source else module.MedianAggregator(),
         server_expected_format=exchange_format,
+        params_transfer_type=transfer_type,
     )
+    if inline:
+        recipe.add_server_config({"tensor_download_chunk_size": 0})
     set_per_site_config(
         recipe,
         {
@@ -104,7 +121,8 @@ def test_numpy_aggregate_reaches_pytorch_trainers(tmp_path, monkeypatch, single_
 
     run = workspace / "server" / "simulate_job"
     state = torch.load(run / "app_server" / "FL_global_model.pt", weights_only=True)["model"]
-    torch.testing.assert_close(state["weight"], torch.full((1, 2), 4.0))
+    torch.testing.assert_close(state["0.weight"], torch.full((1, 2), 4.0))
+    assert state["1.num_batches_tracked"].item() == 4
     results = json.loads((run / "cross_site_val" / "cross_val_results.json").read_text())
     for site in ("site-1", "site-2"):
         assert results[site]["SRV_FL_global_model.pt"]["weight"] == 4.0
