@@ -205,17 +205,24 @@ module relies on those hooks to release resources.
 Check for an empty training DataLoader or ``limit_train_batches=0`` before retrying. In fit-per-round
 mode, also check that ``max_steps`` and ``max_epochs`` allow another round. A skipped fit sends no
 result, so retrying it unchanged inside ``while flare.is_running()`` cannot advance the round.
-With data available, step mode lets the server drive training even when ``max_steps=0`` or
-``max_epochs=0``. If an iterable loader has no known length and an empty epoch would repeat
-indefinitely, training stops after that epoch. This also applies when ``training_step`` fetches
-its own batches from ``dataloader_iter``.
+With data available, step mode lets the server drive training even when the trainer has already
+reached ``max_steps`` or ``max_epochs``. This includes a zero limit and an empty first epoch
+that used up ``max_epochs=1`` without taking a step.
 
-* If the round processed no batches or optimizer steps, correct the loader and retry. In
-  fit-per-round mode, the default ``restore_state=True`` preserves optimizer and scheduler state.
-* If training ran out of data partway through a round, the callback blocks another ``fit()``.
-  Reloading the global model alone would leave local training state ahead of the weights.
-  Restart the client with a fresh trainer and callback using the state from the last completed
-  round, or the initial state if the first round failed.
+If an iterable loader has no known length and an empty epoch would repeat indefinitely, training
+stops after that epoch. This also applies when ``training_step`` fetches its own batches from
+``dataloader_iter``. Correct the loader before retrying.
+
+* **Fit per round** allows a retry if the current round completed no batches and took no optimizer
+  steps. The default ``restore_state=True`` preserves optimizer and scheduler state from prior rounds.
+* **Step sync** allows a retry only if the entire ``fit()`` completed no batches and took no optimizer
+  steps. Even if the loader ran out between rounds, another ``fit()`` would reset the optimizer and
+  scheduler after the previous round.
+
+After progress in the failed fit, the callback blocks another ``fit()``. Restart the client with a
+fresh trainer and callback using the state from the last completed round, or the initial state if
+the first round failed. Lightning's ``ddp_spawn`` strategy requires a new trainer even after an
+empty fit because it permits only one ``fit()`` per trainer.
 
 The two kinds of validation differ:
 

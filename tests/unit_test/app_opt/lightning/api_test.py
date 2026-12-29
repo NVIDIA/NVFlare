@@ -1972,9 +1972,31 @@ class _IteratorNet(TinyLightningNet):
         return super().training_step(batch, batch_idx)
 
 
-@pytest.mark.parametrize("steps", [1, 2, 3])
-@pytest.mark.parametrize("sync_interval", [None, 4])
-def test_exhaustion_partway_through_a_round_requires_restart(steps, sync_interval):
+@pytest.mark.parametrize("limits", [{"max_epochs": 1}, {"max_epochs": 2}, {"max_steps": 4}])
+def test_step_sync_can_retry_after_an_empty_first_epoch(limits):
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(callbacks=[_EpochGuard()], **limits)
+        lightning_patch(trainer, sync_every_n_steps=4)
+        module = RecordingNet()
+        with pytest.raises(RuntimeError, match="DataLoader yielded no batches"):
+            trainer.fit(module, train_dataloaders=DataLoader(_EmptyStream()))
+        assert trainer.current_epoch == 1
+        assert trainer.global_step == 0
+        assert fake.events == ["receive"]
+        trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert fake.steps() == [4]
+    assert trainer.global_step == 4
+    for name, value in limits.items():
+        assert getattr(trainer, name) == value
+
+
+@pytest.mark.parametrize(
+    "sync_interval,steps",
+    [(None, 1), (None, 2), (None, 3), (4, 1), (4, 2), (4, 3), pytest.param(4, 4, id="between-rounds")],
+)
+def test_exhaustion_after_progress_in_a_fit_requires_restart(sync_interval, steps):
     class Once(torch.utils.data.IterableDataset):
         def __init__(self):
             self.samples = iter(_loader(steps).dataset)
@@ -1987,18 +2009,21 @@ def test_exhaustion_partway_through_a_round_requires_restart(steps, sync_interva
             if trainer.current_epoch > 1:
                 pytest.fail("Trainer repeated the empty epoch")
 
-    fake = _FakeFlare(_train_tasks(1))
+    fake = _FakeFlare(_train_tasks(2))
     with _flare(fake):
         trainer = _pl_trainer(max_steps=4, callbacks=[Guard()])
         lightning_patch(trainer, sync_every_n_steps=sync_interval)
         module = RecordingNet()
-        with pytest.raises(RuntimeError, match="Restart.*partial"):
+        with pytest.raises(RuntimeError, match="Restart"):
             trainer.fit(module, train_dataloaders=DataLoader(Once()))
         assert trainer.global_step == steps
-        with pytest.raises(RuntimeError, match="Restart.*partial"):
+        assert fake.steps() == ([4] if steps == 4 else [])
+        events = ["receive", "send", "receive"] if steps == 4 else ["receive"]
+        assert fake.events == events
+        with pytest.raises(RuntimeError, match="Restart"):
             trainer.fit(module, train_dataloaders=_loader(4))
 
-    assert fake.events == ["receive"]
+    assert fake.events == events
     assert len(module.seen) == steps
 
 

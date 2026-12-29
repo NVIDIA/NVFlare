@@ -58,8 +58,9 @@ def patch(
     If Lightning skips the training loop or an unbounded fit completes an empty
     epoch, the patched ``fit()`` raises ``RuntimeError`` after Lightning finishes
     cleanup. Check the training loader, ``limit_train_batches`` and the per-round
-    training budget before retrying. If data ran out after the round made progress,
-    restart from the last completed round with a fresh trainer and callback.
+    training budget before retrying. If data ran out after any progress in this
+    ``fit()``, restart from the last completed round with a fresh trainer and
+    callback. In step sync this includes progress in earlier rounds of the same fit.
 
     Args:
         trainer: the PyTorch Lightning trainer.
@@ -241,7 +242,7 @@ class _FLCallbackBase(Callback):
         self._restart_error = None
         self._trainer_limits = None
         self._empty_epoch = False
-        self._round_has_batches = False
+        self._fit_has_batches = False
         self._training_round_started = False
         self._round_start_global_step = None
 
@@ -252,6 +253,8 @@ class _FLCallbackBase(Callback):
             raise RuntimeError(self._restart_error)
 
     def on_fit_start(self, trainer, pl_module):
+        # A fit spans one round by default, but can span many rounds in step sync.
+        self._fit_has_batches = False
         # Only on_train_start confirms that Lightning entered the training loop.
         self._fit_error = (
             "Lightning skipped training before NVFlare could complete a round. "
@@ -297,7 +300,6 @@ class _FLCallbackBase(Callback):
         clear()
 
     def _start_round(self, trainer, pl_module, input_model):
-        self._round_has_batches = False
         self._round_start_global_step = trainer.global_step
         self._algorithm_handler_manager.start_round(trainer=trainer, pl_module=pl_module, input_model=input_model)
         self._training_round_started = True
@@ -312,7 +314,7 @@ class _FLCallbackBase(Callback):
         # With training_step(dataloader_iter), batch start precedes the first next() call.
         if batch is not None:
             self._empty_epoch = False
-            self._round_has_batches = True
+            self._fit_has_batches = True
         self._algorithm_handler_manager.after_train_batch(pl_module)
 
     def on_train_epoch_end(self, trainer, pl_module):
@@ -324,14 +326,14 @@ class _FLCallbackBase(Callback):
             trainer.should_stop = True
             self._save_trainer_limits(trainer)
             trainer.fit_loop.max_epochs = trainer.current_epoch + 1
+            # A new fit would also lose optimizer and scheduler state between step-sync rounds.
+            if self._fit_has_batches or (self._training_round_started and self._get_round_num_steps(trainer) > 0):
+                self._restart_error = (
+                    "The training DataLoader ran out after training made progress. Restart the client "
+                    "with a fresh trainer and callback from the last completed round or the initial state."
+                )
+                self._fit_error = self._restart_error
             if self._training_round_started:
-                # Reloading global weights cannot undo optimizer, scheduler or model buffer changes.
-                if self._round_has_batches or self._get_round_num_steps(trainer) > 0:
-                    self._restart_error = (
-                        "The training DataLoader ran out during a round. Restart the client from the last "
-                        "completed round with a fresh trainer and callback. Retrying a partial round is unsafe."
-                    )
-                    self._fit_error = self._restart_error
                 self._algorithm_handler_manager.abort_round()
                 self._training_round_started = False
                 self._round_start_global_step = None
@@ -630,9 +632,11 @@ class _StepSyncFLCallback(_FLCallbackBase):
 
     def on_fit_start(self, trainer, pl_module):
         super().on_fit_start(trainer, pl_module)
-        # A zero limit would skip on_train_start. For normal budgets keep the original
-        # limits until Lightning has set up the loader and can estimate scheduler steps.
-        if trainer.max_steps == 0 or trainer.max_epochs == 0:
+        # An empty epoch can exhaust max_epochs without taking a step. Lift exhausted limits
+        # before Lightning skips training, keeping usable budgets for scheduler estimation.
+        steps_exhausted = 0 <= trainer.max_steps <= trainer.global_step
+        epochs_exhausted = trainer.max_epochs is not None and 0 <= trainer.max_epochs <= trainer.current_epoch
+        if steps_exhausted or epochs_exhausted:
             self._lift_trainer_limits(trainer)
 
     def on_train_start(self, trainer, pl_module):
