@@ -35,6 +35,7 @@ class ModelUpdateAssessor(Assessor):
         max_model_version,
         device_wait_timeout: Optional[float] = None,
         device_status_log_interval: Optional[float] = 30.0,
+        selection_progress_timeout: Optional[float] = None,
     ):
         """Initialize the ModelUpdateAssessor.
         Enable both asynchronous and synchronous model updates from clients.
@@ -46,8 +47,9 @@ class ModelUpdateAssessor(Assessor):
             model_manager_id (str): ID of the model manager component.
             device_manager_id (str): ID of the device manager component.
             max_model_version (int): Maximum model version to stop the workflow.
-            device_wait_timeout (float, optional): Timeout in seconds for waiting for sufficient devices to join or for assigned devices to make progress (should exceed expected device training time). None means no timeout. Default is None.
+            device_wait_timeout (float, optional): Timeout in seconds for waiting for sufficient devices to join or refill the selection. None means no timeout. Default is None.
             device_status_log_interval (float, optional): Interval in seconds for logging device status. Default is 30 seconds.
+            selection_progress_timeout (float, optional): Optional global timeout in seconds for waiting for any selected device to report an update while a selection is non-empty. Note that when None, the workflow can stall if selected devices stop reporting. Default is None.
         """
         Assessor.__init__(self)
         self.persistor_id = persistor_id
@@ -59,6 +61,7 @@ class ModelUpdateAssessor(Assessor):
         self.max_model_version = max_model_version
         self.update_lock = threading.Lock()
         self.device_wait_timeout = device_wait_timeout
+        self.selection_progress_timeout = selection_progress_timeout
         self.device_wait_start_time = None
         self._selection_progress_time: Optional[float] = None
         self._last_device_status_log_time = time.time()
@@ -74,19 +77,11 @@ class ModelUpdateAssessor(Assessor):
         Returns:
             bool: True if timeout exceeded, False otherwise
         """
-        if self.device_wait_timeout is None:
-            return False
-
-        start_times = []
-        if self.device_wait_start_time is not None:
-            start_times.append(self.device_wait_start_time)
-        if self._selection_progress_time is not None and self.device_manager.get_selection(fl_ctx):
-            start_times.append(self._selection_progress_time)
-        if not start_times:
+        if self.device_wait_start_time is None or self.device_wait_timeout is None:
             return False
 
         try:
-            elapsed = time.time() - min(start_times)
+            elapsed = time.time() - self.device_wait_start_time
             if elapsed > self.device_wait_timeout:
                 usable_devices = self.device_manager.get_usable_devices(fl_ctx)
                 self.log_error(
@@ -105,6 +100,24 @@ class ModelUpdateAssessor(Assessor):
         except Exception as e:
             self.log_error(fl_ctx, f"Error checking device timeout: {e}")
             return False
+
+    def _is_selection_progress_timeout_exceeded(self, fl_ctx: FLContext) -> bool:
+        if (
+            self.selection_progress_timeout is None
+            or self._selection_progress_time is None
+            or not self.device_manager.get_selection(fl_ctx)
+        ):
+            return False
+
+        elapsed = time.time() - self._selection_progress_time
+        if elapsed > self.selection_progress_timeout:
+            self.log_error(
+                fl_ctx,
+                f"Selection progress timeout ({self.selection_progress_timeout}s) exceeded after {elapsed:.1f}s "
+                "without any selected device reporting. Stopping the job.",
+            )
+            return True
+        return False
 
     def _log_device_status(self, fl_ctx: FLContext):
         """Log device status information independently of timeout logic."""
@@ -209,7 +222,7 @@ class ModelUpdateAssessor(Assessor):
                 self.log_info(fl_ctx, "Sufficient devices now available, resetting wait timer")
 
         # Check for device wait timeout if we are waiting for devices
-        if self._is_device_wait_timeout_exceeded(fl_ctx):
+        if self._is_device_wait_timeout_exceeded(fl_ctx) or self._is_selection_progress_timeout_exceeded(fl_ctx):
             # Timeout exceeded, prepare an empty reply and stop the job
             usable_devices = self.device_manager.get_usable_devices(fl_ctx)
             self.log_error(
@@ -306,8 +319,10 @@ class ModelUpdateAssessor(Assessor):
         with self.update_lock:
             # Check if we're waiting for devices and timeout exceeded
             self._log_device_status(fl_ctx)
-            if self._is_device_wait_timeout_exceeded(fl_ctx):
+            if self._is_device_wait_timeout_exceeded(fl_ctx) or self._is_selection_progress_timeout_exceeded(fl_ctx):
                 self.log_error(fl_ctx, "Job stopped due to insufficient devices joining within timeout period")
+                return Assessment.WORKFLOW_DONE
+            elif self._is_selection_progress_timeout_exceeded(fl_ctx):
                 return Assessment.WORKFLOW_DONE
             elif self.model_manager.current_model_version >= self.max_model_version:
                 model_version = self.model_manager.current_model_version
