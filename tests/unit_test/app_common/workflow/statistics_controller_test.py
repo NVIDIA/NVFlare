@@ -395,7 +395,7 @@ def test_combined_histogram_rounds_the_global_edges_like_the_site_edges(upper, n
     assert report["A"]["train"] == report[SC.GLOBAL]["train"] == expected
 
 
-def test_histogram_precision_is_shared_per_dataset_when_an_outer_bin_extends_to_infinity():
+def test_histogram_precision_is_shared_across_sites_and_datasets_when_an_outer_bin_extends_to_infinity():
     config = {SC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.00012]}}}
     controller = StatisticsController(config, writer_id="writer", precision=4)
     finite = Histogram(HistogramType.STANDARD, [Bin(0.0, 0.00006, 1), Bin(0.00006, 0.00012, 2)])
@@ -409,13 +409,33 @@ def test_histogram_precision_is_shared_per_dataset_when_an_outer_bin_extends_to_
 
     report = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
 
-    # Rounding collapses A's last training bin. Keep the shared boundary for every training series.
+    # Only A's last training bin would collapse, but test uses the same grid.
     assert report["A"]["train"] == finite.bins
     assert report["B"]["train"] == extended.bins
     assert report[SC.GLOBAL]["train"] == [Bin(0.0, 0.00006, 4), Bin(0.00006, np.inf, 6)]
-    # Both test sites saw infinity, so the last test bin can still be rounded safely.
-    assert report["A"]["test"] == report["B"]["test"] == [Bin(0.0, 0.0001, 3), Bin(0.0001, np.inf, 4)]
-    assert report[SC.GLOBAL]["test"] == [Bin(0.0, 0.0001, 6), Bin(0.0001, np.inf, 8)]
+    assert report["A"]["test"] == report["B"]["test"] == extended.bins
+    assert report[SC.GLOBAL]["test"] == [Bin(0.0, 0.00006, 6), Bin(0.00006, np.inf, 8)]
+
+
+def test_histogram_precision_fallback_is_per_feature():
+    features = {"x": {"bins": 2, "range": [0.003, 0.009]}, "y": {"bins": 2, "range": [0, 1.234]}}
+    config = {SC.STATS_HISTOGRAM: features}
+    controller = StatisticsController(config, writer_id="writer", precision=2)
+    generator = _DataFrameStatistics(pd.DataFrame({"x": [0.003, 0.009], "y": [0.0, 1.0]}))
+    generator.data["test"] = pd.DataFrame({"x": [0.003, np.inf], "y": [0.0, 1.0]})
+    site = {
+        ds: {name: generator.histogram(ds, name, cfg["bins"], *cfg["range"]) for name, cfg in features.items()}
+        for ds in ("test", "train")
+    }
+    controller.client_statistics = {SC.STATS_HISTOGRAM: {"A": site}}
+    controller.global_statistics = get_global_stats({}, controller.client_statistics, SC.STATS_2nd_STATISTICS, config)
+
+    report = controller._combine_all_statistics()
+    for key in ("A", SC.GLOBAL):
+        assert report["x"][SC.STATS_HISTOGRAM][key]["train"] == [Bin(0.003, 0.006, 1), Bin(0.006, 0.009, 1)]
+        assert report["x"][SC.STATS_HISTOGRAM][key]["test"] == [Bin(0.003, 0.006, 1), Bin(0.006, np.inf, 1)]
+        for ds in ("train", "test"):
+            assert report["y"][SC.STATS_HISTOGRAM][key][ds] == [Bin(0, 0.62, 1), Bin(0.62, 1.23, 1)]
 
 
 @pytest.fixture(autouse=True)

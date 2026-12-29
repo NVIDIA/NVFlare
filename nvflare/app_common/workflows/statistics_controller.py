@@ -465,7 +465,7 @@ class StatisticsController(Controller):
 
                         if statistic == StC.STATS_HISTOGRAM:
                             hist: Histogram = self.client_statistics[statistic][client][ds][feature_name]
-                            histograms.setdefault((feature_name, ds), {})[client] = hist.bins
+                            histograms.setdefault(feature_name, {})[client, ds] = hist.bins
                         elif statistic == StC.STATS_QUANTILE:
                             quantiles = self.client_statistics[statistic][client][ds][feature_name][StC.STATS_QUANTILE]
                             formatted_quantiles = {}
@@ -485,7 +485,7 @@ class StatisticsController(Controller):
 
                     if statistic == StC.STATS_HISTOGRAM:
                         hist: Histogram = self.global_statistics[statistic][ds][feature_name]
-                        histograms.setdefault((feature_name, ds), {})[StC.GLOBAL] = hist.bins
+                        histograms.setdefault(feature_name, {})[StC.GLOBAL, ds] = hist.bins
                     elif statistic == StC.STATS_QUANTILE:
                         quantiles = self.global_statistics[statistic][ds][feature_name]
                         result[feature_name][statistic][StC.GLOBAL][ds] = quantiles
@@ -494,11 +494,10 @@ class StatisticsController(Controller):
                             {ds: round(self.global_statistics[statistic][ds][feature_name], self.precision)}
                         )
 
-        # An infinite outer edge can hide a rounding collision that is visible at another site.
-        # Use one precision decision for every series on the same grid.
-        for (feature_name, ds), series in histograms.items():
+        # Infinity can hide a rounding collision in one dataset or site. Decide once per feature.
+        for feature_name, series in histograms.items():
             rounded = self._round_histograms(list(series.values()), self.precision)
-            for site, bins in zip(series, rounded):
+            for (site, ds), bins in zip(series, rounded):
                 result[feature_name][StC.STATS_HISTOGRAM][site][ds] = bins
         return result
 

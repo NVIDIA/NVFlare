@@ -54,14 +54,18 @@ class TestHierarchicalStatisticsController:
         assert StC.STATS_STDDEV not in _target_names(statistic_configs, StC.STATS_1st_STATISTICS)
         assert StC.STATS_STDDEV not in _target_names({"count": {}, "sum": {}}, StC.STATS_2nd_STATISTICS)
 
-    def test_local_and_global_histograms_share_precision_across_levels(self):
+    def test_local_and_global_histograms_share_precision_across_levels_and_datasets(self):
         controller = HierarchicalStatisticsController(
             {StC.STATS_HISTOGRAM: {"x": {"bins": 2, "range": [0.0, 0.01]}}}, writer_id="writer", precision=2
         )
         sites = {}
+        extended = [Bin(0.0, 0.005, 3), Bin(0.005, float("inf"), 4)]
         for site, upper in (("A", 0.01), ("B", float("inf"))):
             bins = [Bin(0.0, 0.005, 1), Bin(0.005, upper, 2)]
-            sites[site] = {"train": {"x": Histogram(HistogramType.STANDARD, bins)}}
+            sites[site] = {
+                "train": {"x": Histogram(HistogramType.STANDARD, bins)},
+                "test": {"x": Histogram(HistogramType.STANDARD, extended)},
+            }
         controller.global_statistics = get_global_stats(
             {}, {StC.STATS_HISTOGRAM: sites}, StC.STATS_2nd_STATISTICS, {"Devices": ["A", "B"]}
         )
@@ -69,7 +73,12 @@ class TestHierarchicalStatisticsController:
         report = controller._combine_all_statistics()
         for device in report["Devices"]:
             assert device[StC.LOCAL][StC.STATS_HISTOGRAM]["train"]["x"][0] == Bin(0.0, 0.005, 1)
+            assert device[StC.LOCAL][StC.STATS_HISTOGRAM]["test"]["x"] == extended
         assert report[StC.GLOBAL][StC.STATS_HISTOGRAM]["train"]["x"] == [
             Bin(0.0, 0.005, 2),
             Bin(0.005, float("inf"), 4),
+        ]
+        assert report[StC.GLOBAL][StC.STATS_HISTOGRAM]["test"]["x"] == [
+            Bin(0.0, 0.005, 6),
+            Bin(0.005, float("inf"), 8),
         ]

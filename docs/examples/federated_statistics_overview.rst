@@ -59,11 +59,13 @@ outer edges. With one bin, both signs contribute to that bin. The default
 privacy filter requires finite bounds. The bundled image generators exclude nonfinite pixels
 when counting over a finite range.
 
-Sites count samples at full precision. The report rounds boundaries to the
-configured precision for all sites and Global together. If rounding would
-collapse a bin or close a gap, the report keeps the original edges for that
-dataset and feature. To reproduce the counts, use the original counting
-edges. A rounded boundary can move a nearby value into the adjacent bin.
+Clients count samples and send histogram edges at full precision. The server
+validates and aggregates the histograms before applying report precision.
+For each feature, it rounds edges together across all datasets, sites and
+aggregation levels, including Global. If rounding would collapse a bin or
+close a gap anywhere, all histograms for that feature keep their original
+edges. To reproduce the counts, use the original counting edges. A rounded
+boundary can move a nearby value into the adjacent bin.
 
 Examples
 --------

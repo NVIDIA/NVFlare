@@ -274,7 +274,7 @@ class HierarchicalStatisticsController(StatisticsController):
         self.log_info(fl_ctx, f"task {self.task_name} statistics_flow for {statistic_task} flow end.")
 
     def _recursively_round_global_stats(self, global_stats):
-        """Collect each feature's histograms across levels before rounding any of its edges."""
+        """Round each feature's histograms together across datasets and hierarchy levels."""
 
         def statistics_levels(node):
             if isinstance(node, list):
@@ -290,14 +290,14 @@ class HierarchicalStatisticsController(StatisticsController):
         histograms = {}
         for level in statistics_levels(global_stats):
             for statistic, datasets in level.items():
-                for ds, features in datasets.items():
+                for features in datasets.values():
                     for name, metric in features.items():
                         if statistic == StC.STATS_HISTOGRAM:
-                            histograms.setdefault((ds, name), []).append(features)
+                            histograms.setdefault(name, []).append(features)
                         else:
                             features[name] = round(metric, self.precision)
 
-        for (_, name), levels in histograms.items():
+        for name, levels in histograms.items():
             rounded = self._round_histograms([level[name].bins for level in levels], self.precision)
             for level, bins in zip(levels, rounded):
                 level[name] = bins
