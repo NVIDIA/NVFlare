@@ -41,9 +41,18 @@ from nvflare.fuel.utils import fobs
 def _same_file(first: str, second: str) -> bool:
     # a training output may not exist yet, so fall back to the canonical path when samefile cannot answer
     try:
-        return os.path.samefile(first, second)
+        if not os.path.samefile(first, second):
+            return False
     except OSError:
         return os.path.realpath(first) == os.path.realpath(second)
+    # samefile also matches a hard link, but os.replace() swaps only the output entry, so a linked source
+    # keeps its weights; compare the resolved source with the entry the save will replace
+    source_path = os.path.realpath(first)
+    output_dir, output_name = os.path.split(second)
+    return (
+        os.path.dirname(source_path).casefold() == os.path.realpath(output_dir).casefold()
+        and os.path.basename(source_path).casefold() == output_name.casefold()
+    )
 
 
 class PTFileModelPersistor(ModelPersistor):

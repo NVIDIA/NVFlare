@@ -679,6 +679,30 @@ def test_initial_checkpoint_is_not_advertised_when_the_paths_differ_only_in_case
     assert not (inventory["FL_global_model.pt"].props or {}).get("source")
 
 
+def test_initial_checkpoint_is_advertised_when_a_training_output_is_hard_linked_to_it(tmp_path, model_audit_records):
+    """A hard link shares the inode but not the name; os.replace() swaps only the output, so the source stays."""
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "pretrained.pt"
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    try:
+        os.link(source, tmp_path / "FL_global_model.pt")
+    except OSError as error:
+        pytest.skip(f"hard links are unavailable here: {error}")
+
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(source), load_device="cpu")
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    inventory = persistor.get_model_inventory(ctx)
+    assert set(inventory) == {"pretrained.pt", "FL_global_model.pt"}
+    assert inventory["pretrained.pt"].props.get("source") == "initial_ckpt"
+    assert inventory["pretrained.pt"].location == str(source)
+
+
 def _dispatched_checkpoints(tmp_path, requested, monkeypatch, model_audit_records):
     torch = pytest.importorskip("torch")
     from nvflare.apis.event_type import EventType
