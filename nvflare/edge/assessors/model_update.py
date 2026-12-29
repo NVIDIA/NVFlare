@@ -293,14 +293,9 @@ class ModelUpdateAssessor(Assessor):
                 if self.model_manager.current_model_version == 0:
                     self.log_info(fl_ctx, "Generate initial model and fill selection")
                     self.model_manager.generate_new_model(fl_ctx)
-                selection_before_fill = self._get_selection_keys(fl_ctx) if track_progress else None
                 self.device_manager.fill_selection(self.model_manager.current_model_version, fl_ctx)
-                if track_progress:
-                    selection_after_fill = self._get_selection_keys(fl_ctx)
-                    if selection_after_fill and (
-                        selection_after_fill != selection_before_fill or self._selection_progress_time is None
-                    ):
-                        self._selection_progress_time = time.time()
+                if track_progress and self._selection_progress_time is None and self._get_selection_keys(fl_ctx):
+                    self._selection_progress_time = time.time()
                 # prune old model versions that are no longer active
                 active_model_versions = self.device_manager.get_active_model_versions(fl_ctx)
                 self.model_manager.prune_model_versions(active_model_versions, fl_ctx)

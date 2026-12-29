@@ -334,6 +334,33 @@ def test_custom_device_manager_returning_none_selection():
         assert assessor.assess(fl_ctx) == Assessment.CONTINUE
 
 
+def test_partial_refill_does_not_postpone_selection_progress_timeout(monkeypatch):
+    """Availability-only arrivals that add to a non-empty selection must not reset selection_progress_timeout."""
+    mock_time = MagicMock(return_value=0.0)
+    monkeypatch.setattr("nvflare.edge.assessors.model_update.time.time", mock_time)
+
+    assessor, _, device_manager, fl_ctx = _setup(num_updates_for_model=3, device_reuse=False)
+    device_manager.device_selection_size = 3
+    device_manager.min_hole_to_fill = 1
+    assessor.selection_progress_timeout = 10
+
+    # Two devices start at t=0; one completes at t=5, leaving {"B"} in selection (progress timer -> 5.0).
+    assessor.process_child_update(_report(0, devices=_devices(["A", "B", "C"])), fl_ctx)
+    mock_time.return_value = 5.0
+    assessor.process_child_update(_report(1, model_updates={1: _model_update(1, ["A", "C"])}), fl_ctx)
+    assert set(device_manager.current_selection) == {"B"}
+
+    # At t=9, a new device D joins via availability-only report and refills a slot, with no completion.
+    mock_time.return_value = 9.0
+    accepted, _ = assessor.process_child_update(_report(1, devices=_devices(["D"])), fl_ctx)
+    assert accepted is True
+    assert set(device_manager.current_selection) == {"B", "D"}
+
+    # Deadline must still be 5.0 + 10.0 = 15.0 (not pushed to 9.0 + 10.0 = 19.0).
+    mock_time.return_value = 16.0
+    assert assessor.assess(fl_ctx) == Assessment.WORKFLOW_DONE
+
+
 @pytest.fixture(autouse=True)
 def _isolate_module_clock(monkeypatch):
     isolate_time(monkeypatch, "nvflare.edge.assessors.model_update")
