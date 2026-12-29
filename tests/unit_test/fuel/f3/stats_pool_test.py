@@ -197,6 +197,31 @@ def test_manager_creates_scoped_pools_and_serializes(tmp_path):
     assert writer.closed
 
 
+def test_manager_keeps_scope_case_in_lookup_and_delete():
+    StatsPoolManager.add_counter_pool("Results", "base", ["sent"])
+    first = StatsPoolManager.add_counter_pool("Results", "first", ["sent"], scope="HospitalA")
+    second = StatsPoolManager.add_counter_pool("Results", "second", ["sent"], scope="hospitala")
+    first.increment("site", "sent", 3)
+    second.increment("site", "sent", 7)
+
+    # a listed name carries the scope as given, so it has to find its own pool and not the lowercase sibling
+    assert StatsPoolManager.get_pool(first.name) is first
+    assert StatsPoolManager.get_pool("RESULTS@HospitalA") is first
+    assert StatsPoolManager.get_pool(second.name) is second
+
+    StatsPoolManager.from_dict(StatsPoolManager.to_dict())
+    restored_first = StatsPoolManager.get_pool(first.name)
+    restored_second = StatsPoolManager.get_pool(second.name)
+    assert restored_first is not None
+    assert restored_second is not None
+    assert restored_first is not restored_second
+
+    assert StatsPoolManager.delete_pool(first.name) is restored_first
+    assert restored_first.name == "results@HospitalA"
+    assert StatsPoolManager.get_pool(first.name) is None
+    assert StatsPoolManager.get_pool(second.name) is restored_second
+
+
 def test_manager_validates_configuration_and_serialized_data():
     with pytest.raises(ValueError, match="config data must be dict"):
         StatsPoolManager.set_pool_config([])
