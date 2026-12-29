@@ -870,7 +870,7 @@ class TestAnalyticsOwnership:
         return scopes
 
     def test_default_path_fires_local_analytics_event(self):
-        # Default: local un-prefixed event; ConvertToFedEvent (added by BaseFedJob) is
+        # Default: local un-prefixed event; ConvertToFedEvent (added when tracking is enabled) is
         # responsible for re-firing it as "fed.analytix_log_stats".
         scopes = self._fire(fire_fed_event=False)
         assert scopes == [(ANALYTIC_EVENT_TYPE, EventScope.LOCAL)]

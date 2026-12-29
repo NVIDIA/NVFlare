@@ -27,6 +27,7 @@ from nvflare.job_config.api import FedJob
 from nvflare.job_config.defs import FilterType
 from nvflare.job_config.task_execution import prepare_task_execution
 from nvflare.recipe.fedavg import FedAvgRecipe
+from nvflare.recipe.utils import add_experiment_tracking
 
 
 def _job(lifetime="job", meta=None):
@@ -115,6 +116,7 @@ def test_recipe_exports_native_task_profile_with_resident_federation_widget(tmp_
         train_script=str(script),
     )
     recipe.add_client_config({"execution_lifetime": "task"})
+    add_experiment_tracking(recipe, "tensorboard")
     recipe.export(str(tmp_path / "export"))
     config = json.loads((tmp_path / "export" / recipe.name / "app" / "config" / "config_fed_client.json").read_text())
     assert config["execution_lifetime"] == "task"

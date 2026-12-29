@@ -978,8 +978,9 @@ class TestAddExperimentTracking:
         assert len(client_apps) == 1
         assert "event_to_fed" in client_apps[0].app_config.components
 
-    def test_no_metric_streaming_without_tracking(self, tmp_path):
-        recipe = self._make_pt_recipe("cyclic", tmp_path)
+    @pytest.mark.parametrize("kind", ["fedavg", "cyclic", "swarm"])
+    def test_no_metric_streaming_without_tracking(self, tmp_path, kind):
+        recipe = self._make_pt_recipe(kind, tmp_path)
 
         assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
 

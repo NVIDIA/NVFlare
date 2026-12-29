@@ -76,7 +76,8 @@ class BaseFedJob(FedJob):
                 If not provided and key_metric is specified, an IntimeModelSelector will be configured
                 automatically.
             convert_to_fed_event: A component to convert certain events to fed events.
-                If not provided, a ConvertToFedEvent object will be created.
+                If not provided, one that streams client metrics to the server is created only when
+                analytics_receiver is provided. Otherwise clients keep their metrics local.
             analytics_receiver: Receive analytics. If not provided, framework-specific
                 child classes may provide defaults (e.g., TBAnalyticsReceiver for PT/TF).
             metrics_artifact_writer: Component for writing server-side metrics artifacts.
@@ -121,7 +122,7 @@ class BaseFedJob(FedJob):
         # Convert to fed event
         if convert_to_fed_event:
             validate_object_for_job("convert_to_fed_event", convert_to_fed_event, ConvertToFedEvent)
-        else:
+        elif analytics_receiver:
             convert_to_fed_event = ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE])
         self.convert_to_fed_event = convert_to_fed_event
 
@@ -138,4 +139,5 @@ class BaseFedJob(FedJob):
 
     def set_up_client(self, target: str):
         """Setup client components."""
-        self.to(id="event_to_fed", obj=self.convert_to_fed_event, target=target)
+        if self.convert_to_fed_event:
+            self.to(id="event_to_fed", obj=self.convert_to_fed_event, target=target)

@@ -20,13 +20,16 @@ from unittest.mock import patch
 import pytest
 
 from nvflare.apis.fl_constant import ConfigVarName
+from nvflare.apis.job_def import ALL_SITES
 from nvflare.app_common.abstract.model_learner import _MODEL_LEARNER_DEPRECATION_MSG, ModelLearner
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.executors.model_learner_executor import ModelLearnerExecutor
 from nvflare.app_common.filters.exclude_vars import ExcludeVars
 from nvflare.app_common.workflows.fedavg import FedAvg
+from nvflare.app_opt.tracking.tb.tb_receiver import TBAnalyticsReceiver
 from nvflare.fuel.utils.deprecated import _WARNED_DEPRECATION_MESSAGES
 from nvflare.job_config.api import FedApp, FedJob
+from nvflare.job_config.base_fed_job import BaseFedJob
 from nvflare.job_config.defs import FilterType
 from nvflare.job_config.fed_app_config import ClientAppConfig
 
@@ -274,6 +277,17 @@ class TestFedAppAddResource:
         """Test that adding a non-string resource raises an error."""
         with pytest.raises(ValueError, match="resource must be a str"):
             self.app._add_resource(123)  # type: ignore[arg-type]  # intentionally testing invalid input
+
+
+class TestBaseFedJobMetricStreaming:
+    @pytest.mark.parametrize("with_receiver", [False, True])
+    def test_clients_stream_metrics_only_when_a_receiver_is_given(self, with_receiver):
+        receiver = TBAnalyticsReceiver() if with_receiver else None
+        job = BaseFedJob(analytics_receiver=receiver)
+        job.to_clients({"param": 1})
+
+        components = job._deploy_map[ALL_SITES].app_config.components
+        assert ("event_to_fed" in components) is with_receiver
 
 
 class TestBaseFedJobFileToMethods:

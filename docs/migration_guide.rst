@@ -107,12 +107,23 @@ This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did no
 send metrics from in-process training scripts, so the server recorded nothing.
 If those jobs already call this function, their metrics now leave each site.
 
+Without this function, FedAvg-style recipes no longer send metrics from in-process
+training scripts to the server. In 2.9 they sent them even when nothing on the
+server recorded them.
+
+``BaseFedJob`` and its subclasses, such as ``FedAvgJob``, changed in the same way.
+They now send these metrics only if you pass ``analytics_receiver`` or
+``convert_to_fed_event`` to ``BaseFedJob``. If you add a tracking receiver with
+``to_server()`` instead, also add the sender to each client target:
+
+.. code-block:: python
+
+   job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), "site-1", id="event_to_fed")
+
 To record metrics at each site instead, do not call this function. Export the
 job and add a receiver to each client configuration, as described in
-:ref:`streaming_metrics_to_clients`. To stop metrics from leaving the site, also
-remove the ``event_to_fed`` component from that configuration. This works only
-for in-process training scripts. External-process scripts always send their
-metrics to the server.
+:ref:`streaming_metrics_to_clients`. This works only for in-process training
+scripts. External-process scripts always send their metrics to the server.
 
 XGBoost Deprecation
 -------------------
