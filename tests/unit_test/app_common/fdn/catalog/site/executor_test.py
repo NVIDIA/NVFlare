@@ -180,7 +180,7 @@ class TestSourceMetadata:
 
 
 class TestFailures:
-    def test_one_bad_dataset_does_not_affect_the_others(self):
+    def test_one_bad_dataset_does_not_affect_the_others(self, caplog):
         doc = config_doc(
             {
                 "good": dataset(),
@@ -192,6 +192,9 @@ class TestFailures:
         parsed = result(run(doc))
         assert [c["dataset"] for c in parsed.catalogs] == ["good"]
         assert set(parsed.unavailable) == {"corrupt-b", "boom-c", "invalid-e"}
+        # The site's log names each failed dataset and a reason without source text.
+        assert "'corrupt-b': unreadable" in caplog.text
+        assert "'boom-c': RuntimeError" in caplog.text and "secret path" not in caplog.text
 
     def test_revoked_source_access_does_not_reuse_a_previous_schema(self, monkeypatch):
         doc = config_doc({"good": dataset()})

@@ -343,7 +343,7 @@ def _read_document(raw: bytes, source: str):
     """Decode the file into plain mappings, lists and scalars. The only format-specific code in this module."""
     try:
         return yaml.safe_load(raw)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, RecursionError):  # ValueError: a malformed scalar, e.g. since: 2024-02-30
         raise _error(source, "not valid YAML") from None
 
 
@@ -390,6 +390,16 @@ _INVALID_FOR_JOB = "the site's dataset configuration is invalid; the reason is i
 logger = logging.getLogger(__name__)
 
 
+def _read_file(path: str) -> bytes | None:
+    """The file's content, or None when there is no file. A symlink whose target is missing is an error, not no file."""
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        if os.path.islink(path):
+            raise
+        return None
+
+
 def extract_study_config(path: str, study: str) -> bytes | None:
     """The local/datasets.yaml a job of study receives in Kubernetes, written by the parent's workspace transfer.
 
@@ -398,14 +408,14 @@ def extract_study_config(path: str, study: str) -> bytes | None:
     another Study's datasets. Returns None when the site file does not exist.
     """
     try:
-        raw = Path(path).read_bytes()
-    except FileNotFoundError:
-        return None
+        raw = _read_file(path)
     except OSError as e:
         logger.warning(
             f"dataset configuration '{path}' cannot be read for a job of Study '{study}': {type(e).__name__}"
         )
         return yaml.safe_dump({"format_version": FORMAT_VERSION, _INVALID_KEY: _INVALID_FOR_JOB}).encode("utf-8")
+    if raw is None:
+        return None
     try:
         document = _read_document(raw, path)
         parse_study_config(document, study, path)  # validates every Study, as a job reading the file would
@@ -419,13 +429,13 @@ def extract_study_config(path: str, study: str) -> bytes | None:
 def load_study_config(path: str, study: str, missing_ok: bool) -> DatasetConfigAPI:
     """Read one file. A missing file yields an empty snapshot only when missing_ok."""
     try:
-        raw = Path(path).read_bytes()
-    except FileNotFoundError:
-        if missing_ok:
-            return DatasetConfigAPI(study, {}, {}, MappingProxyType({}), "")
-        raise DatasetConfigError(f"dataset configuration '{path}' does not exist") from None
+        raw = _read_file(path)
     except OSError as e:
         raise DatasetConfigError(f"cannot read dataset configuration '{path}': {type(e).__name__}") from None
+    if raw is None:
+        if missing_ok:
+            return DatasetConfigAPI(study, {}, {}, MappingProxyType({}), "")
+        raise DatasetConfigError(f"dataset configuration '{path}' does not exist")
     return parse_study_config(_read_document(raw, path), study, path)
 
 
