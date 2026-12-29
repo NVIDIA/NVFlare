@@ -321,6 +321,18 @@ class FedJob:
         """
         pass
 
+    def _get_or_create_app(self, target: str):
+        app = self._deploy_map.get(target)
+        if not app:
+            if JobTargetType.get_target_type(target) == JobTargetType.SERVER:
+                app = ServerApp()
+                self._add_server_app(app, target)
+            else:
+                app = ClientApp()
+                self._add_client_app(app, target)
+                self.set_up_client(target)
+        return app
+
     def _add_server_app(self, obj: ServerApp, target: str):
         self._deploy_map[target] = obj
 
@@ -371,15 +383,7 @@ class FedJob:
         self._validate_target(target)
 
         target_type = JobTargetType.get_target_type(target)
-        app = self._deploy_map.get(target)
-        if not app:
-            if target_type == JobTargetType.SERVER:
-                app = ServerApp()
-                self._add_server_app(app, target)
-            else:
-                app = ClientApp()
-                self._add_client_app(app, target)
-                self.set_up_client(target)
+        app = self._get_or_create_app(target)
 
         if isinstance(obj, str):  # treat the str type object as external script
             if os.path.isdir(obj):
@@ -613,15 +617,7 @@ class FedJob:
                 If not specified, defaults to "custom".
         """
         self._validate_target(target)
-        target_type = JobTargetType.get_target_type(target)
-        app = self._deploy_map.get(target)
-        if not app:
-            if target_type == JobTargetType.SERVER:
-                app = ServerApp()
-                self._add_server_app(app, target)
-            else:
-                app = ClientApp()
-                self._add_client_app(app, target)
+        app = self._get_or_create_app(target)
         app.add_file_source(src_path, dest_dir, app_folder_type)
 
     def add_file_to_server(self, src_path: str, dest_dir=None, app_folder_type=None):

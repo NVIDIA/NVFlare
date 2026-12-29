@@ -25,6 +25,7 @@ from nvflare.app_common.abstract.model_learner import _MODEL_LEARNER_DEPRECATION
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.executors.model_learner_executor import ModelLearnerExecutor
 from nvflare.app_common.filters.exclude_vars import ExcludeVars
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_opt.tracking.tb.tb_receiver import TBAnalyticsReceiver
 from nvflare.fuel.utils.deprecated import _WARNED_DEPRECATION_MESSAGES
@@ -288,6 +289,16 @@ class TestBaseFedJobMetricStreaming:
 
         components = job._deploy_map[ALL_SITES].app_config.components
         assert ("event_to_fed" in components) is with_receiver
+
+    def test_client_is_set_up_once_when_a_file_is_added_first(self, tmp_path):
+        source = tmp_path / "helper.py"
+        source.write_text("pass\n")
+        job = BaseFedJob(analytics_receiver=TBAnalyticsReceiver())
+        job.add_file_to_clients(str(source))
+        job.to_clients({"param": 1})
+
+        components = job._deploy_map[ALL_SITES].app_config.components
+        assert [type(c) for c in components.values()] == [ConvertToFedEvent]
 
 
 class TestBaseFedJobFileToMethods:

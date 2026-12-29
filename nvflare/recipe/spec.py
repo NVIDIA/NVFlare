@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Union
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.filter import Filter
-from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
 from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
 from nvflare.fuel.utils.fobs import Decomposer
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
@@ -314,7 +314,7 @@ class Recipe(ABC):
         """Make every client app stream its metrics to the server when experiment tracking is enabled.
 
         Runs after finalize(), when all client apps exist. Client apps that already convert metric
-        events are left alone, because a second converter would record every metric twice.
+        events for the receiver are left alone, because a second converter would record every metric twice.
         """
         if not self._stream_client_metrics:
             return
@@ -323,7 +323,9 @@ class Recipe(ABC):
             if not isinstance(app.app_config, ClientAppConfig):
                 continue
             if any(
-                isinstance(component, ConvertToFedEvent) and ANALYTIC_EVENT_TYPE in component.events_to_convert
+                isinstance(component, ConvertToFedEvent)
+                and ANALYTIC_EVENT_TYPE in component.events_to_convert
+                and component.fed_event_prefix == FED_EVENT_PREFIX
                 for component in app.app_config.components.values()
             ):
                 continue
