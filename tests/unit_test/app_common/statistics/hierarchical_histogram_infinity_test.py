@@ -106,6 +106,20 @@ def test_hierarchical_histograms_reject_unrelated_grids(bounds):
         get_global_stats({}, {StC.STATS_HISTOGRAM: metrics}, StC.STATS_2nd_STATISTICS, hierarchy)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("upper", [0.09, np.inf])
+def test_hierarchical_histograms_reject_distinct_float32_midpoints(reverse, upper):
+    # NumPy can cast the Python midpoint to float32 for equality, even though
+    # the two values round to 0.04 and 0.05 in the report.
+    def histogram(midpoint, end):
+        return Histogram(HistogramType.STANDARD, [Bin(0.0, midpoint, 1), Bin(midpoint, end, 2)])
+
+    sites = {"A": histogram(0.045, 0.09), "B": histogram(np.float32(0.045), upper)}
+    metrics = {site: {"train": {"x": sites[site]}} for site in (reversed(sites) if reverse else sites)}
+    with pytest.raises(ValueError, match="incompatible histogram bin grids"):
+        get_global_stats({}, {StC.STATS_HISTOGRAM: metrics}, StC.STATS_2nd_STATISTICS, {"Sites": ["A", "B"]})
+
+
 def test_hierarchical_histograms_keep_separate_organization_totals():
     """A mixed-infinity organization merge must not absorb or lose other sites."""
     values_by_site = {

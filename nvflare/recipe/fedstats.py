@@ -15,7 +15,7 @@
 from typing import Any, Dict, List
 
 from nvflare.app_common.abstract.statistics_spec import Statistics
-from nvflare.app_common.statistics.statistics_config_utils import DEFAULT_PRECISION
+from nvflare.app_common.app_constant import StatisticsConstants
 from nvflare.fuel.utils.secret_utils import warn_on_potential_secrets, warn_on_unsupported_secret_refs
 from nvflare.job_config.stats_job import StatsJob
 from nvflare.recipe.spec import Recipe
@@ -89,7 +89,7 @@ class FedStatsRecipe(Recipe):
         min_noise_level: float = 0.1,
         max_noise_level: float = 0.3,
         max_bins_percent: float = 10,
-        precision: int = DEFAULT_PRECISION,
+        precision: int = StatisticsConstants.DEFAULT_PRECISION,
     ):
         warn_on_potential_secrets(
             statistic_configs,

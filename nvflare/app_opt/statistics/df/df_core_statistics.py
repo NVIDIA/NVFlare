@@ -75,7 +75,9 @@ class DFStatisticsCore(Statistics, ABC):
 
     def stddev(self, dataset_name: str, feature_name: str) -> float:
         df = self.data[dataset_name]
-        return _to_python_scalar(_for_reduction(df[feature_name]).std())
+        value = _for_reduction(df[feature_name]).std()
+        # Nullable columns return pd.NA for fewer than two observations. Send a numeric scalar over FOBS.
+        return float("nan") if pd.isna(value) else _to_python_scalar(value)
 
     def variance_with_mean(
         self, dataset_name: str, feature_name: str, global_mean: float, global_count: float

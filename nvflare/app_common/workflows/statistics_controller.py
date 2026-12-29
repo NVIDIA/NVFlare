@@ -29,7 +29,7 @@ from nvflare.app_common.abstract.statistics_writer import StatisticsWriter
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.numeric_stats import get_global_stats, native_bin_edges
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
-from nvflare.app_common.statistics.statistics_config_utils import DEFAULT_PRECISION, round_statistic
+from nvflare.app_common.statistics.statistics_config_utils import round_statistic
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.log_utils import log_progress
 
@@ -41,7 +41,7 @@ class StatisticsController(Controller):
         writer_id: str,
         wait_time_after_min_received: int = 1,
         result_wait_timeout: int = 10,
-        precision: int = DEFAULT_PRECISION,
+        precision: int = StC.DEFAULT_PRECISION,
         min_clients: Optional[int] = None,
         enable_pre_run_task: bool = True,
     ):

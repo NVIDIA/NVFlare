@@ -484,6 +484,17 @@ def test_mixed_dtypes_share_the_estimated_histogram_range():
     assert [b.sample_count for b in histograms[SC.GLOBAL]["train"]] == [104, 102, 102, 104]
 
 
+@pytest.mark.parametrize("dtype", ["Int64", "Float64"])
+def test_undefined_site_stddev_preserves_other_statistics(isolated_fobs, dtype):
+    sites = {"A": pd.Series([1, None], dtype=dtype), "B": pd.Series([2, 3], dtype=dtype)}
+    report = _run_both_rounds(sites, precision=4)
+
+    assert report[SC.STATS_MEAN]["A"]["train"] == 1.0
+    assert np.isnan(report[SC.STATS_STDDEV]["A"]["train"])
+    assert report[SC.STATS_STDDEV]["B"]["train"] == 0.7071
+    assert report[SC.STATS_STDDEV][SC.GLOBAL]["train"] == 1.0
+
+
 def test_site_and_global_means_use_python_rounding(isolated_fobs):
     # Dividing a Python sum by a NumPy count can produce a NumPy mean that rounds to 0.02.
     report = _run_both_rounds({"A": [0.0, 0.03]}, precision=2)

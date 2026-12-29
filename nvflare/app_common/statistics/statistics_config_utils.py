@@ -18,8 +18,6 @@ import numpy as np
 
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 
-DEFAULT_PRECISION = 4
-
 
 def native_scalar(value):
     """Convert NumPy scalars to Python values without casting integer counts or edges to floats."""

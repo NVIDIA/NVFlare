@@ -18,7 +18,6 @@ from typing import Dict, List, Optional, Set, TypeVar
 from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType, Feature, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.statistics_config_utils import (
-    DEFAULT_PRECISION,
     get_feature_bin_range,
     get_feature_num_bins,
     get_histogram_edges,
@@ -55,7 +54,7 @@ def get_global_stats(
     client_metrics: dict,
     metric_task: str,
     statistic_configs: Dict[str, dict],
-    precision: int = DEFAULT_PRECISION,
+    precision: int = StC.DEFAULT_PRECISION,
     withheld_features: Optional[Dict[str, Dict[str, Set[str]]]] = None,
 ) -> dict:
     """Combine the client statistics into global statistics.
@@ -325,9 +324,7 @@ def bins_to_dict(bins: List[Bin]) -> Dict[BinRange, float]:
     return buckets
 
 
-def _merge_matching_histogram_infinity_edges(
-    existing: Histogram, incoming: Histogram, precision: Optional[int]
-) -> Optional[Histogram]:
+def _merge_matching_histogram_infinity_edges(existing: Histogram, incoming: Histogram) -> Optional[Histogram]:
     """Align standard histograms differing only by infinite outer edges.
 
     A client with an infinity extends the first/last bucket, while a client
@@ -349,12 +346,8 @@ def _merge_matching_histogram_infinity_edges(
     extended = False
     last_index = len(existing.bins) - 1
     for index, (old, new) in enumerate(zip(existing.bins, incoming.bins)):
-        if precision is None:
-            old_low, old_high = old.low_value, old.high_value
-            new_low, new_high = new.low_value, new.high_value
-        else:
-            old_low, old_high = round(old.low_value, precision), round(old.high_value, precision)
-            new_low, new_high = round(new.low_value, precision), round(new.high_value, precision)
+        old_low, old_high = native_bin_edges(old)
+        new_low, new_high = native_bin_edges(new)
         low, high = min(old_low, new_low), max(old_high, new_high)
 
         if old_low != new_low:
@@ -413,7 +406,7 @@ def accumulate_hists(
                         ],
                     )
                     continue
-                reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision=None)
+                reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist)
                 if reconciled is not None:
                     global_hists[ds_name][feature] = reconciled
                     continue

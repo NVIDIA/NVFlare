@@ -22,6 +22,7 @@ from nvflare.app_common.statistics.numeric_stats import (
     _merge_extrema,
     _merge_matching_histogram_infinity_edges,
     exclude_withheld_features,
+    native_bin_edges,
 )
 
 T = TypeVar("T")
@@ -454,21 +455,16 @@ def get_hierarchical_means(metric: str, global_metrics: dict) -> dict:
 def _accumulate_hierarchical_histogram(existing: Histogram, incoming: Histogram) -> Histogram:
     """Merge matching histogram grids, allowing only infinite outer-edge extensions.
 
-    Unlike standard aggregation, hierarchical statistics preserve raw finite
-    bin boundaries without rounding. Incompatible grids must not silently lose
-    client counts.
+    Compare native scalars so NumPy cannot narrow a Python edge to float32.
     """
     if existing.hist_type != incoming.hist_type or len(existing.bins) != len(incoming.bins):
         raise ValueError("incompatible histogram bin grids")
 
-    reconciled = _merge_matching_histogram_infinity_edges(existing, incoming, precision=None)
+    reconciled = _merge_matching_histogram_infinity_edges(existing, incoming)
     if reconciled is not None:
         return reconciled
 
-    if any(
-        old.low_value != new.low_value or old.high_value != new.high_value
-        for old, new in zip(existing.bins, incoming.bins)
-    ):
+    if any(native_bin_edges(old) != native_bin_edges(new) for old, new in zip(existing.bins, incoming.bins)):
         raise ValueError("incompatible histogram bin grids")
     bins = [
         Bin(old.low_value, old.high_value, old.sample_count + new.sample_count)

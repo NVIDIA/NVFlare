@@ -16,13 +16,13 @@ from typing import List
 from nvflare import FedJob, FilterType
 from nvflare.apis.job_def import SERVER_SITE_NAME
 from nvflare.app_common.abstract.statistics_spec import Statistics
+from nvflare.app_common.app_constant import StatisticsConstants
 from nvflare.app_common.executors.statistics.statistics_executor import StatisticsExecutor
 from nvflare.app_common.filters.statistics_privacy_filter import StatisticsPrivacyFilter
 from nvflare.app_common.statistics.histogram_bins_cleanser import HistogramBinsCleanser
 from nvflare.app_common.statistics.json_stats_file_persistor import JsonStatsFileWriter
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.min_max_cleanser import AddNoiseToMinMax
-from nvflare.app_common.statistics.statistics_config_utils import DEFAULT_PRECISION
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
 from nvflare.job_config.api import has_add_to_job_method
@@ -39,7 +39,7 @@ class StatsJob(FedJob):
         min_noise_level=0.1,
         max_noise_level=0.3,
         max_bins_percent=10,
-        precision: int = DEFAULT_PRECISION,
+        precision: int = StatisticsConstants.DEFAULT_PRECISION,
     ):
         check_non_negative_int("precision", precision)
         # FedJob.to treats dictionaries as app settings and strings as external scripts.

@@ -26,7 +26,6 @@ from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.numeric_stats import filter_numeric_features
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
 from nvflare.app_common.statistics.statistics_config_utils import (
-    DEFAULT_PRECISION,
     get_feature_bin_range,
     get_feature_num_bins,
     get_histogram_edges,
@@ -60,7 +59,7 @@ class StatisticsTaskHandler(TaskHandler):
 
     """
 
-    def __init__(self, generator_id: str, precision: int = DEFAULT_PRECISION):
+    def __init__(self, generator_id: str, precision: int = StC.DEFAULT_PRECISION):
         super().__init__(generator_id, Statistics)
         self.stats_generator: Optional[Statistics] = None
         self.precision = precision
