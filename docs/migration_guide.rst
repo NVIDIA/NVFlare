@@ -100,7 +100,9 @@ already the default:
 
    add_experiment_tracking(recipe, "mlflow")
 
-Remove these arguments from your job scripts.
+Remove these arguments from your job scripts. If you used ``client_side=True``
+with ``server_side=False`` to keep metrics at each site, remove the whole call
+instead. Removing only the arguments turns on streaming to the server.
 
 This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did not
 send metrics from in-process training scripts, and Flower jobs recorded nothing
@@ -123,10 +125,15 @@ each client target too. Otherwise the receiver gets no metrics:
 
 ``BaseFedJob`` adds it for you if you pass ``analytics_receiver``.
 
-This also affects jobs exported with 2.9 that use ``ClientAPIExecutor`` in
-``external_process`` or ``attach`` mode with a tracking receiver on the server.
-Export them again with 2.10, or add the component to ``config_fed_client.json``
-if it is missing.
+Keeping metrics at the site by default applies to jobs you create or export with
+2.10. Jobs exported with 2.9 keep their configuration, so FedAvg-style jobs still
+include ``ConvertToFedEvent`` and Flower jobs still send metrics to the server.
+Export them again to get the new behavior.
+
+One kind of 2.9 export does change: a job that uses ``ClientAPIExecutor`` in
+``external_process`` or ``attach`` mode without ``ConvertToFedEvent`` no longer
+sends metrics. If it has a tracking receiver on the server, export it again with
+2.10 or add the component to ``config_fed_client.json``.
 
 To record metrics at each site instead, do not call this function. Export the
 job and add a receiver to each client configuration, as described in
