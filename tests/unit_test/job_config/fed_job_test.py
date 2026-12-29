@@ -281,14 +281,20 @@ class TestFedAppAddResource:
 
 
 class TestBaseFedJobMetricStreaming:
-    @pytest.mark.parametrize("with_receiver", [False, True])
-    def test_clients_stream_metrics_only_when_a_receiver_is_given(self, with_receiver):
-        receiver = TBAnalyticsReceiver() if with_receiver else None
+    @pytest.mark.parametrize(
+        "receiver, streams",
+        [
+            (None, False),
+            (TBAnalyticsReceiver(), True),
+            (TBAnalyticsReceiver(events=["analytix_log_stats"]), False),
+        ],
+    )
+    def test_clients_stream_metrics_only_when_a_receiver_records_them(self, receiver, streams):
         job = BaseFedJob(analytics_receiver=receiver)
         job.to_clients({"param": 1})
 
         components = job._deploy_map[ALL_SITES].app_config.components
-        assert ("event_to_fed" in components) is with_receiver
+        assert ("event_to_fed" in components) is streams
 
     def test_client_is_set_up_once_when_a_file_is_added_first(self, tmp_path):
         source = tmp_path / "helper.py"

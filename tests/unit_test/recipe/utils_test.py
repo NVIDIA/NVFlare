@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
 import json
 import os
 import tempfile
@@ -848,20 +849,25 @@ class TestFinalGlobalEvaluation:
             add_final_global_evaluation(recipe)
 
 
+class _DummyReceiver(argparse.Namespace):
+    """Dependency-free tracking receiver that keeps its config as attributes."""
+
+    events = ["fed.analytix_log_stats"]
+
+
 class TestAddExperimentTracking:
     """Test client targeting and per-site configs in add_experiment_tracking."""
 
     @pytest.fixture
     def dummy_tracking(self, monkeypatch):
-        """Register a dependency-free tracking type backed by types.SimpleNamespace."""
+        """Register a dependency-free tracking type."""
         import nvflare.recipe.utils as utils_mod
 
         monkeypatch.setitem(
             utils_mod.TRACKING_REGISTRY,
             "dummy",
-            # json is always importable; argparse.Namespace(**config) acts as the receiver
-            # (unlike types.SimpleNamespace it exposes __module__, so it also survives export).
-            {"package": "json", "receiver_module": "argparse", "receiver_class": "Namespace"},
+            # json is always importable.
+            {"package": "json", "receiver_module": __name__, "receiver_class": "_DummyReceiver"},
         )
         return "dummy"
 
@@ -876,7 +882,7 @@ class TestAddExperimentTracking:
         monkeypatch.setitem(
             utils_mod.TRACKING_REGISTRY,
             "mlflow",
-            {"package": "json", "receiver_module": "argparse", "receiver_class": "Namespace"},
+            {"package": "json", "receiver_module": __name__, "receiver_class": "_DummyReceiver"},
         )
 
     def test_mlflow_defaults_derive_from_recipe_name(self, dummy_mlflow):
@@ -927,7 +933,7 @@ class TestAddExperimentTracking:
         components = recipe._job._deploy_map["server"].app_config.components
         assert components["receiver"].tracking_uri == "u"
         # The receiver keeps its default (federated) events.
-        assert not hasattr(components["receiver"], "events")
+        assert "events" not in vars(components["receiver"])
         assert set(recipe._job._deploy_map) == {"server"}
 
     @staticmethod
@@ -962,6 +968,14 @@ class TestAddExperimentTracking:
         # A second converter would record every metric twice, including when the recipe is exported again.
         assert list(self._export_and_count_converters(recipe, tmp_path / "first").values()) == [1]
         assert list(self._export_and_count_converters(recipe, tmp_path / "second").values()) == [1]
+
+    def test_no_metric_streaming_when_the_receiver_ignores_client_metrics(self, tmp_path):
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe("cyclic", tmp_path)
+        add_experiment_tracking(recipe, "tensorboard", {"events": ["analytix_log_stats"]})
+
+        assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
 
     def test_tracking_works_alongside_a_converter_with_another_prefix(self, dummy_tracking, tmp_path):
         from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent

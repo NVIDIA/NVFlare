@@ -16,7 +16,7 @@ from typing import List, Literal, Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.fl_component import FLComponent
-from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
 from nvflare.app_common.widgets.metrics_artifact_writer import MetricsArtifactWriter
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
 from nvflare.app_common.widgets.validation_json_generator import ValidationJsonGenerator
@@ -119,13 +119,6 @@ class BaseFedJob(FedJob):
             metrics_artifact_writer = MetricsArtifactWriter()
         self.to_server(id="metrics_artifact_writer", obj=metrics_artifact_writer)
 
-        # Convert to fed event
-        if convert_to_fed_event:
-            validate_object_for_job("convert_to_fed_event", convert_to_fed_event, ConvertToFedEvent)
-        elif analytics_receiver:
-            convert_to_fed_event = ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE])
-        self.convert_to_fed_event = convert_to_fed_event
-
         # Analytics receiver (child classes should provide defaults if needed)
         if analytics_receiver:
             validate_object_for_job("analytics_receiver", analytics_receiver, AnalyticsReceiver)
@@ -133,6 +126,13 @@ class BaseFedJob(FedJob):
                 id="receiver",
                 obj=analytics_receiver,
             )
+
+        # Convert to fed event
+        if convert_to_fed_event:
+            validate_object_for_job("convert_to_fed_event", convert_to_fed_event, ConvertToFedEvent)
+        elif analytics_receiver and FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE in analytics_receiver.events:
+            convert_to_fed_event = ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE])
+        self.convert_to_fed_event = convert_to_fed_event
 
         # Framework-specific model setup should be handled by child classes
         # (they receive parameters directly, no need to store them here)
