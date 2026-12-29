@@ -30,7 +30,6 @@ seed_everything(7)
 
 
 DATASET_PATH = "/tmp/nvflare/data/cifar10"
-BATCH_SIZE = 4
 
 transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
 

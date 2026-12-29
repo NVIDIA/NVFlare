@@ -4,6 +4,8 @@ Explore data across sites, convert a training program with the Client API and bu
 
 [Course environment](02.0_introduction/introduction.ipynb) · [Videos](video.md)
 
+Plan for two larger downloads on the first run. Image statistics uses the COVID-19 Radiography Database from Kaggle (about 778 MB), and PyTorch Lightning uses CIFAR-10 (about 170 MB). Allow additional disk space for the extracted files.
+
 ## Lessons
 
 - [Developing federated applications](02.0_introduction/introduction.ipynb)

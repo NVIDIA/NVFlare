@@ -20,7 +20,7 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, precision_score
 
-DATA_ROOT = "/tmp/flare/dataset/heart_disease_data/"
+DATA_ROOT = "/tmp/nvflare/dataset/heart_disease_data/"
 
 MAX_ITERS = 4
 EPSILON = 1.0

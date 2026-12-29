@@ -22,7 +22,7 @@ from nvflare.fuel.utils.log_utils import log_progress
 # Controller Workflow
 class KM(ModelController):
     def __init__(self, min_clients: int):
-        super(KM, self).__init__()
+        super(KM, self).__init__(persistor_id="")
         self.logger = logging.getLogger(self.__class__.__name__)
         self.min_clients = min_clients
         self.num_rounds = 2
@@ -71,7 +71,7 @@ class KM(ModelController):
         return hist_obs_global, hist_cen_global
 
     def distribute_global_hist(self, hist_obs_global, hist_cen_global):
-        self.logger.info("send global accumulated histograms within HE to all sites \n")
+        self.logger.info("send aggregated histograms to all sites\n")
 
         model = FLModel(
             params={"hist_obs_global": hist_obs_global, "hist_cen_global": hist_cen_global},
