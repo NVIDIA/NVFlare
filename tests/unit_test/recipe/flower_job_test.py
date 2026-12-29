@@ -53,6 +53,8 @@ class TestFlowerJob:
         assert executor["args"]["extra_env"] == {"MY_VAR": "value"}
         serialized = config_path.read_text()
         assert "nvflare.app_common.widgets.metric_relay.MetricRelay" in serialized
+        # MLflowReceiver ignores the unprefixed event name.
+        assert "fed.analytix_log_stats" in serialized
         for legacy_name in ("ExternalConfigurator", "CellPipe", "AnalyticsReceiver"):
             assert legacy_name not in serialized
         assert "CLIENT_API_TYPE" not in serialized

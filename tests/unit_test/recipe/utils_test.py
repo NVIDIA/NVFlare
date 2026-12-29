@@ -963,6 +963,21 @@ class TestAddExperimentTracking:
         assert list(self._export_and_count_converters(recipe, tmp_path / "first").values()) == [1]
         assert list(self._export_and_count_converters(recipe, tmp_path / "second").values()) == [1]
 
+    def test_tracking_streams_client_metrics_when_run(self, dummy_tracking, tmp_path):
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe("cyclic", tmp_path)
+        add_experiment_tracking(recipe, dummy_tracking)
+        env = MagicMock()
+        env.deploy.return_value = "job-id"
+
+        recipe.run(env)
+
+        job = env.deploy.call_args.args[0]
+        client_apps = [app for target, app in job._deploy_map.items() if target != "server"]
+        assert len(client_apps) == 1
+        assert "event_to_fed" in client_apps[0].app_config.components
+
     def test_no_metric_streaming_without_tracking(self, tmp_path):
         recipe = self._make_pt_recipe("cyclic", tmp_path)
 

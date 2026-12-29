@@ -15,7 +15,9 @@
 import os.path
 from typing import List, Optional
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.app_common.metrics_exchange.metrics_sender import ANALYTICS_BOOTSTRAP_ENV
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
 from nvflare.app_common.widgets.metric_relay import MetricRelay
 from nvflare.app_opt.flower.defs import Constant as FlowerConstant
 from nvflare.app_opt.flower.http_transport import DEFAULT_MAX_MESSAGE_BYTES
@@ -127,7 +129,8 @@ class FlowerJob(FedJob):
         if flower_content:
             self.to_server(obj=flower_content)
 
-        self.to_clients(MetricRelay(), "metric_relay")
+        # MLflowReceiver only handles the prefixed event name; the other receivers accept both.
+        self.to_clients(MetricRelay(event_type=FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE), "metric_relay")
         executor = FlowerExecutor(
             per_msg_timeout=per_msg_timeout,
             tx_timeout=tx_timeout,
