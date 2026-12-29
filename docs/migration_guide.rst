@@ -25,8 +25,9 @@ applies to:
 * ``SwarmLearningRecipe``: ``aggregation_format=ExchangeFormat.PYTORCH``.
 
 Weights keep their dtype, such as ``bfloat16``, and are held on the CPU after a
-checkpoint is loaded. Built-in FedAvg accumulates and normalizes FP16 and BF16
-updates in FP32, then returns the mean in the original dtype.
+checkpoint is loaded. The default FedAvg, FedOpt, Swarm and SCAFFOLD aggregators
+accumulate and normalize FP16 and BF16 model updates in FP32, then return the
+mean in the original dtype. This also applies to SCAFFOLD control updates.
 ``FedAvgRecipeWithHE`` still uses NumPy because its encryption filters require arrays.
 
 Existing job files that omit these settings use the new defaults. Job files that
