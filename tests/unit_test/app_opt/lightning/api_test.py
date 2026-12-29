@@ -1972,6 +1972,81 @@ class _IteratorNet(TinyLightningNet):
         return super().training_step(batch, batch_idx)
 
 
+@pytest.mark.parametrize("steps", [1, 2, 3])
+@pytest.mark.parametrize("sync_interval", [None, 4])
+def test_exhaustion_partway_through_a_round_requires_restart(steps, sync_interval):
+    class Once(torch.utils.data.IterableDataset):
+        def __init__(self):
+            self.samples = iter(_loader(steps).dataset)
+
+        def __iter__(self):
+            return self.samples
+
+    class Guard(pl.Callback):
+        def on_train_epoch_start(self, trainer, pl_module):
+            if trainer.current_epoch > 1:
+                pytest.fail("Trainer repeated the empty epoch")
+
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(max_steps=4, callbacks=[Guard()])
+        lightning_patch(trainer, sync_every_n_steps=sync_interval)
+        module = RecordingNet()
+        with pytest.raises(RuntimeError, match="Restart.*partial"):
+            trainer.fit(module, train_dataloaders=DataLoader(Once()))
+        assert trainer.global_step == steps
+        with pytest.raises(RuntimeError, match="Restart.*partial"):
+            trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert fake.events == ["receive"]
+    assert len(module.seen) == steps
+
+
+@pytest.mark.parametrize("min_steps", [0, 1])
+def test_empty_epoch_restores_limit_when_early_stopping_raises(min_steps):
+    class MonitorNet(TinyLightningNet):
+        def training_step(self, batch, batch_idx):
+            loss = super().training_step(batch, batch_idx)
+            self.log("train_loss", loss, on_epoch=True)
+            return loss
+
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        stop = EarlyStopping(monitor="train_loss", check_on_train_epoch_end=True)
+        trainer = _pl_trainer(max_epochs=-1, min_steps=min_steps, max_steps=2, callbacks=[_EpochGuard(), stop])
+        lightning_patch(trainer)
+        module = MonitorNet()
+        with pytest.raises(RuntimeError, match="train_loss.*not available"):
+            trainer.fit(module, train_dataloaders=DataLoader(_EmptyStream()))
+        assert trainer.max_epochs == -1
+        assert fake.sent == []
+        trainer.fit(module, train_dataloaders=_loader(2))
+
+    assert fake.steps() == [2]
+
+
+@pytest.mark.parametrize("cause", ["sized", "unsized", "zero-steps", "disabled"])
+def test_direct_callback_reports_skipped_fit_without_poisoning_later_patch(cause):
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake):
+        trainer = _pl_trainer(
+            max_steps=0 if cause == "zero-steps" else 2,
+            limit_train_batches=0 if cause == "disabled" else 1.0,
+            callbacks=[FLCallback(), _EpochGuard()],
+        )
+        module = TinyLightningNet()
+        loader = DataLoader(_EmptyStream()) if cause == "unsized" else _loader(0 if cause == "sized" else 2)
+        with pytest.raises(RuntimeError, match="DataLoader"):
+            trainer.fit(module, train_dataloaders=loader)
+        assert fake.sent == []
+        trainer.fit_loop.epoch_loop.max_steps = 2
+        trainer.limit_train_batches = 1.0
+        lightning_patch(trainer)
+        trainer.fit(module, train_dataloaders=_loader(2))
+
+    assert fake.steps() == [2]
+
+
 @pytest.mark.parametrize("sync_interval", [None, 2])
 def test_skipped_fit_finishes_cleanup_before_raising_and_can_retry(sync_interval, tmp_path):
     lock = tmp_path / "training.lock"
@@ -2002,8 +2077,8 @@ def test_skipped_fit_finishes_cleanup_before_raising_and_can_retry(sync_interval
     assert fake.steps() == [2]
 
 
-@pytest.mark.parametrize("unsized", [False, True])
-def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(unsized):
+@pytest.mark.parametrize("failure", ["sized", "unsized", "early-stopping"])
+def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(failure):
     def run(skip):
         fake = _FakeFlare(_train_tasks(2))
         with _flare(fake):
@@ -2012,9 +2087,16 @@ def test_skipped_fit_between_rounds_preserves_optimizer_and_scheduler_for_retry(
             module = RecordingNet()
             trainer.fit(module, train_dataloaders=_loader(2))
             if skip:
-                loader = DataLoader(_EmptyStream()) if unsized else _loader(0)
-                with pytest.raises(RuntimeError, match="DataLoader"):
-                    trainer.fit(module, train_dataloaders=loader)
+                loader = _loader(0) if failure == "sized" else DataLoader(_EmptyStream())
+                if failure == "early-stopping":
+                    stop = EarlyStopping(monitor="train_loss", check_on_train_epoch_end=True)
+                    trainer.callbacks.append(stop)
+                    with pytest.raises(RuntimeError, match="train_loss.*not available"):
+                        trainer.fit(module, train_dataloaders=loader)
+                    trainer.callbacks.remove(stop)
+                else:
+                    with pytest.raises(RuntimeError, match="DataLoader"):
+                        trainer.fit(module, train_dataloaders=loader)
                 assert fake.steps() == [2]
             trainer.fit(module, train_dataloaders=_loader(2))
 
