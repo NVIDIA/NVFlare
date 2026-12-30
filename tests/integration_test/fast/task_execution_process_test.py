@@ -226,7 +226,7 @@ def test_task_send_writes_to_disk_without_copying_or_retaining_the_model(native_
     identity = TaskAttemptIdentity("job-1", "site-1", "task-1", "train", "disk-send")
     directory = Path(store.create_attempt(identity))
     adapter = TaskInProcessAdapter(on_result=lambda data: store.stage_result(identity, data))
-    adapter.bind(SimpleNamespace(_set_received_shareable=Mock()), None, None)
+    adapter.bind(SimpleNamespace(_set_received_shareable=Mock(), is_evaluate=lambda: False), None, None)
     incoming = Shareable()
     incoming.set_header(AppConstants.CURRENT_ROUND, 3)
     adapter.stage_input(incoming)
