@@ -1673,6 +1673,41 @@ def test_sites_must_share_one_exchange_format(tmp_path, site_formats, expected):
         set_per_site_config(recipe, config)
 
 
+@pytest.mark.parametrize("raw_settings", [{}, {"server_expected_format": None}, {"server_expected_format": "pytorch"}])
+def test_raw_trainer_requires_an_explicit_common_format(tmp_path, raw_settings):
+    script = tmp_path / "train.py"
+    script.touch()
+    recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=2, train_script=str(script))
+    config = {"site-1": {"framework": "raw", **raw_settings}, "site-2": {}}
+    with pytest.raises(ValueError, match="raw.*explicit.*server_expected_format"):
+        set_per_site_config(recipe, config)
+
+    # A rejected configuration can be corrected before the client apps are built.
+    for site in config.values():
+        site["server_expected_format"] = "numpy"
+    set_per_site_config(recipe, config)
+    recipe._ensure_client_apps_prepared()
+    for site in config:
+        assert get_client_executor(recipe, site)._server_expected_format == ExchangeFormat.NUMPY
+
+
+@pytest.mark.parametrize("server_format", [ExchangeFormat.NUMPY, ExchangeFormat.PYTORCH])
+def test_raw_trainer_can_inherit_an_explicit_recipe_format(tmp_path, server_format):
+    from nvflare.fuel.utils.constants import FrameworkType
+
+    script = tmp_path / "train.py"
+    script.touch()
+    recipe = FedAvgRecipe(
+        model=nn.Linear(2, 1), min_clients=2, train_script=str(script), server_expected_format=server_format
+    )
+    set_per_site_config(recipe, {"site-1": {"framework": FrameworkType.RAW}, "site-2": {}})
+    recipe._ensure_client_apps_prepared()
+    assert get_client_executor(recipe, "site-1")._params_exchange_format == ExchangeFormat.RAW
+    assert get_client_executor(recipe, "site-2")._params_exchange_format == ExchangeFormat.PYTORCH
+    for site in ("site-1", "site-2"):
+        assert get_client_executor(recipe, site)._server_expected_format == server_format
+
+
 @pytest.mark.parametrize("server_format", [ExchangeFormat.RAW, ExchangeFormat.NUMPY])
 def test_sites_can_share_a_server_format_across_trainers(tmp_path, server_format):
     script = tmp_path / "train.py"

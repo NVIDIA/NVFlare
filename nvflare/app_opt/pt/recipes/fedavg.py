@@ -72,6 +72,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             PyTorch persistence. A supplied PTFileModelPersistor with allow_numpy_conversion=True
             selects NumPy when the format is omitted. Other custom persistors retain the NumPy
             fallback. An explicit format takes precedence. All sites must use the same format.
+            If any site uses ``framework="raw"``, set the format explicitly on the recipe or at
+            every site. RAW scripts bypass conversion and must return updates in that format.
             Disk aggregation requires PyTorch.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
@@ -169,6 +171,7 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         keep_model_history: bool = False,
         model_history_interval: int = 1,
     ):
+        self._server_format_explicit = server_expected_format is not None
         self.enable_disk_aggregation = enable_disk_aggregation
         if enable_tensor_disk_offload is None:
             enable_tensor_disk_offload = enable_disk_aggregation
@@ -301,6 +304,15 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             raise ValueError(
                 "All sites must use the same server_expected_format so the server can average their updates. "
                 f"Got {names}. Set a common format on the recipe and remove conflicting site overrides."
+            )
+        if (
+            not self._server_format_explicit
+            and any(site.get("framework") == FrameworkType.RAW for site in config.values())
+            and any(site.get("server_expected_format") is None for site in config.values())
+        ):
+            raise ValueError(
+                'With framework="raw", set an explicit server_expected_format on the recipe or at every site. '
+                "RAW scripts bypass conversion and must return updates in that format."
             )
         super()._apply_per_site_config(config)
 
