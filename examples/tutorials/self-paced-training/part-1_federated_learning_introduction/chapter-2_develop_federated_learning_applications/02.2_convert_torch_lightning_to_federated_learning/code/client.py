@@ -30,18 +30,18 @@ seed_everything(7)
 
 
 DATASET_PATH = "/tmp/nvflare/data/cifar10"
-BATCH_SIZE = 4
 
 transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
 
 
 class CIFAR10DataModule(LightningDataModule):
-    def __init__(self, site_index, num_clients, data_dir: str = DATASET_PATH, batch_size: int = 64):
+    def __init__(self, site_index, num_clients, data_dir: str = DATASET_PATH, batch_size: int = 64, max_samples=1000):
         super().__init__()
         self.site_index = site_index
         self.num_clients = num_clients
         self.data_dir = data_dir
         self.batch_size = batch_size
+        self.max_samples = max_samples
 
     def prepare_data(self):
         # Add file lock to prevent multiple simultaneous downloads
@@ -58,8 +58,8 @@ class CIFAR10DataModule(LightningDataModule):
                 root=self.data_dir, train=True, download=False, transform=transform
             )
             local_data = Subset(cifar_full, range(self.site_index, len(cifar_full), self.num_clients))
-            # Keep the first run short; increase this limit for a full experiment.
-            local_data = Subset(local_data, range(min(1000, len(local_data))))
+            if self.max_samples:
+                local_data = Subset(local_data, range(min(self.max_samples, len(local_data))))
             self.cifar_train, self.cifar_val = random_split(
                 local_data, [0.8, 0.2], generator=torch.Generator().manual_seed(7)
             )
@@ -86,14 +86,26 @@ class CIFAR10DataModule(LightningDataModule):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--num_clients", type=int, default=2)
+    parser.add_argument("--local_epochs", type=int, default=1)
+    parser.add_argument(
+        "--max_samples", type=int, default=1000, help="Examples per site before the 80/20 split; 0 uses all"
+    )
     args = parser.parse_args()
+    if args.num_clients <= 0 or args.local_epochs <= 0 or args.max_samples < 0 or 0 < args.max_samples < 5:
+        parser.error("Use positive client/epoch counts and max_samples of at least 5, or 0 for all examples")
     model = LitNet()
-    trainer = Trainer(max_epochs=1, devices=1, accelerator="cpu", enable_progress_bar=False, enable_checkpointing=False)
+    trainer = Trainer(
+        max_epochs=args.local_epochs,
+        devices=1,
+        accelerator="cpu",
+        enable_progress_bar=False,
+        enable_checkpointing=False,
+    )
 
     # (2) patch the lightning trainer
     flare.patch(trainer)
     site_index = int(flare.get_site_name().split("-")[-1]) - 1
-    cifar10_dm = CIFAR10DataModule(site_index, args.num_clients)
+    cifar10_dm = CIFAR10DataModule(site_index, args.num_clients, max_samples=args.max_samples)
 
     while flare.is_running():
         # (3) receives FLModel from NVFlare
@@ -101,6 +113,8 @@ def main():
         # because after flare.patch the trainer.fit/validate will get the
         # global model internally
         input_model = flare.receive()
+        if input_model is None:
+            break
         print(f"\n[Current Round={input_model.current_round}, Site = {flare.get_site_name()}]\n")
 
         # (4) evaluate the current global model to allow server-side model selection
