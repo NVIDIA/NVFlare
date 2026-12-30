@@ -44,7 +44,6 @@ def test_histogram_estimation_uses_only_finite_samples(isolated_fobs, reverse, e
     controller = StatisticsController(config, writer_id="writer")
     # Fix the noise level so the first round must expand [-2, 2] to [-2.5, 2.5].
     cleansers = [MinCountCleanser(10), AddNoiseToMinMax(0.25, 0.25), HistogramBinsCleanser(10)]
-    privacy = StatisticsPrivacyFilter([])
     handlers = {}
     for site, values in (("infinite", [-np.inf, np.inf]), ("mixed", [-np.inf, -2, np.nan, 2, np.inf])):
         generator = DFStatisticsCore()
@@ -56,21 +55,7 @@ def test_histogram_estimation_uses_only_finite_samples(isolated_fobs, reverse, e
         handlers[site] = StatisticsTaskHandler("stats")
         handlers[site].stats_generator = generator
 
-    for task in (StC.STATS_1st_STATISTICS, StC.STATS_2nd_STATISTICS):
-        inputs = controller._prepare_inputs(task)
-        for site in reversed(handlers) if reverse else handlers:
-            result = handlers[site].execute_task(StC.FED_STATS_TASK, inputs, FLContext(), Signal())
-            filtered = privacy.filter_stats_statistics(DXO(DataKind.STATISTICS, result), site, cleansers)
-            controller.withheld_features[site] = fobs.loads(filtered.data[StC.STATS_WITHHELD_FEATURES])
-            for metric, entries in fobs.loads(filtered.data[task]).items():
-                controller.client_statistics.setdefault(metric, {})[site] = entries
-        controller.global_statistics = get_global_stats(
-            controller.global_statistics,
-            controller.client_statistics,
-            task,
-            config,
-            withheld_features=controller.withheld_features,
-        )
+    _run_histogram_rounds(controller, handlers, cleansers, reverse)
 
     stats = controller.global_statistics
     for metric, expected in (("min", -2.5), ("max", 2.5)):
@@ -92,6 +77,49 @@ def test_histogram_estimation_uses_only_finite_samples(isolated_fobs, reverse, e
         first_round = controller._prepare_inputs(StC.STATS_1st_STATISTICS)
         names = [t.name for t in fobs.loads(first_round[StC.STATS_TARGET_STATISTICS])]
         assert names.count("min") == names.count("max") == 1
+
+
+def _run_histogram_rounds(controller, handlers, cleansers, reverse=False):
+    privacy = StatisticsPrivacyFilter([])
+    for task in (StC.STATS_1st_STATISTICS, StC.STATS_2nd_STATISTICS):
+        inputs = controller._prepare_inputs(task)
+        for site in reversed(handlers) if reverse else handlers:
+            result = handlers[site].execute_task(StC.FED_STATS_TASK, inputs, FLContext(), Signal())
+            filtered = privacy.filter_stats_statistics(DXO(DataKind.STATISTICS, result), site, cleansers)
+            withheld = filtered.data.get(StC.STATS_WITHHELD_FEATURES)
+            controller.withheld_features[site] = fobs.loads(withheld) if withheld else {}
+            for metric, entries in fobs.loads(filtered.data[task]).items():
+                controller.client_statistics.setdefault(metric, {})[site] = entries
+        controller.global_statistics = get_global_stats(
+            controller.global_statistics,
+            controller.client_statistics,
+            task,
+            controller.statistic_configs,
+            withheld_features=controller.withheld_features,
+        )
+
+
+@pytest.mark.parametrize("dtype", ["Float32", "Float64"])
+def test_nullable_histogram_uses_non_nan_count_for_privacy(isolated_fobs, dtype):
+    values = pd.Series([0] * 99 + [1], dtype=dtype)
+    generator = DFStatisticsCore()
+    generator.data = {
+        "train": pd.DataFrame({"sparse": values / values}),
+        "test": pd.DataFrame({"mixed": pd.Series([-np.inf, -2, pd.NA, 2, np.inf] * 25, dtype=dtype)}),
+    }
+    handler = StatisticsTaskHandler("stats")
+    handler.stats_generator = generator
+    controller = StatisticsController({"count": {}, "histogram": {"*": {"bins": 2}}}, writer_id="writer")
+    cleansers = [MinCountCleanser(10), AddNoiseToMinMax(0.25, 0.25), HistogramBinsCleanser(10)]
+    _run_histogram_rounds(controller, {"site": handler}, cleansers)
+
+    stats = controller.client_statistics
+    assert stats["count"]["site"]["train"]["sparse"] == 1
+    assert controller.withheld_features["site"]["train"] == ["sparse"]
+    for metric in ("min", "max", "histogram"):
+        assert "sparse" not in stats[metric]["site"]["train"]
+    assert stats["count"]["site"]["test"]["mixed"] == 100
+    assert stats["histogram"]["site"]["test"]["mixed"].bins == [Bin(-np.inf, 0, 50), Bin(0, np.inf, 50)]
 
 
 def test_explicit_bounds_explain_missing_estimates(isolated_fobs, caplog):

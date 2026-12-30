@@ -228,6 +228,10 @@ of configuration order. Otherwise, the DataFrame generator estimates
 them from finite samples. When no finite estimate exists, the site logs
 and omits the missing bound. The sum still uses the original data.
 
+For nullable floating-point columns, both missing values and arithmetic
+NaNs are excluded from the minimum-count check and the histogram.
+Infinities still count toward the threshold.
+
 The standard controller shares a feature's range across datasets. The
 hierarchical controller estimates each dataset's range separately.
 Even a site without a local estimate can count infinities in the first

@@ -44,6 +44,14 @@ def _for_reduction(series):
     return series
 
 
+def _normalize_nullable_float(series: Series) -> Series:
+    # Older pandas can miss arithmetic NaNs in the nullable mask and export object arrays.
+    # Use the native float dtype so the privacy count and histogram see the same samples.
+    if isinstance(series.dtype, (pd.Float32Dtype, pd.Float64Dtype)):
+        return series.astype(series.dtype.numpy_dtype)
+    return series
+
+
 def _histogram_bound(values: Series, reduce) -> Optional[float]:
     """Retry a nonfinite or missing reduction on finite samples, including nullable columns."""
     bound = reduce(values)
@@ -75,7 +83,7 @@ class DFStatisticsCore(Statistics, ABC):
 
     def count(self, dataset_name: str, feature_name: str) -> int:
         df: pd.DataFrame = self.data[dataset_name]
-        return df[feature_name].count()
+        return _normalize_nullable_float(df[feature_name]).count()
 
     def sum(self, dataset_name: str, feature_name: str) -> float:
         df: pd.DataFrame = self.data[dataset_name]
@@ -112,7 +120,7 @@ class DFStatisticsCore(Statistics, ABC):
 
         df = self.data[dataset_name]
         feature: Series = df[feature_name]
-        flattened = feature.to_numpy()
+        flattened = _normalize_nullable_float(feature).to_numpy()
         flattened = flattened[flattened != np.array(None)]
         buckets = get_std_histogram_buckets(
             flattened, num_of_bins, BinRange(global_min_value, global_max_value), bin_edges=bin_edges
