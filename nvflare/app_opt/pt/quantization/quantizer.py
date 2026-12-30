@@ -114,6 +114,10 @@ class ModelQuantizer(ModelParameterFilter):
             values = params[param_name]
             quant_state[param_name] = {}
 
+            if isinstance(values, np.generic):
+                # NumPy aggregation returns a 0-d parameter as a scalar.
+                values = params[param_name] = np.asarray(values)
+
             # check the data type, numpy or torch
             # otherwise error
             if isinstance(values, np.ndarray):
@@ -143,6 +147,9 @@ class ModelQuantizer(ModelParameterFilter):
             # check if the data type is valid, bool can be returned by adaquant so treating as exception
             valid_data_types = DATA_TYPE + (["FLOAT64"] if self.quantization_type == "int4" else [])
             if source_data_type != "bool" and source_data_type.upper() not in valid_data_types:
+                if values.ndim == 0:
+                    # Send a 0-d parameter of a type we cannot encode (e.g. num_batches_tracked of BatchNorm) as is.
+                    continue
                 raise ValueError(
                     f"Invalid source data type: {source_data_type}, valid: {valid_data_types}, param_name: {param_name}"
                 )

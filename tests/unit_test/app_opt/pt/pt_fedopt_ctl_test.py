@@ -18,6 +18,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
+import pytest
+
 from nvflare.app_common.abstract.fl_model import FLModel
 
 _MODULE_NAME = "_nvflare_pt_fedopt_ctl_for_test"
@@ -116,3 +119,33 @@ def test_pt_fedopt_update_model_preserves_aggregated_metrics(monkeypatch):
         assert updated.metrics is None
     finally:
         sys.modules.pop(_MODULE_NAME, None)
+
+
+@pytest.mark.parametrize("as_numpy", [False, True])
+def test_pt_fedopt_update_model_keeps_integral_buffer_dtype(as_numpy):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.fedopt_ctl import FedOpt
+
+    model = torch.nn.BatchNorm1d(1)
+    controller = object.__new__(FedOpt)
+    controller.current_round = 0
+    controller.torch_model = model
+    controller.device = "cpu"
+    controller.optimizer = _FakeOptimizer()
+    controller.lr_scheduler = _FakeLRScheduler()
+    controller.info = MagicMock()
+    controller.optimizer_update = MagicMock(return_value=(model.state_dict(), ["weight", "bias"]))
+    global_params = {name: value.clone() for name, value in model.state_dict().items()}
+    global_params["num_batches_tracked"].fill_(70001)
+    if as_numpy:
+        global_params = {name: value.numpy() for name, value in global_params.items()}
+    # Aggregation returns the counter difference in floating point.
+    model_diff = {name: value * 0 for name, value in global_params.items()}
+    model_diff["num_batches_tracked"] = np.float64(4.0) if as_numpy else torch.tensor(4.0)
+
+    updated = controller.update_model(FLModel(params=global_params), FLModel(params=model_diff, params_type="DIFF"))
+
+    counter = updated.params["num_batches_tracked"]
+    # The controller returns NumPy weights for both kinds of global model.
+    assert counter.dtype == np.int64
+    assert counter.item() == 70005
