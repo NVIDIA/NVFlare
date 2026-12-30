@@ -32,7 +32,7 @@ from nvflare.fuel.f3.drivers.tcp_driver import TcpDriver
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.sfm.constants import HandshakeKeys
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
-from nvflare.private.fed.client import fed_client_base, upgrade
+from nvflare.private.fed.client import client_engine, fed_client_base, upgrade
 from nvflare.private.fed.client.fed_client_base import FederatedClientBase
 from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, wait_for
 
@@ -340,6 +340,34 @@ def test_send_request_before_shutdown_skips_after_close():
     assert client.send_request_before_shutdown(topic="terminal_outcome") is None
     client.cell.send_request.assert_called_once_with(topic="terminal_outcome")
     client.logout_client.assert_called_once()
+
+
+@pytest.mark.parametrize("marker_name", ["shutdown.fl", "restart.fl"])
+def test_shutdown_publishes_marker_after_upload_and_before_logout(tmp_path, monkeypatch, marker_name):
+    client = _make_client()
+    client._log_upload_lock = ObservedLock()
+    marker = tmp_path / marker_name
+    marker_at_logout = []
+    client.logout_client.side_effect = lambda ctx: marker_at_logout.append(marker.exists())
+    monkeypatch.setattr(client_engine, "security_close", MagicMock())
+    entered = threading.Event()
+    release = threading.Event()
+
+    def upload():
+        entered.set()
+        release.wait()
+
+    with ThreadGroup(release) as workers:
+        workers.start(client.upload_log_before_shutdown, upload)
+        assert entered.wait(WAIT_TIMEOUT)
+        workers.start(client_engine.shutdown_client, client, str(marker))
+        assert client._log_upload_lock.blocked.wait(WAIT_TIMEOUT)
+        assert client.communicator.heartbeat_done
+        assert not marker.exists(), "supervisor grace period started while the upload was pending"
+        client.logout_client.assert_not_called()
+
+    assert marker_at_logout == [True]
+    assert client.status == client_engine.ClientStatus.STOPPED
 
 
 def test_close_waits_for_terminal_request_before_logout():

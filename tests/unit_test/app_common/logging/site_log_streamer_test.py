@@ -18,6 +18,8 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import (
     FLContextKey,
@@ -175,14 +177,18 @@ def test_no_upload_for_empty_file_or_job_reaped_after_system_end(tmp_path):
         thread.assert_not_called()
 
 
-def test_queued_upload_skips_retired_session(tmp_path):
+@pytest.mark.parametrize("shutdown", ["system_end", "close"])
+def test_queued_upload_skips_shutdown_or_retired_session(tmp_path, shutdown):
     streamer, ctx, path = _completed_job(tmp_path)
     with open(path, "w") as log:
         log.write("failure")
     with _allow_streaming(True), patch("nvflare.app_common.logging.site_log_streamer.threading.Thread") as thread:
         streamer._on_job_completed(EventType.JOB_COMPLETED, ctx)
         upload = thread.call_args.kwargs
-    ctx.get_prop(SystemComponents.FED_CLIENT).close()
+    if shutdown == "system_end":
+        fire_event_to_components(EventType.SYSTEM_END, [streamer], ctx)
+    else:
+        ctx.get_prop(SystemComponents.FED_CLIENT).close()
     with patch("nvflare.app_common.logging.site_log_streamer.LogStreamer.stream_log") as stream:
         upload["target"](*upload["args"])
         stream.assert_not_called()

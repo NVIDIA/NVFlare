@@ -259,8 +259,8 @@ def test_only_live_logs_wait_for_cleanup_writes(tmp_path, monkeypatch, completed
         producer.close()
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-def test_completed_parent_log_never_queues_a_late_abort(tmp_path, cancel):
+@pytest.mark.parametrize("outcome", ["success", "shutdown", "shutdown_during_bootstrap"])
+def test_completed_parent_log_never_queues_a_late_abort(tmp_path, outcome):
     path = tmp_path / "error_log.txt"
     path.write_bytes(b"ab")
     ctx = FLContext()
@@ -270,8 +270,10 @@ def test_completed_parent_log_never_queues_a_late_abort(tmp_path, cancel):
 
     def send(topic, request, timeout, **kwargs):
         sent.append((topic, request.get(KEY_DATA), timeout))
-        if cancel:
+        if outcome != "success":
             stop.set()
+        if outcome == "shutdown_during_bootstrap" and topic == TOPIC_STREAM_REQUEST:
+            return {"server": make_reply(ReturnCode.EXECUTION_EXCEPTION)}
         return {"server": make_reply(ReturnCode.OK)}
 
     streamer = ObjectStreamer(Mock(send_aux_request=send))
@@ -279,7 +281,7 @@ def test_completed_parent_log_never_queues_a_late_abort(tmp_path, cancel):
     engine.stream_objects.side_effect = streamer.stream
     ctx.put(ReservedKey.ENGINE, engine, private=True, sticky=False)
     try:
-        LogStreamer.stream_log(
+        rc, _ = LogStreamer.stream_log(
             Channels.LOG_STREAMING_CHANNEL,
             LIVE_LOG_TOPIC,
             {},
@@ -295,7 +297,9 @@ def test_completed_parent_log_never_queues_a_late_abort(tmp_path, cancel):
     assert all(timeout > 0 for _, _, timeout in sent)
     frames = [(topic, data) for topic, data, _ in sent]
     expected = [(TOPIC_STREAM_REQUEST, b"a")]
-    if cancel:
+    if outcome == "shutdown_during_bootstrap":
+        assert rc == ReturnCode.TASK_ABORTED
+    if outcome != "success":
         expected.append((TOPIC_STREAM_ABORT, None))
     else:
         expected.extend([(TOPIC_STREAM_REQUEST, b"b"), (TOPIC_STREAM_REQUEST, None)])
