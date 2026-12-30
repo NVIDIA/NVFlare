@@ -33,7 +33,7 @@ def is_replicated_ddp(trainer) -> bool:
     )
 
 
-def share_ddp_model(trainer, receive_task=None, has_hooks=False, pending_model=None):
+def share_ddp_model(trainer, receive_task=None, has_hooks=False, pending_model=None, on_fallback=None):
     """Share a new task or refresh the tensor layout for a pending validation model.
 
     A None layout means every rank received the full model and should load it locally.
@@ -53,6 +53,13 @@ def share_ddp_model(trainer, receive_task=None, has_hooks=False, pending_model=N
             if can_sync and model is not None and model.params:
                 layout = replica_layout(trainer.lightning_module, strategy.root_device.type, model.params)
             if layout is None:
+                if model is not None and model.params and on_fallback is not None:
+                    reason = (
+                        "the model contains state that cannot be updated in place"
+                        if can_sync
+                        else "a rank uses a receive hook or requires local state loading"
+                    )
+                    on_fallback(reason)
                 header = model
             elif pending_model is None:
                 # Preserve the Client API's original model for DIFF transfers.

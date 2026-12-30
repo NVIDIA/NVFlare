@@ -83,6 +83,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
     from pytorch_lightning.plugins.environments import LightningEnvironment
     from pytorch_lightning.strategies import DDPStrategy
     from torch.utils.data import DataLoader, TensorDataset
+    from torchmetrics import Accuracy
 
     from nvflare.app_common.abstract.fl_model import FLModel
     from nvflare.app_opt.lightning.api import patch as lightning_patch
@@ -91,6 +92,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
         def __init__(self):
             super().__init__()
             self.fc = torch.nn.Linear(2, 2)
+            self.accuracy = Accuracy(task="multiclass", num_classes=2)
             self.register_buffer("counter", torch.tensor(-1))
             self.seen = []
             self.validated = 0
@@ -98,7 +100,9 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
         def training_step(self, batch, batch_idx):
             self.seen.append((self.fc.weight.device.type, float(self.fc.weight.detach()[0, 0]), self.counter.item()))
             inputs, labels = batch
-            return F.cross_entropy(self.fc(inputs), labels)
+            outputs = self.fc(inputs)
+            self.accuracy.update(outputs.detach(), labels)
+            return F.cross_entropy(outputs, labels)
 
         def validation_step(self, batch, batch_idx):
             inputs, labels = batch

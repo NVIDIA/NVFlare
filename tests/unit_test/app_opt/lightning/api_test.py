@@ -247,6 +247,20 @@ def test_ddp_falls_back_to_full_payload_when_local_load_is_required(ddp_trainer,
         assert module.fc.loaded
 
 
+def test_ddp_logs_full_model_fallback_only_once_per_callback(ddp_trainer, caplog):
+    trainer, broadcast = ddp_trainer
+    module = trainer.lightning_module
+    callback = _make_callback()
+    module.fc.register_load_state_dict_post_hook(lambda *args: None)
+    with caplog.at_level(logging.WARNING):
+        model = FLModel(params=module.state_dict())
+        callback._receive_task = lambda: (model, (True, False, False))
+        for _ in range(2):
+            callback._receive_and_update_model(trainer, module)
+    assert caplog.text.count("broadcasting the full model") == 1
+    broadcast.assert_not_called()
+
+
 def test_receive_and_update_model_raises_when_no_keys_match_and_suggests_prefix():
     callback = _make_callback()
     module = SimpleNet()

@@ -232,6 +232,7 @@ class _FLCallbackBase(Callback):
         init(rank=str(rank))
         task_exchange = get_config().get(ConfigKey.TASK_EXCHANGE, {})
         self.train_with_evaluation = task_exchange.get(ConfigKey.TRAIN_WITH_EVAL, False)
+        self._warned_ddp_fallback = False
         self._ddp_layout = None
         self._clear_peer_cache = False
         self._diff_transfer = task_exchange.get(ConfigKey.TRANSFER_TYPE) == TransferType.DIFF
@@ -523,11 +524,20 @@ class _FLCallbackBase(Callback):
 
             cleanup_memory(cuda_empty_cache=True)
 
+    def _warn_ddp_fallback(self, reason):
+        if not self._warned_ddp_fallback:
+            self._warned_ddp_fallback = True
+            self.logger.warning(
+                "Lightning DDP is broadcasting the full model because %s. Peak memory may rise.", reason
+            )
+
     def _reload_pending_model(self, trainer, pl_module, model: FLModel):
         if self._ddp_layout is not None:
             # fit() may use a different module than validate(). Recheck the training layout
             # against the original weights on rank zero without receiving the task again.
-            model, _, self._ddp_layout, _ = share_ddp_model(trainer, pending_model=model)
+            model, _, self._ddp_layout, _ = share_ddp_model(
+                trainer, pending_model=model, on_fallback=self._warn_ddp_fallback
+            )
         self._update_model(trainer, pl_module, model)
 
     def _update_model(self, trainer, pl_module, model: FLModel):
@@ -579,7 +589,7 @@ class _FLCallbackBase(Callback):
         if is_replicated_ddp(trainer):
             has_hooks = _has_fl_hooks(trainer, "on_fl_receive", "on_fl_model_loaded")
             model, flags, self._ddp_layout, self._clear_peer_cache = share_ddp_model(
-                trainer, self._receive_task, has_hooks
+                trainer, self._receive_task, has_hooks, on_fallback=self._warn_ddp_fallback
             )
             self._is_training, self._is_evaluation, self._is_submit_model = flags
             return model
