@@ -270,7 +270,9 @@ def test_custom_device_manager_retains_finite_timeout_behavior(monkeypatch):
 def test_selection_progress_timeout_stops_job_when_assigned_devices_abandon(monkeypatch):
     """Issue #5451: opt-in selection_progress_timeout fires when assigned devices never report, while device_wait_timeout stays scoped to join/refill."""
     mock_time = MagicMock(return_value=0.0)
+    mock_monotonic = MagicMock(return_value=0.0)
     monkeypatch.setattr("nvflare.edge.assessors.model_update.time.time", mock_time)
+    monkeypatch.setattr("nvflare.edge.assessors.model_update.time.monotonic", mock_monotonic)
 
     # Case 1: finite device_wait_timeout alone does not stop a job while devices are training
     assessor, _, device_manager, fl_ctx = _setup(num_updates_for_model=2, device_reuse=False)
@@ -282,36 +284,39 @@ def test_selection_progress_timeout_stops_job_when_assigned_devices_abandon(monk
     assert assessor.device_wait_start_time is None
 
     mock_time.return_value = 900.0
+    mock_monotonic.return_value = 900.0
     assert assessor.assess(fl_ctx) == Assessment.CONTINUE
 
-    # Case 2: opt-in selection_progress_timeout stops when both selected devices go silent
+    # Case 2: opt-in selection_progress_timeout stops when both selected devices go silent (even if wall clock jumps backward)
     mock_time.return_value = 0.0
+    mock_monotonic.return_value = 100.0
     assessor_p, _, _, fl_ctx_p = _setup(num_updates_for_model=2, device_reuse=False)
     assessor_p.selection_progress_timeout = 10
     assessor_p.process_child_update(_report(0, devices=_devices(["A", "B"])), fl_ctx_p)
-    mock_time.return_value = 900.0
+    mock_time.return_value = -500.0
+    mock_monotonic.return_value = 115.0
     accepted, _ = assessor_p.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx_p)
     assert accepted is False
     assert assessor_p.assess(fl_ctx_p) == Assessment.WORKFLOW_DONE
 
     # Case 3: min_hole_to_fill=2, one device reports but the second stays silent below the refill threshold
-    mock_time.return_value = 0.0
+    mock_monotonic.return_value = 0.0
     assessor2, _, device_manager2, fl_ctx2 = _setup(num_updates_for_model=2, device_reuse=False)
     device_manager2.min_hole_to_fill = 2
     assessor2.selection_progress_timeout = 10
 
     assessor2.process_child_update(_report(0, devices=_devices(["A", "B"])), fl_ctx2)
-    mock_time.return_value = 5.0
+    mock_monotonic.return_value = 5.0
     accepted, _ = assessor2.process_child_update(_report(1, model_updates={1: _model_update(1, ["A"])}), fl_ctx2)
     assert accepted is True
     assert set(device_manager2.current_selection) == {"B"}
     assert assessor2.assess(fl_ctx2) == Assessment.CONTINUE
 
     # A completing at 5.0 restarted the 10s deadline (expires after 15.0, not 10.0)
-    mock_time.return_value = 11.0
+    mock_monotonic.return_value = 11.0
     assert assessor2.assess(fl_ctx2) == Assessment.CONTINUE
 
-    mock_time.return_value = 16.0
+    mock_monotonic.return_value = 16.0
     accepted, _ = assessor2.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx2)
     assert accepted is False
     assert assessor2.assess(fl_ctx2) == Assessment.WORKFLOW_DONE
@@ -336,8 +341,8 @@ def test_custom_device_manager_returning_none_selection():
 
 def test_partial_refill_does_not_postpone_selection_progress_timeout(monkeypatch):
     """Availability-only arrivals that add to a non-empty selection must not reset selection_progress_timeout."""
-    mock_time = MagicMock(return_value=0.0)
-    monkeypatch.setattr("nvflare.edge.assessors.model_update.time.time", mock_time)
+    mock_monotonic = MagicMock(return_value=0.0)
+    monkeypatch.setattr("nvflare.edge.assessors.model_update.time.monotonic", mock_monotonic)
 
     assessor, _, device_manager, fl_ctx = _setup(num_updates_for_model=3, device_reuse=False)
     device_manager.device_selection_size = 3
@@ -346,18 +351,37 @@ def test_partial_refill_does_not_postpone_selection_progress_timeout(monkeypatch
 
     # Two devices start at t=0; one completes at t=5, leaving {"B"} in selection (progress timer -> 5.0).
     assessor.process_child_update(_report(0, devices=_devices(["A", "B", "C"])), fl_ctx)
-    mock_time.return_value = 5.0
+    mock_monotonic.return_value = 5.0
     assessor.process_child_update(_report(1, model_updates={1: _model_update(1, ["A", "C"])}), fl_ctx)
     assert set(device_manager.current_selection) == {"B"}
 
     # At t=9, a new device D joins via availability-only report and refills a slot, with no completion.
-    mock_time.return_value = 9.0
+    mock_monotonic.return_value = 9.0
     accepted, _ = assessor.process_child_update(_report(1, devices=_devices(["D"])), fl_ctx)
     assert accepted is True
     assert set(device_manager.current_selection) == {"B", "D"}
 
     # Deadline must still be 5.0 + 10.0 = 15.0 (not pushed to 9.0 + 10.0 = 19.0).
-    mock_time.return_value = 16.0
+    mock_monotonic.return_value = 16.0
+    assert assessor.assess(fl_ctx) == Assessment.WORKFLOW_DONE
+
+
+def test_preselected_device_starts_progress_timer_when_refill_unavailable(monkeypatch):
+    """Preselected devices start selection_progress_timeout even when should_fill_selection() is True and refill fails."""
+    mock_monotonic = MagicMock(return_value=0.0)
+    monkeypatch.setattr("nvflare.edge.assessors.model_update.time.monotonic", mock_monotonic)
+
+    assessor, _, _, fl_ctx = _setup(num_updates_for_model=2)
+    device_manager = _CustomDeviceManager(device_selection_size=2, device_reuse=False)
+    device_manager.current_selection = {"preselected": 1}
+    assessor.device_manager = device_manager
+    assessor.selection_progress_timeout = 10
+
+    accepted, _ = assessor.process_child_update(_report(0, devices=_devices(["d1"])), fl_ctx)
+    assert accepted is True
+    assert assessor.assess(fl_ctx) == Assessment.CONTINUE
+
+    mock_monotonic.return_value = 11.0
     assert assessor.assess(fl_ctx) == Assessment.WORKFLOW_DONE
 
 

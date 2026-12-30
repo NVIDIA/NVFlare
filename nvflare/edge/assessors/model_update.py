@@ -113,7 +113,7 @@ class ModelUpdateAssessor(Assessor):
         ):
             return False
 
-        elapsed = time.time() - self._selection_progress_time
+        elapsed = time.monotonic() - self._selection_progress_time
         if elapsed > self.selection_progress_timeout:
             self.log_error(
                 fl_ctx,
@@ -273,7 +273,7 @@ class ModelUpdateAssessor(Assessor):
                 if not selection_after:
                     self._selection_progress_time = None
                 elif selection_after != selection_before:
-                    self._selection_progress_time = time.time()
+                    self._selection_progress_time = time.monotonic()
 
         else:
             self.log_debug(fl_ctx, "no model updates")
@@ -294,8 +294,6 @@ class ModelUpdateAssessor(Assessor):
                     self.log_info(fl_ctx, "Generate initial model and fill selection")
                     self.model_manager.generate_new_model(fl_ctx)
                 self.device_manager.fill_selection(self.model_manager.current_model_version, fl_ctx)
-                if track_progress and self._selection_progress_time is None and self._get_selection_keys(fl_ctx):
-                    self._selection_progress_time = time.time()
                 # prune old model versions that are no longer active
                 active_model_versions = self.device_manager.get_active_model_versions(fl_ctx)
                 self.model_manager.prune_model_versions(active_model_versions, fl_ctx)
@@ -306,8 +304,8 @@ class ModelUpdateAssessor(Assessor):
                 if self.device_wait_start_time is None:
                     self.device_wait_start_time = time.time()
                     self.log_info(fl_ctx, f"Starting device wait timer (timeout: {self.device_wait_timeout}s)")
-        elif track_progress and self._selection_progress_time is None and self._get_selection_keys(fl_ctx):
-            self._selection_progress_time = time.time()
+        if track_progress and self._selection_progress_time is None and self._get_selection_keys(fl_ctx):
+            self._selection_progress_time = time.monotonic()
 
         # Prepare reply
         model = None
