@@ -14,6 +14,7 @@
 
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from nvflare.app_opt.statistics.visualization.statistics_visualization import Visualization
@@ -51,12 +52,51 @@ def test_available_histograms_survive_missing_features_and_sites(visualization, 
     assert "site-1-train" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("histogram", [None, []])
+@pytest.mark.parametrize("histogram", [None, [], np.empty((0, 3))])
 def test_empty_site_histogram_does_not_discard_an_available_site(visualization, histogram, capsys):
     data = {"x": {"histogram": {"empty": {"train": histogram}, "available": {"test": [[1, 2, 4]]}}}}
     result = visualization.get_histogram_dataframes(data, "percent", ["x"])
     assert result["x"].to_dict() == {"available-test": {1: 1.0}}
     assert "empty-train" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("display_format, expected", [("sample_count", [2, 3]), ("percent", [0.4, 0.6])])
+def test_numpy_histogram(visualization, display_format, expected):
+    data = {"x": {"histogram": {"site": {"train": np.array([[0, 1, 2], [1, 2, 3]])}}}}
+    df = visualization.get_histogram_dataframes(data, display_format)["x"]
+    pd.testing.assert_frame_equal(df, pd.DataFrame({"site-train": expected}, index=[0, 1]))
+
+
+@pytest.mark.parametrize("test_bins", [[[10, 11, 4], [11, 12, 6]], [[10, 11, 4], [11, 12, 6], [12, 13, 10]]])
+def test_datasets_keep_their_own_bin_edges_after_an_empty_histogram(visualization, test_bins):
+    datasets = {"empty": [], "train": [[0, 1, 2], [1, 2, 3]], "test": test_bins}
+    data = {"x": {"histogram": {"site": datasets}}}
+    df = visualization.get_histogram_dataframes(data)["x"]
+    assert list(df.columns) == ["site-train", "site-test"]
+    assert df["site-train"].dropna().to_dict() == {0: 2, 1: 3}
+    assert df["site-test"].dropna().to_dict() == {low: count for low, _, count in test_bins}
+    assert pd.isna(df.loc[0, "site-test"])
+
+
+def test_overlapping_grids_normalize_each_dataset_separately(visualization):
+    datasets = {"train": [[0, 1, 0], [1, 2, 2]], "test": [[1, 2, 3], [2, 3, 1]]}
+    data = {"x": {"histogram": {"site": datasets}}}
+    df = visualization.get_histogram_dataframes(data, "percent")["x"]
+    expected = pd.DataFrame({"site-train": [0.0, 1.0, np.nan], "site-test": [np.nan, 0.75, 0.25]}, index=[0, 1, 2])
+    pd.testing.assert_frame_equal(df, expected)
+
+
+def test_plot_marks_isolated_points_for_interleaved_grids(visualization, monkeypatch):
+    plot = Mock()
+    monkeypatch.setattr(pd.plotting.PlotAccessor, "line", plot)
+    datasets = {"train": [[0, 2, 3], [2, 4, 1]], "test": [[1, 3, 4], [3, 5, 6]]}
+    visualization.show_histograms({"x": {"histogram": {"site": datasets}}})
+    assert plot.call_count == 2
+    assert all(call.kwargs.get("marker") for call in plot.call_args_list)
+
+    plot.reset_mock()
+    visualization.show_histograms({"x": {"histogram": {"site": {"train": datasets["train"]}}}}, plot_type="main")
+    plot.assert_called_once_with(rot=40, title="x")
 
 
 def test_zero_sample_percentages_are_unavailable(visualization, capsys):
