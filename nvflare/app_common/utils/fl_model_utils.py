@@ -13,7 +13,10 @@
 # limitations under the License.
 
 
+import sys
 from typing import Any, Optional
+
+import numpy as np
 
 from nvflare.apis.dxo import DXO, DataKind, from_shareable, get_fl_model_parameter_kind
 from nvflare.apis.fl_context import FLContext
@@ -31,6 +34,77 @@ params_type_to_data_kind = {
     ParamsType.DIFF.value: DataKind.WEIGHT_DIFF,
 }
 data_kind_to_params_type = {v: k for k, v in params_type_to_data_kind.items()}
+
+
+def restore_batch_count(name, global_value, value, difference=None):
+    """Return the updated value of a BatchNorm num_batches_tracked counter in the integral dtype of the global model.
+
+    Aggregation averages this counter in floating point. Without this step, the next model message can quantize the
+    counter like a weight and change it, and a client that loads the model truncates it.
+
+    The value is rounded to the nearest integer, because the average of equal counters can be slightly smaller than the
+    counter and a cast truncates. A value that is not finite, not in the range of the integral dtype or not of the same
+    kind (tensor or NumPy) as the global value is returned unchanged. The same is true for every other parameter and for
+    a value with one or more dimensions, because the counter of BatchNorm is 0-d.
+
+    Args:
+        name: parameter name.
+        global_value: value in the global model before the update.
+        value: value after the update.
+        difference: the aggregated difference, if value is the sum of global_value and a difference. For tensors, the
+            integral sum is then calculated again from it, because the FP32 sum can lose a unit of a large counter.
+    """
+    if not isinstance(name, str) or name.rpartition(".")[2] != "num_batches_tracked":
+        return value
+    numpy_types = (np.ndarray, np.generic)
+    if isinstance(value, numpy_types) and isinstance(global_value, numpy_types):
+        dtype = global_value.dtype
+        if value.ndim or global_value.ndim:
+            return value
+        if not np.issubdtype(dtype, np.integer) or not np.issubdtype(value.dtype, np.floating):
+            return value
+        limits = np.iinfo(dtype)
+        rounded = np.round(np.asarray(value, dtype=np.float64))
+        if not limits.min <= rounded < float(limits.max) + 1:
+            return value
+        return np.asarray(rounded, dtype=dtype)
+    # A tensor already requires PyTorch to be loaded. Keep it optional here.
+    torch = sys.modules.get("torch")
+    tensor_type = getattr(torch, "Tensor", None)
+    if tensor_type is None or not isinstance(value, tensor_type) or not isinstance(global_value, tensor_type):
+        return value
+    if value.ndim or global_value.ndim:
+        return value
+    dtype = global_value.dtype
+    if dtype not in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8) or not value.is_floating_point():
+        return value
+    limits = torch.iinfo(dtype)
+    rounded = value.round()
+    # The upper limit of int64 is not a floating-point number, so compare with the next power of two.
+    in_range = rounded.isfinite() & (rounded >= limits.min) & (rounded < float(limits.max) + 1)
+    if not in_range.all():
+        return value
+    if difference is None:
+        return rounded.to(dtype)
+    # Add only integers, because a sum in the dtype of the difference can lose a unit. An average that ends in .5 rounds to
+    # the even number, so let the total decide such a tie, as for the full counter.
+    difference = torch.as_tensor(difference)
+    rounded = difference.round()
+    rest = difference - rounded
+    total = global_value + rounded.to(dtype)
+    if rest.abs() == 0.5 and total % 2 == 1:
+        total = total + (1 if rest > 0 else -1)
+    return total
+
+
+def restore_batch_counts(global_params, params):
+    """Return params, or a copy of it in which the counters have the integral dtype that they have in global_params."""
+    # A lazy mapping would load its tensors here. The lazy references that a dict can hold are not tensors, so
+    # restore_batch_count returns them unchanged.
+    if not isinstance(global_params, dict) or not isinstance(params, dict):
+        return params
+    restored = {name: restore_batch_count(name, global_params.get(name), value) for name, value in params.items()}
+    return restored if any(restored[name] is not value for name, value in params.items()) else params
 
 
 class FLModelUtils:
@@ -236,10 +310,11 @@ class FLModelUtils:
         model.metrics = model_update.metrics
 
         if model_update.params_type == ParamsType.FULL:
-            model.params = model_update.params
+            model.params = restore_batch_counts(model.params, model_update.params)
         elif model_update.params_type == ParamsType.DIFF:
             for v_name, v_value in model_update.params.items():
-                model.params[v_name] = model.params[v_name] + v_value
+                old_value = model.params[v_name]
+                model.params[v_name] = restore_batch_count(v_name, old_value, old_value + v_value, v_value)
         else:
             raise RuntimeError(f"params_type {model_update.params_type} of `model_update` not supported!")
         return model
