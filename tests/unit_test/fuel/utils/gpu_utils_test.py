@@ -98,6 +98,24 @@ AMDSMI_MEM_USAGE_JSON = {
 }
 
 
+class TestToolProbes:
+    """has_nvidia_smi/has_rocm_smi/has_amd_smi just report whether their binary is on PATH."""
+
+    @pytest.mark.parametrize(
+        "probe,binary",
+        [
+            (gpu_utils.has_nvidia_smi, "nvidia-smi"),
+            (gpu_utils.has_rocm_smi, "rocm-smi"),
+            (gpu_utils.has_amd_smi, "amd-smi"),
+        ],
+    )
+    @pytest.mark.parametrize("which_result,expected", [("/usr/bin/tool", True), (None, False)])
+    def test_probe_reflects_which_result(self, probe, binary, which_result, expected):
+        with patch("shutil.which", return_value=which_result) as mock_which:
+            assert probe() is expected
+        mock_which.assert_called_once_with(binary)
+
+
 class TestNvidiaPathUnchanged:
     """When nvidia-smi is present the NVIDIA path is used unchanged."""
 
