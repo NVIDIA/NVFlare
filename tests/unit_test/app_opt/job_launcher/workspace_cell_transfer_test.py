@@ -326,6 +326,18 @@ class TestWorkspaceTransferManager:
             assert "local/pod_specs/" + worker_template.replace(os.sep, "/") not in names
 
     @pytest.mark.parametrize("zip_fn", [_zip_workspace_to_file, _zip_results_to_file])
+    def test_bundles_preserve_job_directories_starting_with_two_dots(self, zip_fn, tmp_path):
+        output = tmp_path / JOB_ID / "..results" / "metrics.json"
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b'{"score": 1}')
+        bundle = tmp_path / "bundle.zip"
+
+        zip_fn(str(tmp_path), JOB_ID, str(bundle))
+
+        with zipfile.ZipFile(bundle) as zf:
+            assert zf.read(f"{JOB_ID}/..results/metrics.json") == b'{"score": 1}'
+
+    @pytest.mark.parametrize("zip_fn", [_zip_workspace_to_file, _zip_results_to_file])
     def test_bundles_exclude_job_credential(self, zip_fn):
         with tempfile.TemporaryDirectory() as ws_root, tempfile.TemporaryDirectory() as tmp:
             _make_workspace(ws_root, JOB_ID)
