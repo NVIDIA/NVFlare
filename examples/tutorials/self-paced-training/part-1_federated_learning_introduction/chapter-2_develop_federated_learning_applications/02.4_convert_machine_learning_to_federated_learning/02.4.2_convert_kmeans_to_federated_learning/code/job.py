@@ -47,8 +47,11 @@ def main():
         min_clients=args.num_clients,
         num_rounds=args.num_rounds,
         n_clusters=n_clusters,
+        key_metric="homogeneity",
         train_script="client.py",
     )
+    # Report each site's homogeneity. Averaging it would not give a pooled clustering score.
+    recipe.aggregator.record_site_metrics = True
     set_per_site_config(
         recipe,
         {
