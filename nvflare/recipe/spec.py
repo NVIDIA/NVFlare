@@ -28,7 +28,6 @@ from nvflare.fuel.utils.secret_utils import (
 )
 from nvflare.job_config.api import FedJob
 from nvflare.job_config.defs import FilterType
-from nvflare.job_config.file_source import FileSource
 from nvflare.recipe import _args, _run_summary
 
 # Preserve the existing public default while keeping argument handling private.
@@ -604,6 +603,8 @@ class Recipe(ABC):
             raise TypeError(f"dest_dir must be a str, got {type(dest_dir).__name__}")
         if ".." in dest_dir.replace("\\", "/").split("/"):
             raise ValueError("dest_dir must not contain parent directory traversal")
+        from nvflare.job_config.file_source import FileSource
+
         return FileSource(file_path, dest_dir=dest_dir)
 
     @staticmethod

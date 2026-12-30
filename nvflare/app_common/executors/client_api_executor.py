@@ -36,7 +36,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
 from nvflare.app_common.utils.task_result_utils import requires_materialized_task_result
 from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
-from nvflare.client.config import ExchangeFormat, TransferType, default_server_format, normalize_exchange_format
+from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
 from nvflare.client.converter_utils import validate_format_pair
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
@@ -301,6 +301,8 @@ class ClientAPIExecutor(Executor):
         self._train_with_evaluation = train_with_evaluation
         self._params_exchange_format = normalize_exchange_format(params_exchange_format, "params_exchange_format")
         if server_expected_format is None:
+            from nvflare.client.config import default_server_format
+
             server_expected_format = default_server_format(self._params_exchange_format)
         self._server_expected_format = normalize_exchange_format(server_expected_format, "server_expected_format")
         validate_format_pair(self._params_exchange_format, self._server_expected_format)
