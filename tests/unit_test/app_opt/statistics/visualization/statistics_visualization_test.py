@@ -116,3 +116,19 @@ def test_show_histograms_only_plots_available_features(visualization, monkeypatc
 def test_unknown_feature_is_reported_as_unavailable(visualization, capsys):
     assert visualization.get_histogram_dataframes({}, white_list_features=["unknown"]) == {}
     assert "No statistics available for feature 'unknown'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("edge", [0.0, -np.inf])
+@pytest.mark.parametrize("display_format, expected", [("sample_count", [1, 3, 6]), ("percent", [0.1, 0.3, 0.6])])
+def test_repeated_lower_edges_preserve_each_bin_on_mixed_grids(visualization, edge, display_format, expected):
+    datasets = {
+        "narrow": [[edge, edge, 1], [edge, 1, 3], [1, 2, 6]],
+        "wide": [[edge, 2, 2], [2, 4, 3]],
+    }
+    data = {"x": {"histogram": {"site": datasets}}}
+    frame = visualization.get_histogram_dataframes(data, display_format)["x"]
+
+    assert frame.index.tolist() == [edge, edge, 1, 2]
+    assert frame["site-narrow"].dropna().tolist() == expected
+    assert frame["site-wide"].dropna().tolist() == ([2, 3] if display_format == "sample_count" else [0.4, 0.6])
+    assert pd.isna(frame["site-wide"].iloc[1])

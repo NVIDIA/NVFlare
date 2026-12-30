@@ -102,8 +102,19 @@ class Visualization:
                         continue
                     counts = [count / total for count in counts]
                 hists[ds] = pd.Series(counts, index=edges)
-            if hists:
-                feature_dfs[feature] = pd.DataFrame(hists)
+            if not hists:
+                continue
+            # Rounding can give several bins the same lower edge. Align by occurrence as
+            # well as edge, then restore the numeric coordinates for plotting.
+            repeated = any(not series.index.is_unique for series in hists.values())
+            if repeated:
+                for series in hists.values():
+                    occurrence = series.groupby(level=0, sort=False, dropna=False).cumcount()
+                    series.index = pd.MultiIndex.from_arrays([series.index, occurrence])
+            frame = pd.DataFrame(hists)
+            if repeated:
+                frame.index = frame.index.get_level_values(0)
+            feature_dfs[feature] = frame
 
         return feature_dfs
 
