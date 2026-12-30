@@ -251,8 +251,12 @@ def test_estimated_histograms_ignore_nan_bounds(isolated_fobs, hierarchical, rev
     for level in levels:
         assert level["min"]["train"]["mixed"] == -2.0
         assert level["max"]["train"]["mixed"] == 4.0
-        assert np.isnan(level["min"]["train"]["empty"])
-        assert np.isnan(level["max"]["train"]["empty"])
+        # Preserve a reported NaN, but never invent a bound if every generator omitted it.
+        for metric in ("min", "max"):
+            if any("empty" in site["train"] for site in controller.client_statistics[metric].values()):
+                assert np.isnan(level[metric]["train"]["empty"])
+            else:
+                assert "empty" not in level[metric]["train"]
         histograms = level["histogram"]["train"]
         assert histograms["mixed"].bins == [Bin(-2.0, 1.0, 1), Bin(1.0, 4.0, 1)]
         assert histograms["empty"].bins == []
