@@ -17,8 +17,10 @@ import logging
 import numpy as np
 import pytest
 
+from nvflare.apis.client import Client
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext, FLContextManager
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -36,11 +38,15 @@ class MockSimpleEngine:
         )
         self.last_event = None
 
+    def get_clients(self):
+        return [Client("client1", "token")]
+
     def new_context(self):
         return self.fl_ctx_mgr.new_context()
 
     def fire_event(self, event_type: str, fl_ctx: FLContext):
-        self.last_event = event_type
+        if event_type == AppEventType.GLOBAL_BEST_MODEL_AVAILABLE:
+            self.last_event = event_type
         return True
 
 
@@ -67,13 +73,13 @@ class TestInTimeModelSelector:
     )
     def test_model_selection(self, initial, received, expected):
         aggregation_weights = {k: v["weight"] for k, v in received.items()}
-        handler = IntimeModelSelector(aggregation_weights=aggregation_weights)
+        handler = IntimeModelSelector(aggregation_weights=aggregation_weights, validation_clients=list(received))
         handler.best_val_metric = initial
         engine = MockSimpleEngine()
         fl_ctx = engine.fl_ctx_mgr.new_context()
         for k, v in received.items():
             peer_ctx = FLContext()
-            peer_ctx.set_prop(FLContextKey.CLIENT_NAME, k, private=False)
+            peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, k, private=False)
             dxo = DXO(
                 DataKind.WEIGHT_DIFF,
                 data=dict(),
@@ -84,8 +90,11 @@ class TestInTimeModelSelector:
                 },
             )
 
-            peer_ctx.set_prop(FLContextKey.SHAREABLE, dxo.to_shareable(), private=True)
+            shareable = dxo.to_shareable()
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 10)
+            peer_ctx.set_prop(FLContextKey.SHAREABLE, shareable, private=True)
             fl_ctx = engine.fl_ctx_mgr.new_context()
+            fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 10, private=True, sticky=False)
             fl_ctx.set_peer_context(peer_ctx)
 
             handler.handle_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, fl_ctx)
@@ -141,6 +150,7 @@ class TestInTimeModelSelector:
         handler = IntimeModelSelector(key_metric="loss", negate_key_metric=True)
         engine = MockSimpleEngine()
         peer_ctx = FLContext()
+        peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, "client1", private=False)
         dxo = DXO(
             DataKind.WEIGHT_DIFF,
             data=dict(),
@@ -177,6 +187,7 @@ class TestInTimeModelSelector:
         handler = IntimeModelSelector(key_metric="loss", negate_key_metric=True)
         engine = MockSimpleEngine()
         peer_ctx = FLContext()
+        peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, "client1", private=False)
         dxo = DXO(
             DataKind.WEIGHT_DIFF,
             data=dict(),
@@ -203,6 +214,7 @@ class TestInTimeModelSelector:
         handler = IntimeModelSelector(key_metric="loss")
         engine = MockSimpleEngine()
         peer_ctx = FLContext()
+        peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, "client1", private=False)
         dxo = DXO(DataKind.WEIGHT_DIFF, data=dict(), meta={MetaKey.INITIAL_METRICS: {"loss": metric}})
         shareable = dxo.to_shareable()
         shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
@@ -220,6 +232,7 @@ class TestInTimeModelSelector:
         handler = IntimeModelSelector(key_metric="loss")
         engine = MockSimpleEngine()
         peer_ctx = FLContext()
+        peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, "client1", private=False)
         dxo = DXO(DataKind.WEIGHT_DIFF, data=dict(), meta={MetaKey.INITIAL_METRICS: {"loss": metric}})
         shareable = dxo.to_shareable()
         shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
@@ -231,3 +244,108 @@ class TestInTimeModelSelector:
         assert handler._before_accept(fl_ctx) is False
         assert handler.validation_metric_sum_of_weights == 0
         assert "is not finite; skipping" in caplog.text
+
+
+class TestFixedValidationCohort:
+    @staticmethod
+    def run_round(handler, engine, round_number, metrics):
+        ctx = engine.new_context()
+        ctx.set_prop(AppConstants.CURRENT_ROUND, round_number, private=True, sticky=False)
+        handler.handle_event(AppEventType.ROUND_STARTED, ctx)
+        engine.last_event = None
+        for name, metric, steps in metrics:
+            peer = FLContext()
+            peer.set_prop(ReservedKey.IDENTITY_NAME, name, private=False)
+            shareable = DXO(
+                DataKind.WEIGHT_DIFF,
+                {},
+                meta={MetaKey.INITIAL_METRICS: metric, MetaKey.NUM_STEPS_CURRENT_ROUND: steps},
+            ).to_shareable()
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
+            peer.set_prop(FLContextKey.SHAREABLE, shareable, private=True)
+            ctx.set_peer_context(peer)
+            handler.handle_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, ctx)
+        handler.handle_event(AppEventType.BEFORE_AGGREGATION, ctx)
+        return engine.last_event
+
+    def test_changing_participation_never_promotes_partial_cohort(self, caplog):
+        handler = IntimeModelSelector(validation_clients=["site-1", "site-2", "site-3"])
+        engine = MockSimpleEngine()
+        # Both rounds from #6174 are incomplete, even though their means increase.
+        assert self.run_round(handler, engine, 1, [("site-1", 0.40, 1), ("site-2", 0.40, 1)]) is None
+        assert self.run_round(handler, engine, 2, [("site-2", 0.39, 1), ("site-3", 0.98, 1)]) is None
+        assert handler.best_raw_val_metric is None
+        assert "Training continues" in caplog.text
+        complete = [("site-1", 0.4, 1), ("site-2", 0.4, 1), ("site-3", 0.99, 1)]
+        assert self.run_round(handler, engine, 3, complete) == AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+        best = handler.best_raw_val_metric
+        assert self.run_round(handler, engine, 4, [("site-3", 1.0, 1)]) is None
+        assert handler.best_raw_val_metric == best
+        assert self.run_round(handler, engine, 5, [(n, m + 0.001, w) for n, m, w in complete]) == (
+            AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+        )
+
+    @pytest.mark.parametrize("negate", [False, True])
+    def test_changing_weights_cannot_promote_worse_model(self, negate):
+        handler = IntimeModelSelector(
+            validation_clients=["site-1", "site-2"],
+            weigh_by_local_iter=True,
+            aggregation_weights={"site-1": 100, "site-2": 1},
+            negate_key_metric=negate,
+        )
+        engine = MockSimpleEngine()
+        first = [("site-1", 0.4, 100), ("site-2", 0.9, 1)]
+        assert self.run_round(handler, engine, 1, first) == AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+        assert handler.best_raw_val_metric == pytest.approx(0.65)
+        worse = 0.01 if negate else -0.01
+        second = [("site-1", 0.4 + worse, 1), ("site-2", 0.9 + worse, 100)]
+        assert self.run_round(handler, engine, 2, second) is None
+        assert handler.best_raw_val_metric == pytest.approx(0.65)
+        better = [(n, m - worse, w) for n, m, w in first]
+        assert self.run_round(handler, engine, 3, better) == AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+
+    @pytest.mark.parametrize("metric", [None, {}, {"other": 1}, "bad", float("nan"), float("inf")])
+    def test_invalid_required_metric_does_not_count_as_a_reply(self, metric):
+        handler = IntimeModelSelector(validation_clients=["site-1", "site-2"])
+        engine = MockSimpleEngine()
+        assert self.run_round(handler, engine, 1, [("site-1", 0.5, 1), ("site-2", metric, 1)]) is None
+        assert handler.best_raw_val_metric is None
+        assert self.run_round(handler, engine, 2, [("site-1", 0.5, 1), ("site-2", 0.7, 1)]) == (
+            AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+        )
+
+    def test_duplicates_and_non_cohort_clients_cannot_change_mean(self):
+        handler = IntimeModelSelector(validation_clients=["site-1", "site-2"])
+        engine = MockSimpleEngine()
+        metrics = [("site-1", 0.2, 1), ("site-1", 1.0, 1), ("outsider", 1.0, 1), ("site-2", 0.4, 1)]
+        assert self.run_round(handler, engine, 1, metrics) == AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+        assert handler.best_raw_val_metric == pytest.approx(0.3)
+
+    def test_default_cohort_is_frozen_at_start_run(self):
+        engine = MockSimpleEngine()
+        clients = [Client("site-1", "1"), Client("site-2", "2")]
+        engine.get_clients = lambda: clients
+        handler = IntimeModelSelector()
+        handler.handle_event(EventType.START_RUN, engine.new_context())
+        clients.pop()
+        assert self.run_round(handler, engine, 1, [("site-1", 0.9, 1)]) is None
+        assert self.run_round(handler, engine, 2, [("site-1", 0.5, 1), ("site-2", 0.7, 1)]) == (
+            AppEventType.GLOBAL_BEST_MODEL_AVAILABLE
+        )
+        assert handler.best_raw_val_metric == pytest.approx(0.6)
+
+    def test_unknown_cohort_does_not_infer_membership_from_replies(self):
+        handler = IntimeModelSelector()
+        engine = MockSimpleEngine()
+        engine.get_clients = lambda: []
+        assert self.run_round(handler, engine, 1, [("site-1", 0.9, 1)]) is None
+        assert handler.best_raw_val_metric is None
+
+    @pytest.mark.parametrize("clients", [[], [""], [1], ["site-1", "site-1"]])
+    def test_invalid_cohort_is_rejected(self, clients):
+        with pytest.raises(ValueError, match="validation_clients"):
+            IntimeModelSelector(validation_clients=clients)
+
+    def test_bare_client_name_is_rejected(self):
+        with pytest.raises(TypeError, match="validation_clients"):
+            IntimeModelSelector(validation_clients="site-1")

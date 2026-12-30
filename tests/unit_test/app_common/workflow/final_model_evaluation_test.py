@@ -131,7 +131,7 @@ def test_aborted_final_evaluation_does_not_broadcast():
     ],
 )
 def test_final_metrics_select_the_final_model_even_after_one_training_round(mode, best, final, expect_update):
-    selector = IntimeModelSelector(key_metric="score", negate_key_metric=mode == "min")
+    selector = IntimeModelSelector(key_metric="score", negate_key_metric=mode == "min", validation_clients=["site-1"])
     if best is not None:
         selector.best_val_metric = -best if mode == "min" else best
         selector.best_raw_val_metric = best
@@ -161,8 +161,12 @@ def test_final_metrics_select_the_final_model_even_after_one_training_round(mode
         assert any("new best validation metric at round 1:" in m for m in messages)
 
 
-def test_final_selection_honors_client_weights_and_rejects_partial_key_metrics():
-    selector = IntimeModelSelector(key_metric="score", aggregation_weights={"site-1": 3.0, "site-2": 1.0})
+def test_final_selection_uses_equal_client_weights_and_rejects_partial_key_metrics():
+    selector = IntimeModelSelector(
+        key_metric="score",
+        aggregation_weights={"site-1": 3.0, "site-2": 1.0},
+        validation_clients=["site-1", "site-2"],
+    )
     selector.fire_event = lambda *args, **kwargs: None
     ctx = FLContext()
     ctx.set_prop(
@@ -178,7 +182,7 @@ def test_final_selection_honors_client_weights_and_rejects_partial_key_metrics()
         sticky=False,
     )
     selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
-    assert selector.best_raw_val_metric == pytest.approx(0.7)
+    assert selector.best_raw_val_metric == pytest.approx(0.6)
     ctx.set_prop(
         AppConstants.FINAL_MODEL_EVALUATION,
         {
@@ -192,16 +196,16 @@ def test_final_selection_honors_client_weights_and_rejects_partial_key_metrics()
         sticky=False,
     )
     selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
-    assert selector.best_raw_val_metric == pytest.approx(0.7)
+    assert selector.best_raw_val_metric == pytest.approx(0.6)
 
 
-@pytest.mark.parametrize("steps", [-1, float("nan"), float("inf"), "bad", True])
-def test_final_selection_rejects_invalid_step_counts(steps):
-    selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True)
-    selector.best_val_metric = selector.best_raw_val_metric = 0.9
-    events, warnings = [], []
+@pytest.mark.parametrize("steps", [-1, float("nan"), float("inf"), "bad", True, 0, 3, 1e308])
+def test_final_selection_ignores_step_counts(steps):
+    selector = IntimeModelSelector(
+        key_metric="score", weigh_by_local_iter=True, validation_clients=["site-1", "site-2"]
+    )
+    events = []
     selector.fire_event = lambda event, ctx: events.append(event)
-    selector.log_warning = lambda ctx, msg, **kwargs: warnings.append(msg)
     ctx = FLContext()
     sites = [
         {"name": "site-1", "metrics": {"score": 0.8}, "meta": {"NUM_STEPS_CURRENT_ROUND": 2}},
@@ -209,49 +213,8 @@ def test_final_selection_rejects_invalid_step_counts(steps):
     ]
     ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
     selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
-    assert events == []
-    assert selector.best_raw_val_metric == 0.9
-    assert len(warnings) == 1 and "site-2" in warnings[0] and "Step count" in warnings[0]
-
-
-@pytest.mark.parametrize(
-    "negate,scores,best",
-    [
-        (False, (80.0, 20.0), 90.0),  # The weighted score overflows.
-        (True, (0.5, 0.5), 0.1),  # Only the total weight overflows, giving a perfect loss of zero.
-    ],
-)
-def test_final_selection_rejects_overflowing_weights(negate, scores, best):
-    selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True, negate_key_metric=negate)
-    selector.best_val_metric = -best if negate else best
-    selector.best_raw_val_metric = best
-    events, warnings = [], []
-    selector.fire_event = lambda event, ctx: events.append(event)
-    selector.log_warning = lambda ctx, msg, **kwargs: warnings.append(msg)
-    ctx = FLContext()
-    sites = [
-        {"name": f"site-{i}", "metrics": {"score": score}, "meta": {"NUM_STEPS_CURRENT_ROUND": 1e308}}
-        for i, score in enumerate(scores)
-    ]
-    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
-    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
-    assert events == []
-    assert selector.best_raw_val_metric == best
-    assert len(warnings) == 1 and "not finite" in warnings[0]
-
-
-def test_final_selection_weighs_valid_step_counts():
-    selector = IntimeModelSelector(key_metric="score", weigh_by_local_iter=True)
-    selector.fire_event = lambda *args, **kwargs: None
-    ctx = FLContext()
-    sites = [
-        {"name": "site-1", "metrics": {"score": 0.8}, "meta": {"NUM_STEPS_CURRENT_ROUND": 3}},
-        {"name": "site-2", "metrics": {"score": 0.4}, "meta": {}},
-        {"name": "site-3", "metrics": {"score": 0.1}, "meta": {"NUM_STEPS_CURRENT_ROUND": 0}},
-    ]
-    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
-    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
-    assert selector.best_raw_val_metric == pytest.approx(0.7)
+    assert events == [AppEventType.GLOBAL_BEST_MODEL_AVAILABLE]
+    assert selector.best_raw_val_metric == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("rounds,final_score,expected_best", [(1, 0.8, 1), (3, 0.8, 3), (3, 0.1, 1)])
@@ -269,7 +232,7 @@ def test_training_then_one_final_evaluation_saves_matching_best_checkpoint(
     ctx.put(ReservedKey.RUN_NUM, "test", private=False, sticky=True)
     ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path), private=True, sticky=True)
     persistor = PTFileModelPersistor(load_device="cpu")
-    selector = IntimeModelSelector(key_metric="accuracy")
+    selector = IntimeModelSelector(key_metric="accuracy", validation_clients=["site-1", "site-2"])
     broadcasts = []
 
     def dispatch(event_type, fl_ctx):
@@ -294,7 +257,7 @@ def test_training_then_one_final_evaluation_saves_matching_best_checkpoint(
         assert kwargs["task_name"] == "train"
         for name in ["site-1", "site-2"]:
             if controller.current_round > 0:
-                selector._accumulate_metric({"accuracy": 0.2}, name, 1.0, ctx)
+                selector._accumulate_metric({"accuracy": 0.2}, name, ctx)
             kwargs["callback"](
                 FLModel(
                     params={"w": np.array([controller.current_round + 1.0])},
@@ -523,3 +486,31 @@ def test_scaffold_only_validates_updated_weights_without_controls(steps):
         assert requests[0].params["w"].item() == 2
         assert not requests[0].meta
         assert controller._global_ctrl_weights["w"].item() == 1.0
+
+
+@pytest.mark.parametrize("names", [["site-1"], ["site-2", "site-3"], ["site-1", "site-1"]])
+def test_final_evaluation_cannot_replace_best_with_different_or_incomplete_cohort(names):
+    selector = IntimeModelSelector(key_metric="score", validation_clients=["site-1", "site-2"])
+    selector.best_val_metric = selector.best_raw_val_metric = 0.6
+    events = []
+    selector.fire_event = lambda event_type, fl_ctx: events.append(event_type)
+    ctx = FLContext()
+    sites = [{"name": name, "metrics": {"score": 0.99}} for name in names]
+    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert AppEventType.GLOBAL_BEST_MODEL_AVAILABLE not in events
+    assert selector.best_raw_val_metric == 0.6
+
+
+def test_final_evaluation_uses_only_configured_validation_sites():
+    selector = IntimeModelSelector(key_metric="score", validation_clients=["site-1", "site-2"])
+    selector.fire_event = lambda *args: None
+    ctx = FLContext()
+    sites = [
+        {"name": "site-1", "metrics": {"score": 0.2}},
+        {"name": "site-2", "metrics": {"score": 0.4}},
+        {"name": "site-3", "metrics": {"other": 100}},
+    ]
+    ctx.set_prop(AppConstants.FINAL_MODEL_EVALUATION, {"model_round": 2, "sites": sites}, private=True, sticky=False)
+    selector.handle_event(AppEventType.FINAL_MODEL_EVALUATION_COMPLETED, ctx)
+    assert selector.best_raw_val_metric == pytest.approx(0.3)

@@ -407,6 +407,64 @@ with a "validate" task. IntimeModelSelector handles application events and selec
 scores sent back from the clients. If you want to leverage this model selection mechanism, all you needs to do is add
 this component to the server job component configuration (config code shown above).
 
+Best-model selection uses a **fixed validation cohort** and an unweighted mean: each site has
+weight 1, regardless of training steps or model aggregation weights. By default, the cohort
+is all job clients registered at ``START_RUN`` and stays fixed for the run. Configure an
+explicit cohort before submitting the job when only selected sites provide validation data::
+
+    {
+        "id": "model_selector",
+        "path": "nvflare.app_common.widgets.intime_model_selector.IntimeModelSelector",
+        "args": {
+            "key_metric": "accuracy",
+            "validation_clients": ["site-1", "site-2"]
+        }
+    }
+
+With the Job API, pass the selector to ``BaseFedJob`` (or a framework job that accepts
+``model_selector``)::
+
+    model_selector = IntimeModelSelector(
+        key_metric="accuracy", validation_clients=["site-1", "site-2"]
+    )
+    job = BaseFedJob(name="fixed_validation", model_selector=model_selector)
+
+Before running, configure each listed site's client code to use its designated, fixed local
+validation split. Dataset paths and train/validation splits remain local client configuration;
+``validation_clients`` identifies the sites, not paths to datasets on the server. For example,
+site-1 can use ``/data/site-1/validation`` and site-2 ``/data/site-2/validation``. Keep these
+splits and the metric definition unchanged throughout training and final evaluation. Evaluate
+the **received global model before local training**, and report that score through
+``MetaKey.INITIAL_METRICS`` (``FLModel.meta`` when using the Client API). Metrics for locally
+trained models are not comparable global-model validation scores.
+
+Every cohort member must report a finite key metric for the same model round before that
+checkpoint is eligible for selection. Missing or invalid replies skip selection for that
+checkpoint, log a warning, and let training continue. An existing best checkpoint is retained;
+if no round has complete validation, no best checkpoint is selected. Other round metrics
+remain available through the normal metrics reporting pipeline. Duplicate replies count once,
+and sites outside the cohort do not affect the selection score.
+
+When training samples fewer clients than the validation cohort (for example,
+``min_clients < total clients``), training replies may never cover the cohort. The selector
+does not launch extra validation tasks. Use a training configuration that returns all cohort
+scores for each candidate you want to consider. With ``evaluate_final_model=True`` on a
+supported workflow/recipe, the final checkpoint is eligible only if the workflow's evaluation
+targets cover the entire fixed cohort. In FedAvg, these targets are the last sampled training
+clients, so enabling final evaluation alone does not solve an incomplete cohort under sampling.
+Final selection uses the same equal site weights and validation splits as training selection.
+The client script must handle evaluation-only requests.
+
+The final-evaluation workflow additionally requires valid replies from **all of its broadcast
+targets** before publishing results, including targets outside an explicitly configured
+validation cohort. A timeout or invalid reply from any of those targets can therefore skip
+final selection even when all cohort members replied. This keeps the workflow's existing
+completion contract; an incumbent best checkpoint is retained.
+
+The legacy selector arguments ``weigh_by_local_iter`` and ``aggregation_weights`` are
+accepted for configuration compatibility but ignored with a warning when enabled. Training
+model aggregation weights are unaffected.
+
 .. code-block:: python
 
     class IntimeModelSelector(Widget):
@@ -415,7 +473,7 @@ this component to the server job component configuration (config code shown abov
     
         def handle_event(self, event_type: str, fl_ctx: FLContext):
             if event_type == EventType.START_RUN:
-                self._startup()
+                self._startup(fl_ctx)
             elif event_type == AppEventType.ROUND_STARTED:
                 self._reset_stats()
             elif event_type == AppEventType.BEFORE_CONTRIBUTION_ACCEPT:
