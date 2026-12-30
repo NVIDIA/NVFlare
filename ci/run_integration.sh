@@ -26,7 +26,6 @@ TEST_FOLDER="tests/integration_test"
 PYTHON_BIN=(python)
 PYTEST_ARGS=(-v -rs --log-cli-level=INFO --capture=no)
 PLAYWRIGHT_VERSION=1.64.1
-MONAI_VERSION=1.6.2
 FLOWER_REQUIREMENT="flwr>=1.43"
 XGBOOST_REQUIREMENTS_FILE="${REPO_ROOT}/examples/advanced/xgboost/requirements.txt"
 XGBOOST_FEDERATED_WHEEL_URL="${XGBOOST_FEDERATED_WHEEL_URL:-}"
@@ -163,6 +162,13 @@ run_flower_runtime_tests() {
         --junitxml=./flower_runtime_test.xml fast/flower_runtime_test.py
 }
 
+install_monai_test_dependencies() {
+    # MONAI uses TorchScript APIs removed from newer PyTorch releases.
+    # Keep torch and torchvision paired; use the release's supported CI stack.
+    "${PYTHON_BIN[@]}" -m pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu || return $?
+    "${PYTHON_BIN[@]}" -m pip install monai==1.6.2 || return $?
+}
+
 run_system_test() {
     local test_mode=$1
     local status
@@ -233,7 +239,7 @@ run_pytest_mode() {
             policy_setup_status=0
             install_cvm_policy_test_dependencies "${REPO_ROOT}" || policy_setup_status=$?
             # The FedCE compatibility suite runs the shipped MONAI training script on synthetic data.
-            "${PYTHON_BIN[@]}" -m pip install "monai==${MONAI_VERSION}" || return $?
+            install_monai_test_dependencies || return $?
             install_dashboard_test_dependencies
             status=$?
             run_pytest fast || status=$?
@@ -254,7 +260,11 @@ run_pytest_mode() {
         tensorflow)
             run_tensorflow_test
             ;;
-        numpy|pytorch|auth|cifar|stats|xgboost|client_api|client_api_qa)
+        stats)
+            install_monai_test_dependencies || return $?
+            run_system_test "$test_mode"
+            ;;
+        numpy|pytorch|auth|cifar|xgboost|client_api|client_api_qa)
             run_system_test "$test_mode"
             ;;
         *)
