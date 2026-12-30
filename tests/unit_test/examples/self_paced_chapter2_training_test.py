@@ -122,26 +122,33 @@ def test_final_logistic_regression_comparison_uses_the_saved_weights(monkeypatch
     assert all(row["final_federated_accuracy"] == 0.0 and row["centralized_accuracy"] == 1.0 for row in rows)
 
 
+def _setup_logistic_regression_notebook(code_dir):
+    import os
+    import sys
+
+    path = next(APPLICATIONS.glob("02.4*/02.4.1*/convert_logistic_regression_to_fl.ipynb"))
+    cells = {cell["id"]: "".join(cell["source"]) for cell in json.loads(path.read_text())["cells"]}
+    namespace = {"os": os, "sys": sys, "Path": Path, "code_dir": code_dir}
+    # The setup fragment runs after the notebook enters code_dir, matching the child job's cwd.
+    exec(cells["lesson-004"].partition("%cd {code_dir}")[2], namespace)
+    return cells, namespace
+
+
 @pytest.mark.parametrize("workspace", [None, "", "absolute", "relative"])
 def test_notebook_uses_effective_workspace_for_results(monkeypatch, tmp_path, workspace, capsys):
     import os
-    import subprocess
-    import sys
     import warnings
 
     from nvflare.recipe import SimEnv
 
+    monkeypatch.delenv("NVFL_RESULT_ROOT", raising=False)
     if workspace is None:
         monkeypatch.delenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", raising=False)
     else:
         value = str(tmp_path / "preserved experiments") if workspace == "absolute" else "relative experiments"
         monkeypatch.setenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", "" if workspace == "" else value)
     monkeypatch.chdir(tmp_path)
-    path = next(APPLICATIONS.glob("02.4*/02.4.1*/convert_logistic_regression_to_fl.ipynb"))
-    cells = {cell["id"]: "".join(cell["source"]) for cell in json.loads(path.read_text())["cells"]}
-    namespace = {"os": os, "sys": sys, "Path": Path, "code_dir": tmp_path}
-    # The setup fragment runs after the notebook enters code_dir, matching the child job's cwd.
-    exec(cells["lesson-004"].partition("%cd {code_dir}")[2], namespace)
+    cells, namespace = _setup_logistic_regression_notebook(tmp_path)
     configured = os.environ.get("NVFLARE_SIMULATOR_WORKSPACE_ROOT") or "/tmp/nvflare/chapter2/lr"
     expected_root = Path(configured).resolve()
     assert namespace["workspace_root"] == expected_root
@@ -157,11 +164,40 @@ def test_notebook_uses_effective_workspace_for_results(monkeypatch, tmp_path, wo
     assert str(expected_run / "server/simulate_job/tb_events") in printed
     for site in range(1, 5):
         assert str(expected_run / f"site-{site}/log.txt") in printed
+
+
+@pytest.mark.parametrize("result_root", [None, "", "absolute", "relative"])
+def test_notebook_comparison_uses_server_result_root(monkeypatch, tmp_path, result_root):
+    import os
+    import subprocess
+    import sys
+
+    monkeypatch.chdir(tmp_path)
+    for variable in ("NVFL_LOG_ROOT", "NVFL_AUDIT_ROOT", "NVFL_RESULT_ROOT"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", "simulation workspace")
+    server = tmp_path / "simulation workspace/newton_raphson_fedavg/server"
+    (server / "startup").mkdir(parents=True)
+    (server / "local").mkdir()
+    expected = server / "simulate_job"
+    if result_root == "absolute":
+        monkeypatch.setenv("NVFL_RESULT_ROOT", str(tmp_path / "saved models"))
+        expected = tmp_path / "saved models/server/simulate_job"
+    elif result_root == "relative":
+        monkeypatch.setenv("NVFL_RESULT_ROOT", "relative models")
+        expected = tmp_path / "relative models/server/simulate_job"
+    elif result_root == "":
+        monkeypatch.setenv("NVFL_RESULT_ROOT", "")
+
+    cells, namespace = _setup_logistic_regression_notebook(tmp_path)
+    if result_root == "relative":
+        assert os.environ["NVFL_RESULT_ROOT"] == str(tmp_path.resolve() / "relative models")
     run = Mock()
     monkeypatch.setattr(subprocess, "run", run)
     exec(cells["final-model-comparison"], namespace)
     run.assert_called_once_with(
-        [sys.executable, "evaluate.py", "--model_path", str(expected_run / "server/simulate_job/models/weights.npy")],
+        [sys.executable, "evaluate.py", "--model_path", str(expected.resolve() / "models/weights.npy")],
         cwd=tmp_path,
         check=True,
     )
+    assert Path.cwd() == tmp_path.resolve()
