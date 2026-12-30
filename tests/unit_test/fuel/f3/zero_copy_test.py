@@ -191,6 +191,26 @@ def test_sfm_send_frame_falls_back_for_small_or_default_conn():
     assert default_conn.frames[-2:] == [b"single", bytearray(b"abcd")]
 
 
+def test_default_send_frame_parts_handles_typed_multidim_and_non_contiguous_memoryviews():
+    conn = _DefaultPartsConn()
+
+    raw = b"0123456789abcdef"
+    conn.send_frame_parts([b"HEAD", memoryview(raw).cast("I"), b"TAIL"])
+    assert bytes(conn.frames[-1]) == b"HEAD0123456789abcdefTAIL"
+
+    multidim = memoryview(bytearray(raw)).cast("B").cast("I", shape=(2, 2))
+    conn.send_frame_parts([b"HEAD", multidim, b"TAIL"])
+    assert bytes(conn.frames[-1]) == b"HEAD0123456789abcdefTAIL"
+
+    non_contig = memoryview(b"aXbYcZdW")[::2]
+    conn.send_frame_parts([b"HEAD", non_contig, b"TAIL"])
+    assert bytes(conn.frames[-1]) == b"HEADabcdTAIL"
+
+    single_view = memoryview(raw).cast("I")
+    conn.send_frame_parts([single_view])
+    assert conn.frames[-1] is single_view
+
+
 @pytest.mark.parametrize("secure", [False, True])
 def test_socket_conn_send_frame_parts_handles_partial_writes(monkeypatch, secure):
     class _PartialSock:

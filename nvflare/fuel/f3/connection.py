@@ -136,9 +136,10 @@ class Connection(ABC):
         if len(parts) == 1:
             self.send_frame(parts[0])
             return
-        buf = bytearray(sum(len(p) for p in parts))
+        normalized = [(p.cast("B") if p.c_contiguous else bytes(p)) if isinstance(p, memoryview) else p for p in parts]
+        buf = bytearray(sum(len(p) for p in normalized))
         offset = 0
-        for part in parts:
+        for part in normalized:
             n = len(part)
             buf[offset : offset + n] = part
             offset += n
