@@ -55,3 +55,9 @@ class DriverCap(str, Enum):
     SEND_HEARTBEAT = "send_heartbeat"
     REPORT_RECEIVE_PROGRESS = "report_receive_progress"
     SUPPORT_SSL = "support_ssl"
+
+
+# GRPC can't handle frame size over 2G. So the limit is set to (2G-2M)
+MAX_FRAME_SIZE = 2 * 1024 * 1024 * 1024 - (2 * 1024 * 1024)
+MAX_HEADER_SIZE = 1024 * 1024
+MAX_PAYLOAD_SIZE = MAX_FRAME_SIZE - 16 - MAX_HEADER_SIZE

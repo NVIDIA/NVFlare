@@ -382,6 +382,25 @@ class TestExecute:
         finally:
             backend.finalize(FLContext())
 
+    @pytest.mark.parametrize("returned,expected", [(None, 2), (1, 1)])
+    def test_validation_result_keeps_explicit_round(self, clean_databus, custom_dir, returned, expected):
+        backend, fl_ctx = _initialized_backend(custom_dir)
+        try:
+            reply = _result_shareable()
+            if returned is not None:
+                reply.set_header(AppConstants.CURRENT_ROUND, returned)
+
+            def fake_trainer(topic, data, databus):
+                clean_databus.publish([TOPIC_LOCAL_RESULT], reply)
+
+            clean_databus.subscribe([TOPIC_GLOBAL_RESULT], fake_trainer)
+            task = _result_shareable()
+            task.set_header(AppConstants.CURRENT_ROUND, 2)
+            result = backend.execute(AppConstants.TASK_VALIDATION, task, fl_ctx, Signal())
+            assert result.get_header(AppConstants.CURRENT_ROUND) == expected
+        finally:
+            backend.finalize(FLContext())
+
     def test_execute_round_trip(self, clean_databus, custom_dir):
         backend, fl_ctx = _initialized_backend(custom_dir)
         try:

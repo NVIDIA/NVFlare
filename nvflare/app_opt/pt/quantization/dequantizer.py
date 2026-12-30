@@ -30,7 +30,7 @@ from nvflare.apis.dxo_filter import ModelParameterFilter
 from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
-from nvflare.app_opt.pt.quantization.constant import QUANTIZATION_TYPE
+from nvflare.app_opt.pt.quantization.constant import DATA_TYPE, QUANTIZATION_TYPE
 
 from .ada_quant import AdaQuantizer
 from .int4_block import Int4BlockQuantizer
@@ -103,6 +103,14 @@ class ModelDequantizer(ModelParameterFilter):
                     raise ValueError(
                         f"Unexpected INT4 quantization state for {param_name!r} of type {source_data_type}"
                     )
+            if (
+                not state
+                and actual_type == source_data_type
+                and source_data_type.upper() not in DATA_TYPE
+                and values.ndim == 0
+            ):
+                # The quantizer sends a 0-d parameter of a type it cannot encode as is.
+                continue
             if quantization_type == "adaquant" and not state and actual_type != source_data_type:
                 raise ValueError(f"Missing ADAQUANT quantization state for {param_name!r}")
             if source_data_type == "bool":

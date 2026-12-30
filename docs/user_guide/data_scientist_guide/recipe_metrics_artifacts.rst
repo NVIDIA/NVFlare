@@ -3,8 +3,8 @@
 Recipe Metrics Artifacts
 ========================
 
-Built-in training aggregation recipes write standard metrics artifacts when the
-server workflow reports round-level aggregation metrics. These files make recipe
+Built-in training recipes write metrics artifacts when the server reports
+round metrics or completes a final model evaluation. These files make recipe
 results easier to consume from benchmark, reporting, and agent tooling without
 scraping server logs.
 
@@ -16,18 +16,17 @@ The artifacts are written under the server run directory:
      metrics_summary.json
      round_metrics.jsonl
 
-Recipes or workflows that do not report training aggregation metrics do not need
-to create these files. This includes PSI, stats-only jobs, and standalone
+When only the final evaluation reports metrics, the server writes
+``metrics_summary.json`` and omits ``round_metrics.jsonl``.
+Neither file is required for PSI, stats-only jobs, or standalone
 cross-site validation. Cross-site validation continues to use its existing
 ``cross_site_val/cross_val_results.json`` output.
 
 Recipe Behavior
 ---------------
 
-Users do not need to select this writer for supported built-in training
-aggregation recipes. The recipe setup installs it as part of the server
-configuration, and it writes files only when the workflow reports aggregation
-metrics.
+Supported training recipes install the metrics writer in the server
+configuration automatically.
 
 This release does not expose a recipe argument to disable metrics artifacts. For
 custom jobs that should not write these artifacts, omit the metrics artifact
@@ -41,6 +40,7 @@ workflows, aggregators, and model selectors already produce:
 
 * official aggregated metrics from the round aggregation result
 * per-site metrics received from clients for each round
+* final model evaluation results, recorded separately from training rounds
 * official best metric metadata published by model-selection logic
 * aggregation provenance, weights, and skipped values when available
 
@@ -111,6 +111,16 @@ Example:
 Best metric fields are optional. They are present only when a selector or
 workflow publishes explicit best-selection metadata. The writer does not infer a
 best round from metric values.
+
+``round_metrics_file`` is present only when round metrics were written.
+
+When a recipe completes a final evaluation, ``final_model_evaluation``
+contains the evaluated ``model_round``, per-client metrics in ``sites``, the
+number of evaluated clients in ``site_count``, and the number of clients missing
+from ``sites`` in ``omitted_site_count``. Clients are omitted when their metrics
+do not fit the summary size limit or contain no reportable values. Even if
+every client is omitted, the summary retains the counts, the evaluated model
+round, and any best-model metadata published by the selector.
 
 ``round_metrics.jsonl``
 -----------------------

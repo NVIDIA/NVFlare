@@ -344,9 +344,11 @@ def test_grpc_with_the_check_off_still_verifies_the_ca(start_listener, pki, tmp_
     mtls = _grpc_params(start_listener("site-1", driver="grpcs"), other_project, "mtls")
     one_way = _grpc_params(start_listener("site-2", driver="grpcs", security="tls"), other_project, "tls")
     with _site_option(False):
-        with pytest.raises(ssl.SSLCertVerificationError, match="unable to get local issuer|self.signed"):
+        # OpenSSL may reject this foreign CA by issuer lookup or by an authority
+        # key identifier mismatch. Assert certificate rejection, not its wording.
+        with pytest.raises(ssl.SSLCertVerificationError):
             probe_grpc_listener(mtls)
-        with pytest.raises(ssl.SSLCertVerificationError, match="unable to get local issuer|self.signed"):
+        with pytest.raises(ssl.SSLCertVerificationError):
             asyncio.run(probe_grpc_listener_aio(mtls))
         # one-way TLS: no name is given, and the channel trusts only the configured CA
         assert probe_grpc_tls_name(one_way) is None

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="327" viewBox="0 0 1000 327"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">An encrypted FedAvg round</title>
+  <desc id="desc">Both hospitals weight their local changes before encryption. The server combines the ciphertexts using its public context. Only the client contexts include a decryption key.</desc>
+  <defs>
+    <marker id="send" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#124b80"/>
+    </marker>
+    <marker id="return" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#155f4a"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="327" rx="12" fill="#fff"/>
+  <text x="183" y="32" fill="#155f4a" font-size="22" font-weight="bold">Client contexts</text>
+  <text x="817" y="32" fill="#124b80" font-size="22" font-weight="bold">Server context</text>
+  <rect x="20" y="50" width="326" height="82" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="183" y="84" fill="#155f4a" font-size="21" font-weight="bold">Hospital A</text>
+  <text x="183" y="110" fill="#1c364c" font-size="18">Weight and encrypt ΔA</text>
+  <rect x="20" y="161" width="326" height="82" rx="10" fill="#e4f6ee" stroke="#389074" stroke-width="1.7"/>
+  <text x="183" y="195" fill="#155f4a" font-size="21" font-weight="bold">Hospital B</text>
+  <text x="183" y="221" fill="#1c364c" font-size="18">Weight and encrypt ΔB</text>
+  <rect x="654" y="50" width="326" height="193" rx="10" fill="#ecf5ff" stroke="#568bbb" stroke-width="1.7"/>
+  <text x="817" y="100" fill="#124b80" font-size="21" font-weight="bold">Aggregate</text>
+  <text x="817" y="126" fill="#1c364c" font-size="18">Add encrypted changes</text>
+  <text x="817" y="152" fill="#1c364c" font-size="18">Divide by total weight</text>
+  <text x="817" y="178" fill="#1c364c" font-size="18">Update the global model</text>
+  <text x="817" y="204" fill="#1c364c" font-size="18">No decryption key</text>
+  <path d="M346 91 H650" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#send)"/>
+  <text x="500" y="79" fill="#124b80" font-size="18" font-weight="bold">Encrypted change A</text>
+  <path d="M346 202 H650" stroke="#124b80" stroke-width="2.5" fill="none" marker-end="url(#send)"/>
+  <text x="500" y="190" fill="#124b80" font-size="18" font-weight="bold">Encrypted change B</text>
+  <path d="M817 243 V297 H370 V227 H350" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#return)"/>
+  <path d="M370 227 V116 H350" stroke="#155f4a" stroke-width="2.5" fill="none" marker-end="url(#return)"/>
+  <text x="594" y="282" fill="#155f4a" font-size="19" font-weight="bold">Encrypted global model</text>
+  <text x="182" y="293" fill="#155f4a" font-size="18" font-weight="bold">Both clients decrypt locally</text>
+</svg>
