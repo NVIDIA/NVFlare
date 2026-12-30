@@ -407,6 +407,16 @@ Any callback in ``trainer.callbacks`` can define these hooks, in both modes:
 * ``on_fl_before_send(trainer, pl_module, fl_model)``: before the model is sent; ``fl_model`` is
   ``None`` on ranks other than 0.
 
+With Lightning's standard multi-rank ``DDPStrategy``, rank 0 loads the global model and broadcasts
+its parameters and persistent buffers directly into each replica. This avoids staging a serialized
+copy of the weights on every GPU. If any rank defines ``on_fl_receive`` or ``on_fl_model_loaded``,
+NVFlare broadcasts the full model so the hook can access the incoming weights. PyTorch load hooks
+and state that cannot be updated in place also use this fallback. Large metadata entries still
+consume memory on every rank.
+
+When ``cuda_empty_cache=True`` and ``memory_gc_rounds`` is positive, DDP peers clear their CUDA
+cache on the same send schedule as rank 0. This applies to both training modes.
+
 .. list-table:: HuggingFace APIs
    :widths: 25 25 50
    :header-rows: 1

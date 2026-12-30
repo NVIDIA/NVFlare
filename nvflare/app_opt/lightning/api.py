@@ -42,6 +42,7 @@ from nvflare.fuel.utils import fobs
 
 from .algorithm import _AlgorithmHandlerManager
 from .callbacks import RestoreState
+from .ddp import broadcast_weights, is_replicated_ddp, share_ddp_model
 
 FL_META_KEY = "__fl_meta__"
 
@@ -101,7 +102,9 @@ def patch(
         Any callback in ``trainer.callbacks`` may define ``on_fl_receive(trainer, pl_module, fl_model)``
         (before the received model is loaded), ``on_fl_model_loaded(trainer, pl_module, fl_model)`` and
         ``on_fl_before_send(trainer, pl_module, fl_model)``. They are called on every rank;
-        ``on_fl_before_send`` gets ``None`` on ranks other than 0.
+        ``on_fl_before_send`` gets ``None`` on ranks other than 0. Standard DDP broadcasts replicated
+        weights in place unless a callback needs the full incoming model via ``on_fl_receive`` or
+        ``on_fl_model_loaded``, or the module needs local state loading.
 
     SCAFFOLD:
         When the received model contains SCAFFOLD global controls, ``patch`` automatically
@@ -229,6 +232,8 @@ class _FLCallbackBase(Callback):
         init(rank=str(rank))
         task_exchange = get_config().get(ConfigKey.TASK_EXCHANGE, {})
         self.train_with_evaluation = task_exchange.get(ConfigKey.TRAIN_WITH_EVAL, False)
+        self._ddp_layout = None
+        self._clear_peer_cache = False
         self._diff_transfer = task_exchange.get(ConfigKey.TRANSFER_TYPE) == TransferType.DIFF
         self.current_round = None
         self.metrics = None
@@ -321,6 +326,8 @@ class _FLCallbackBase(Callback):
         self._clear_round_state()
 
     def _clear_round_state(self):
+        self._ddp_layout = None
+        self._clear_peer_cache = False
         self.metrics = None
         self._pending_train_model = None
         self._training_round_started = False
@@ -501,7 +508,7 @@ class _FLCallbackBase(Callback):
         if model.meta is not None:
             editable.meta = copy.deepcopy(model.meta) if has_hooks else dict(model.meta)
         _call_fl_hooks(trainer, pl_module, "on_fl_receive", editable)
-        self._update_model(pl_module, editable)
+        self._update_model(trainer, pl_module, editable)
         _call_fl_hooks(trainer, pl_module, "on_fl_model_loaded", editable)
         return editable
 
@@ -510,9 +517,29 @@ class _FLCallbackBase(Callback):
         _call_fl_hooks(trainer, pl_module, "on_fl_before_send", outgoing)
         if outgoing is not None:
             self._send_model(outgoing)
+        elif self._clear_peer_cache:
+            # Only rank zero calls send(), which already performs its own scheduled cleanup.
+            from nvflare.fuel.utils.memory_utils import cleanup_memory
 
-    def _update_model(self, pl_module, model: FLModel):
-        """Apply a previously received FLModel to a Lightning module."""
+            cleanup_memory(cuda_empty_cache=True)
+
+    def _reload_pending_model(self, trainer, pl_module, model: FLModel):
+        if self._ddp_layout is not None:
+            # fit() may use a different module than validate(). Recheck the training layout
+            # against the original weights on rank zero without receiving the task again.
+            model, _, self._ddp_layout, _ = share_ddp_model(trainer, pending_model=model)
+        self._update_model(trainer, pl_module, model)
+
+    def _update_model(self, trainer, pl_module, model: FLModel):
+        """Apply a received model, including when fit reloads the pending validation model."""
+        if self._ddp_layout is None:
+            self._load_weights(pl_module, model)
+        else:
+            broadcast_weights(trainer, pl_module, self._ddp_layout, lambda: self._load_weights(pl_module, model))
+        if model.current_round is not None:
+            self.current_round = model.current_round
+
+    def _load_weights(self, pl_module, model: FLModel):
         if model.params:
             try:
                 report = inspect_model_params(pl_module.state_dict(), model.params)
@@ -544,26 +571,35 @@ class _FLCallbackBase(Callback):
             except Exception as e:
                 self.logger.error(f"Failed to load state dict: {str(e)}")
                 raise RuntimeError(f"Failed to load model state dict: {str(e)}")
-        if model.current_round is not None:
-            self.current_round = model.current_round
 
-    def _receive_model(self, trainer) -> FLModel:
-        """Receives model from NVFlare."""
+    def _receive_model(self, trainer) -> Optional[FLModel]:
+        """Receive a task. Step sync can defer its load until the next batch."""
+        self._ddp_layout = None
+        self._clear_peer_cache = False
+        if is_replicated_ddp(trainer):
+            has_hooks = _has_fl_hooks(trainer, "on_fl_receive", "on_fl_model_loaded")
+            model, flags, self._ddp_layout, self._clear_peer_cache = share_ddp_model(
+                trainer, self._receive_task, has_hooks
+            )
+            self._is_training, self._is_evaluation, self._is_submit_model = flags
+            return model
+
         model = None
         _is_training = False
         _is_evaluation = False
         _is_submit_model = False
         if self.rank == 0:
-            model = receive()
-            _is_training = is_train()
-            _is_evaluation = is_evaluate()
-            _is_submit_model = is_submit_model()
+            model, (_is_training, _is_evaluation, _is_submit_model) = self._receive_task()
 
         model = trainer.strategy.broadcast(model, src=0)
         self._is_training = trainer.strategy.broadcast(_is_training, src=0)
         self._is_evaluation = trainer.strategy.broadcast(_is_evaluation, src=0)
         self._is_submit_model = trainer.strategy.broadcast(_is_submit_model, src=0)
         return model
+
+    @staticmethod
+    def _receive_task():
+        return receive(), (is_train(), is_evaluate(), is_submit_model())
 
     def _send_model(self, output_model: FLModel):
         try:
@@ -637,7 +673,7 @@ class FLCallback(_FLCallbackBase):
         if input_model is None:
             input_model = self._receive_and_update_model(trainer, pl_module)
         else:
-            self._update_model(pl_module, input_model)
+            self._reload_pending_model(trainer, pl_module, input_model)
         if input_model and self._is_training:
             self._start_round(trainer, pl_module, input_model)
 
@@ -714,7 +750,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
             return
         input_model, self._pending_train_model = self._pending_train_model, None
         if input_model is not None:
-            self._update_model(pl_module, input_model)
+            self._reload_pending_model(trainer, pl_module, input_model)
         else:
             if self._received_model is None:
                 self._receive_next_round(trainer)

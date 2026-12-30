@@ -117,6 +117,136 @@ def _trainer(*optimizers, precision="32-true"):
     return SimpleNamespace(optimizers=list(optimizers), precision=precision)
 
 
+@pytest.fixture
+def ddp_trainer():
+    # All distributed boundaries are mocked. The integration test exercises two real ranks.
+    strategy = MagicMock(root_device=torch.device("cpu"))
+    strategy.broadcast.side_effect = lambda obj, src: obj
+    strategy.reduce_boolean_decision.side_effect = lambda decision: decision
+    trainer = SimpleNamespace(
+        strategy=strategy, global_rank=0, lightning_module=SimpleNet(), callbacks=[], global_step=0
+    )
+    with (
+        patch("nvflare.app_opt.lightning.api.is_replicated_ddp", return_value=True),
+        patch("nvflare.client.api.get_context") as context,
+        patch("torch.distributed.broadcast") as broadcast,
+    ):
+        context.return_value.api.should_clear_cuda_cache_on_send.return_value = False
+        yield trainer, broadcast
+
+
+def test_ddp_partial_load_broadcasts_only_matching_storage_and_reloads_after_validation(ddp_trainer):
+    trainer, broadcast = ddp_trainer
+    module = trainer.lightning_module
+    bias = module.fc.bias.detach().clone()
+    callback = _make_callback()
+    callback._diff_transfer = True
+    params = {"fc.weight": torch.ones_like(module.fc.weight), "other": torch.zeros(1)}
+    model = FLModel(params=params, optimizer_params={"state": torch.ones(1)}, current_round=3, meta={"key": 42})
+    callback._receive_task = MagicMock(return_value=(model, (True, False, False)))
+    trainer.state = SimpleNamespace(fn=TrainerFn.VALIDATING)
+    callback.on_validation_start(trainer, module)
+
+    header = trainer.strategy.broadcast.call_args.args[0][0]
+    assert header.params is header.optimizer_params is None
+    assert header.meta == model.meta and header.current_round == callback.current_round == 3
+    assert model.params is params and model.optimizer_params is not None
+    assert torch.equal(module.fc.weight, params["fc.weight"])
+    assert torch.equal(module.fc.bias, bias)
+    assert broadcast.call_count == 1
+    assert broadcast.call_args.args[0].data_ptr() == module.fc.weight.data_ptr()
+
+    # A checkpoint restored between validate() and fit() must not replace the pending weights.
+    module = trainer.lightning_module = SimpleNet().double()
+    module.fc.weight.detach().zero_()
+    trainer.fit_loop = MagicMock()
+    callback.on_train_start(trainer, module)
+    callback._receive_task.assert_called_once()
+    assert torch.all(module.fc.weight == 1)
+    assert broadcast.call_count == 2
+
+
+@pytest.mark.parametrize("failure", ["shape", "unexpected", "peer"])
+def test_ddp_load_failure_stops_before_first_tensor(ddp_trainer, failure):
+    trainer, broadcast = ddp_trainer
+    module = trainer.lightning_module
+    callback = _make_callback(load_state_dict_strict=True)
+    params = _clone_state_dict(module)
+    if failure == "shape":
+        params["fc.weight"] = torch.zeros(1)
+        message = "fc.weight: expected"
+    elif failure == "unexpected":
+        params["extra"] = torch.zeros(1)
+        message = "unexpected"
+    else:
+        trainer.strategy.reduce_boolean_decision.side_effect = [True, False]
+        message = "Another DDP rank"
+    callback._receive_task = lambda: (FLModel(params=params), (True, False, False))
+    with pytest.raises(RuntimeError, match=message):
+        callback._receive_and_update_model(trainer, module)
+    trainer.strategy.reduce_boolean_decision.assert_called_with(failure == "peer")
+    broadcast.assert_not_called()
+
+
+def test_ddp_broadcasts_batch_norm_running_stats_and_scalar_counter(ddp_trainer):
+    trainer, broadcast = ddp_trainer
+    module = trainer.lightning_module = BatchNormNet()
+    # A one-element slice is contiguous even when the last stride is greater than one.
+    module.register_buffer("sample", torch.zeros(4)[::4])
+    params = _clone_state_dict(module)
+    params["bn.num_batches_tracked"].fill_(7)
+    callback = _make_callback(load_state_dict_strict=True)
+    callback._receive_task = lambda: (FLModel(params=params), (True, False, False))
+    callback._receive_and_update_model(trainer, module)
+    assert module.bn.num_batches_tracked.item() == 7
+    assert [call.args[0].data_ptr() for call in broadcast.call_args_list] == [
+        tensor.data_ptr() for tensor in module.state_dict().values()
+    ]
+
+
+@pytest.mark.parametrize(
+    "reason", ["on_fl_receive", "on_fl_model_loaded", "peer_hook", "load_hook", "custom_loader", "extra_state"]
+)
+def test_ddp_falls_back_to_full_payload_when_local_load_is_required(ddp_trainer, reason):
+    trainer, broadcast = ddp_trainer
+    module = trainer.lightning_module
+    callback = _make_callback()
+    if reason == "peer_hook":
+        trainer.strategy.reduce_boolean_decision.side_effect = [False]
+    elif reason == "load_hook":
+        module.fc.register_load_state_dict_post_hook(lambda *args: None)
+    elif reason == "custom_loader":
+
+        class CustomLinear(nn.Linear):
+            def _load_from_state_dict(self, *args, **kwargs):
+                super()._load_from_state_dict(*args, **kwargs)
+                self.loaded = True
+
+        module.fc = CustomLinear(4, 2)
+    elif reason == "extra_state":
+
+        class WithExtraState(SimpleNet):
+            def get_extra_state(self):
+                return {"value": 2}
+
+            def set_extra_state(self, state):
+                self.value = state["value"]
+
+        module = trainer.lightning_module = WithExtraState()
+    else:
+        trainer.callbacks.append(SimpleNamespace(**{reason: lambda *args: None}))
+
+    model = FLModel(params=module.state_dict())
+    callback._receive_task = lambda: (model, (True, False, False))
+    callback._receive_and_update_model(trainer, module)
+    assert trainer.strategy.broadcast.call_args.args[0][0] is model
+    broadcast.assert_not_called()
+    if reason == "extra_state":
+        assert module.value == 2
+    if reason == "custom_loader":
+        assert module.fc.loaded
+
+
 def test_receive_and_update_model_raises_when_no_keys_match_and_suggests_prefix():
     callback = _make_callback()
     module = SimpleNet()
@@ -1307,7 +1437,7 @@ def test_validation_before_fit_reuses_pending_training_model():
 
     callback.on_train_start(trainer, module)
     callback._receive_and_update_model.assert_called_once_with(trainer, module)
-    callback._update_model.assert_called_once_with(module, input_model)
+    callback._update_model.assert_called_once_with(trainer, module, input_model)
     callback._algorithm_handler_manager.start_round.assert_called_once_with(
         trainer=trainer, pl_module=module, input_model=input_model
     )
@@ -1330,7 +1460,7 @@ def test_validation_before_fit_reapplies_pending_model_to_a_different_module():
     callback.on_train_start(trainer, training_module)
 
     callback._receive_and_update_model.assert_called_once_with(trainer, validation_module)
-    callback._update_model.assert_called_once_with(training_module, input_model)
+    callback._update_model.assert_called_once_with(trainer, training_module, input_model)
     callback._algorithm_handler_manager.start_round.assert_called_once_with(
         trainer=trainer, pl_module=training_module, input_model=input_model
     )
