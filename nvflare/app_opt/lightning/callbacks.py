@@ -51,6 +51,9 @@ class RestoreState(Callback):
             self.logger.info("LR scheduler states restored.")
 
     def on_fit_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule"):
+        self._save_state(trainer)
+
+    def _save_state(self, trainer: "pl.Trainer"):
         self.optimizer_states.clear()
         self.scaler_states.clear()
         self.lr_scheduler_states.clear()
