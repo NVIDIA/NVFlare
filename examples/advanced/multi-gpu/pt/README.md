@@ -54,9 +54,6 @@ python job.py --num_rounds 10
 
 # Run with TensorBoard tracking
 python job.py --use_tracking
-
-# Export config for deployment
-python job.py --export --export-dir /tmp/nvflare/jobs/job_config
 ```
 
 ## Requirements
@@ -122,6 +119,9 @@ Rank 0 evaluates the incoming global model before local training. It uses
 through the same DDP wrapper. Rank 0 sends a CPU snapshot of the trained weights
 and the global accuracy, leaving the live model on its GPU. To retain a local
 checkpoint, save it explicitly on rank 0.
+
+At the end of the job, rank 0 broadcasts the stop signal. The recipe allows
+up to 30 seconds for all ranks to leave the loop and close the process group.
 
 ### Multiple Clients on Same Machine
 When running multiple clients on the same machine, use different master ports:
