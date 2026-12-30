@@ -128,21 +128,31 @@ def broadcast_model(model, src: int = 0, *, params: Optional[Dict] = None) -> No
         raise ValueError(f"Invalid global source rank {src}.")
     if group is not None:
         dist.get_group_rank(group, src)  # Reject a global source outside this DDP group.
-    backend = dist.get_backend(group)
-    if backend not in ("gloo", "nccl"):
-        raise RuntimeError(f"broadcast_model requires Gloo or NCCL, got {backend}.")
-    device = "cuda" if backend == "nccl" else "cpu"
+    # get_backend() may be "undefined" or a composite name. The configuration
+    # lists the actual device/backend pairs even when PyTorch chose them.
+    backends = dist.get_backend_config(group).split(",")
+    devices = [kind for kind, pair in (("cpu", "cpu:gloo"), ("cuda", "cuda:nccl")) if pair in backends]
+    if not devices:
+        raise RuntimeError(f"broadcast_model requires CPU/Gloo or CUDA/NCCL, got {backends}.")
     source = dist.get_rank() == src
 
-    # Even if the source cannot inspect its state, peers must leave this collective.
-    header = [None, None]
+    # All ranks must use the same device type for the readiness vote, including
+    # when a peer has a misplaced tensor or the source cannot inspect its state.
+    header = [None, None, None]
     if source:
         try:
-            header[0] = replica_layout(model, device)
+            first = next(model.parameters(), None)
+            if first is None:
+                # Buffer-only modules may also have nonpersistent scratch buffers on other devices.
+                first = next(iter(model.state_dict().values()), None)
+            device = first.device.type if first is not None else devices[0]
+            if device not in devices:
+                raise RuntimeError(f"No supported backend for {device} tensors in {backends}.")
+            header = [replica_layout(model, device), device, None]
         except Exception as exc:
-            header[1] = str(exc)
+            header[2] = str(exc)
     dist.broadcast_object_list(header, src=src, group=group)
-    layout, error = header
+    layout, device, error = header
     if error is not None:
         raise RuntimeError(f"Cannot inspect the source model: {error}")
     if layout is None:
@@ -154,6 +164,11 @@ def broadcast_model(model, src: int = 0, *, params: Optional[Dict] = None) -> No
         if params is not None:
             if not source:
                 raise RuntimeError("Only the source rank can supply params.")
+            # TorchMetrics can consume keys for nonpersistent counters even under strict=True.
+            # Such keys would update only the source and cannot be part of a replicated load.
+            unexpected = params.keys() - layout.keys()
+            if unexpected:
+                raise RuntimeError(f"Unexpected keys in broadcast_model params: {sorted(unexpected)}")
             model.load_state_dict(params, strict=True)
 
     def all_ready(ready):

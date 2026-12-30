@@ -203,7 +203,10 @@ and ``flare.send()``. See the
 for the complete loop.
 
 Use matching, contiguous replicas with Gloo on CPU or NCCL on CUDA. Set the
-current CUDA device on each rank before initializing NCCL. Sharded models and
+current CUDA device on each rank before initializing NCCL. The helper checks
+the source model's device against the process group's configured backends,
+including default and combined groups. Nonpersistent TorchMetrics counters
+stay local. Metrics with persistent state, sharded models and
 custom state loaders or load hooks are unsupported. If loading or validating
 the state fails, all participating ranks raise before broadcasting weights.
 

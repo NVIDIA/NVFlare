@@ -14,6 +14,7 @@
 
 """Internal PyTorch utilities for in-place synchronization of replicated modules."""
 
+import sys
 from collections.abc import Callable, Iterable
 from typing import Optional
 
@@ -67,13 +68,27 @@ def needs_local_load(module: torch.nn.Module) -> bool:
         return True
     # BatchNorm's compatibility loader preserves the local counter when it is omitted.
     loaders = (torch.nn.Module._load_from_state_dict, torch.nn.BatchNorm1d._load_from_state_dict)
-    return any(
-        type(m).state_dict is not torch.nn.Module.state_dict
-        or type(m)._load_from_state_dict not in loaders
-        or m._load_state_dict_pre_hooks
-        or m._load_state_dict_post_hooks
-        for m in module.modules()
-    )
+    # A Metric instance implies torchmetrics is already loaded. Keep the plain PyTorch path dependency-free.
+    metric = getattr(sys.modules.get("torchmetrics"), "Metric", None)
+    for child in module.modules():
+        if child._load_state_dict_pre_hooks or child._load_state_dict_post_hooks:
+            return True
+        cls = type(child)
+        if cls.state_dict is torch.nn.Module.state_dict and cls._load_from_state_dict in loaders:
+            continue
+        # Metric's loader only restores metric keys present in the state dict. Ordinary Accuracy
+        # counters stay local. Never skip an arbitrary custom loader, even on a child with no keys.
+        if (
+            metric is not None
+            and isinstance(child, metric)
+            and cls.state_dict is metric.state_dict
+            and cls._load_from_state_dict is metric._load_from_state_dict
+            and isinstance(getattr(child, "_persistent", None), dict)
+            and not any(child._persistent.values())
+        ):
+            continue
+        return True
+    return False
 
 
 @torch.no_grad()

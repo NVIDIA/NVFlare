@@ -54,6 +54,9 @@ python job.py --num_rounds 10
 
 # Run with TensorBoard tracking
 python job.py --use_tracking
+
+# Export config for deployment
+python job.py --export --export-dir /tmp/nvflare/jobs/job_config
 ```
 
 ## Requirements

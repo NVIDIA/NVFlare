@@ -18,7 +18,7 @@ import pytest
 import torch
 from torch import nn
 
-from nvflare.app_opt.pt.ddp import broadcast_weights, replica_layout
+from nvflare.app_opt.pt.ddp import broadcast_weights, needs_local_load, replica_layout
 
 
 def test_full_state_uses_source_order_and_original_storage():
@@ -70,3 +70,30 @@ def test_noncontiguous_state_requires_local_load():
     module = nn.Module()
     module.register_buffer("matrix", torch.zeros(2, 3).t())
     assert replica_layout(module, "cpu") is None
+
+
+def test_nonpersistent_torchmetrics_state_stays_local():
+    metrics = pytest.importorskip("torchmetrics")
+    net = nn.Linear(3, 2)
+    net.accuracy = metrics.Accuracy(task="multiclass", num_classes=2)
+    net.accuracy.update(torch.tensor([0, 1]), torch.tensor([0, 0]))
+    assert not net.accuracy.state_dict()
+    assert not needs_local_load(net)
+
+    net.accuracy.persistent(True)
+    assert net.accuracy.state_dict()
+    assert needs_local_load(net)
+
+
+def test_empty_custom_loader_still_requires_local_load():
+    class TrackLoads(nn.Module):
+        def _load_from_state_dict(self, *args, **kwargs):
+            self.loaded = True
+            super()._load_from_state_dict(*args, **kwargs)
+
+    net = nn.Linear(3, 2)
+    net.tracker = TrackLoads()
+    assert not net.tracker.state_dict()
+    net.load_state_dict(net.state_dict())
+    assert net.tracker.loaded
+    assert needs_local_load(net)

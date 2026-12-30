@@ -23,11 +23,11 @@ torch = pytest.importorskip("torch")
 dist = torch.distributed
 
 
-def _worker(rank, store):
+def _worker(rank, store, backend):
     import nvflare.client as flare
 
     torch.set_num_threads(1)
-    dist.init_process_group("gloo", init_method=store, rank=rank, world_size=2, timeout=timedelta(seconds=30))
+    dist.init_process_group(backend, init_method=store, rank=rank, world_size=2, timeout=timedelta(seconds=30))
     try:
         net = torch.nn.Linear(2, 1, bias=False)
         net.register_buffer("count", torch.tensor(-1))
@@ -65,10 +65,11 @@ def _worker(rank, store):
 
 @pytest.mark.skipif(os.environ.get("PYTEST_XDIST_WORKER") is not None, reason="run distributed tests serially")
 @pytest.mark.skipif(not (dist.is_available() and dist.is_gloo_available()), reason="Gloo is required")
-def test_two_rank_model_sync_and_coordinated_errors(tmp_path):
+@pytest.mark.parametrize("backend", ["gloo", "cpu:gloo"])
+def test_two_rank_model_sync_and_coordinated_errors(tmp_path, backend):
     context = torch.multiprocessing.get_context("spawn")
     store = (tmp_path / "store").as_uri()
-    workers = [context.Process(target=_worker, args=(rank, store)) for rank in range(2)]
+    workers = [context.Process(target=_worker, args=(rank, store, backend)) for rank in range(2)]
     try:
         for worker in workers:
             worker.start()
