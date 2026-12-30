@@ -149,14 +149,21 @@ def _workspace_download_excludes(workspace_root: str) -> frozenset[str]:
     return frozenset(excluded_paths)
 
 
-def _write_dir_to_zip(zf: zipfile.ZipFile, src: str, root: str, excluded_paths: frozenset[str] = frozenset()) -> None:
+def _write_dir_to_zip(
+    zf: zipfile.ZipFile,
+    src: str,
+    root: str,
+    excluded_paths: frozenset[str] = frozenset(),
+    *,
+    skip_projection_dirs: bool = False,
+) -> None:
     if not os.path.isdir(src):
         return
     for dirpath, dirs, files in os.walk(src):
-        # A Kubernetes ConfigMap or Secret mounted as a directory keeps its real files in hidden "..<timestamp>/"
-        # folders behind a "..data" link; the visible names link into them. Archive only the visible names (written
-        # with their content), so an excluded or filtered file cannot leave through its backing copy.
-        dirs[:] = [d for d in dirs if not d.startswith("..")]
+        if skip_projection_dirs:
+            # Projected ConfigMaps and Secrets keep backing copies in ..<timestamp>/ under local/.
+            # Only archive the visible names so excluded site files cannot bypass filtering.
+            dirs[:] = [d for d in dirs if not d.startswith("..")]
         for fname in files:
             abs_path = os.path.join(dirpath, fname)
             rel_path = os.path.relpath(abs_path, root).replace(os.sep, "/")
@@ -185,7 +192,9 @@ def _zip_workspace_to_file(workspace_root: str, job_id: str, file_path: str, stu
     excluded_paths = _workspace_download_excludes(workspace_root)
     run_dir = os.path.join(workspace_root, _run_dir_name(job_id))
     with zipfile.ZipFile(file_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        _write_dir_to_zip(zf, os.path.join(workspace_root, "local"), workspace_root, excluded_paths)
+        _write_dir_to_zip(
+            zf, os.path.join(workspace_root, "local"), workspace_root, excluded_paths, skip_projection_dirs=True
+        )
         # the site dataset configuration covers every Study: the job receives only its Study's part
         dataset_config = extract_study_config(os.path.join(workspace_root, "local", DATASET_CONFIG_FILE), study)
         if dataset_config is not None:
