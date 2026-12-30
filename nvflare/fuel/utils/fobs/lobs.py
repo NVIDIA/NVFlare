@@ -20,10 +20,10 @@ import uuid
 from typing import Any, BinaryIO, Optional, Union
 
 from nvflare.fuel.utils.config_service import ConfigService
-from nvflare.fuel.utils.fobs import deserialize, get_dot_handler, serialize
 from nvflare.fuel.utils.fobs.buf_list_stream import BufListStream
 from nvflare.fuel.utils.fobs.datum import Datum, DatumManager, DatumType
 from nvflare.fuel.utils.fobs.decomposer import Externalizer, Internalizer
+from nvflare.fuel.utils.fobs.fobs import deserialize, get_dot_handler, serialize
 
 logger = logging.getLogger(__name__)
 
