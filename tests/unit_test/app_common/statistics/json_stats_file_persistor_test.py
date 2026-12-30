@@ -15,6 +15,7 @@
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from nvflare.apis.app_validation import AppValidationKey
@@ -144,6 +145,24 @@ def test_custom_encoder_path_is_allowed_for_byoc(tmp_path):
     assert json.loads(output_file.read_text(encoding="utf-8")) == {"count": 1, "mean": "NaN"}
 
 
+@pytest.mark.parametrize("literal", ["1.234567890123456789", "1e400"])
+@pytest.mark.parametrize("bare", [False, True])
+def test_custom_encoder_preserves_finite_literals_and_escaped_labels(tmp_path, monkeypatch, literal, bare):
+    label = json.dumps('quoted "NaN" and backslash \\ Infinity')
+    prefix = '{"-Infinity": ' + label + ', "value": ' + literal
+    encoded = prefix + (', "extra": [NaN, Infinity, -Infinity]}' if bare else "}")
+
+    class CustomEncoder(json.JSONEncoder):
+        def encode(self, obj):
+            return encoded
+
+    monkeypatch.setattr("nvflare.app_common.statistics.json_stats_file_persistor.load_class", lambda _: CustomEncoder)
+    writer = JsonStatsFileWriter("result.json", json_encoder_path="custom.Encoder")
+    writer.save({}, True, _make_fl_ctx(tmp_path, byoc=True))
+    saved = (tmp_path / "job/result.json").read_text()
+    assert saved == prefix + (', "extra": ["NaN", "Infinity", "-Infinity"]}' if bare else "}")
+
+
 def test_custom_encoder_must_be_jsonencoder_subclass(tmp_path):
     fl_ctx = _make_fl_ctx(tmp_path, byoc=True)
     writer = JsonStatsFileWriter(output_path="result.json", json_encoder_path="subprocess.Popen")
@@ -208,7 +227,7 @@ def _reject_constant(token):
 
 
 @pytest.mark.parametrize("encoder", ["", OBJECT_ENCODER_PATH])
-def test_strict_json_preserves_infinite_edges_and_numeric_counts(tmp_path, encoder):
+def test_strict_json_preserves_infinite_edges_and_numeric_counts(tmp_path, encoder, monkeypatch):
     ctx = _make_fl_ctx(tmp_path)
     bins = [Bin(-np.inf, 0.5, np.int64(12)), Bin(0.5, np.float32(np.inf), 7)]
     metrics = {"histogram": {"Global": {"train": bins}}, "mean": {"Global": {"train": np.nan}}}
@@ -221,13 +240,15 @@ def test_strict_json_preserves_infinite_edges_and_numeric_counts(tmp_path, encod
     assert bins[0].low_value == -np.inf
     assert np.isnan(metrics["mean"]["Global"]["train"])
 
+    visualization = Visualization()
+    monkeypatch.setattr(visualization, "import_modules", lambda: (None, pd))
     for source in (report, {"Infinity": metrics}):
         converted = convert_data(source["Infinity"])
         assert np.isnan(converted["mean"]["Global-train"])
         assert converted["histogram"]["Global-train"][1][1] == np.inf
-        hists, edges = Visualization()._prepare_histogram_data(source)
-        assert edges["Infinity"] == [-np.inf, 0.5]
-        assert hists["Infinity"]["Global-train"] == [12, 7]
+        frame = visualization.get_histogram_dataframes(source)["Infinity"]
+        assert frame.index.tolist() == [-np.inf, 0.5]
+        assert frame["Global-train"].tolist() == [12, 7]
 
 
 def test_strict_json_preserves_hierarchical_arrays_and_text(tmp_path):
