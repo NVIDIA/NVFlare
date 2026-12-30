@@ -42,7 +42,7 @@ from nvflare.fuel.utils import fobs
 
 from .algorithm import _AlgorithmHandlerManager
 from .callbacks import RestoreState
-from .ddp import broadcast_weights, is_replicated_ddp, share_ddp_model
+from .ddp import broadcast_ddp_weights, is_replicated_ddp, share_ddp_model
 
 FL_META_KEY = "__fl_meta__"
 
@@ -535,7 +535,7 @@ class _FLCallbackBase(Callback):
         if self._ddp_layout is None:
             self._load_weights(pl_module, model)
         else:
-            broadcast_weights(trainer, pl_module, self._ddp_layout, lambda: self._load_weights(pl_module, model))
+            broadcast_ddp_weights(trainer, pl_module, self._ddp_layout, lambda: self._load_weights(pl_module, model))
         if model.current_round is not None:
             self.current_round = model.current_round
 
