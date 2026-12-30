@@ -463,6 +463,8 @@ class TxTask(StreamTaskSpec):
 
                 if not over_limit_error:
                     reliable_retry_scheduler.wakeup()
+                    if self.stopped:
+                        return False
                     errors = self.cell.fire_and_forget(
                         STREAM_CHANNEL,
                         STREAM_DATA_TOPIC,
@@ -477,9 +479,14 @@ class TxTask(StreamTaskSpec):
                 self.stop(over_limit_error)
                 return False
         else:
+            if self.stopped:
+                return False
             errors = self.cell.fire_and_forget(
                 STREAM_CHANNEL, STREAM_DATA_TOPIC, self.target, message, secure=self.secure, optional=self.optional
             )
+        # A timed-out caller may have cancelled while the write was blocked.
+        if self.stopped and self.stream_future.cancelled():
+            return False
         errors = errors or {}
         error = errors.get(self.target)
         if self.reliable:
@@ -506,9 +513,11 @@ class TxTask(StreamTaskSpec):
         return True
 
     def stop(self, error: Optional[StreamError] = None, notify=True):
+        self._stop(error, notify, wait_for_send=True)
 
+    def _stop(self, error, notify, *, wait_for_send):
         if self.reliable:
-            if error:
+            if error and wait_for_send:
                 with self.send_lock:
                     if not self._prepare_reliable_stop(error):
                         return
@@ -644,8 +653,10 @@ class TxTask(StreamTaskSpec):
     def start_task_thread(self, task_handler: Callable):
         self.task_future = stream_thread_pool.submit(task_handler, self)
 
-    def cancel(self):
-        self.stop(error=StreamError("cancelled"))
+    def cancel(self, *, notify: bool = True):
+        # Only a peer notification needs ordering behind the in-flight write.
+        # Local cancellation can retire pending chunks under retry_lock alone.
+        self._stop(StreamError("cancelled"), notify=notify, wait_for_send=notify)
 
     def retry_task(self) -> Optional[float]:
         try:
@@ -711,14 +722,13 @@ class TxTask(StreamTaskSpec):
             return None
 
         if messages_to_retry:
-            # Hold send_lock so stop(error) cannot clear pending state and notify the receiver
-            # while a retry send is still in flight, which would deliver a ghost chunk.
+            # Serialize peer notifications with writes. A local cancellation can
+            # retire the rest of this batch while a previous write is blocked.
             with self.send_lock:
-                with self.retry_lock:
-                    if self.stopped:
-                        return None
-
                 for seq, message in messages_to_retry:
+                    with self.retry_lock:
+                        if self.stopped:
+                            return None
                     errors = self.cell.fire_and_forget(
                         STREAM_CHANNEL,
                         STREAM_DATA_TOPIC,
@@ -730,6 +740,8 @@ class TxTask(StreamTaskSpec):
                     errors = errors or {}
                     error = errors.get(self.target)
                     with self.retry_lock:
+                        if self.stopped:
+                            return None
                         if seq in self.pending_messages:
                             self.pending_send_errors[seq] = error
                     if error:

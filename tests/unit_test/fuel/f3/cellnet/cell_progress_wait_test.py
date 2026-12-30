@@ -13,17 +13,24 @@
 # limitations under the License.
 
 import logging
+import threading
+from collections import OrderedDict
 from unittest.mock import MagicMock
 
+import pytest
+
 import nvflare.fuel.f3.cellnet.cell as cell_module
+import nvflare.fuel.f3.streaming.byte_streamer as byte_streamer
 from nvflare.apis.signal import Signal
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.message import Message
-from nvflare.fuel.f3.streaming.stream_types import StreamFuture
+from nvflare.fuel.f3.streaming.blob_streamer import BlobStream
+from nvflare.fuel.f3.streaming.byte_streamer import ByteStreamer, TxTask
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.fuel.utils.fobs.decomposers.via_downloader import RESULT_UPLOAD_TX_CREATED_CB_CTX_KEY
 from nvflare.fuel.utils.waiter_utils import WaiterRC
+from tests.timing_utils import WAIT_TIMEOUT, ThreadGroup, isolate_time
 
 
 class _ReplyFuture:
@@ -46,19 +53,71 @@ def _make_cell():
     return cell
 
 
-def test_sending_timeout_stops_pending_retries_before_returning():
+@pytest.mark.parametrize("blocked_write", ["send", "retry", "unreliable"])
+def test_sending_timeout_stops_retries_without_waiting_for_transport(monkeypatch, blocked_write, caplog):
     cell = _make_cell()
-    task = MagicMock()
-    pending = StreamFuture(stream_id=1, task_handle=task)
-    cell.send_blob.return_value = pending
+    transport = MagicMock()
+    scheduler = MagicMock()
+    monkeypatch.setattr(byte_streamer, "reliable_retry_scheduler", scheduler)
+    monkeypatch.setattr(ByteStreamer, "error_context_map", OrderedDict())
+    clock = isolate_time(monkeypatch, byte_streamer)
+    clock.monotonic = lambda: 0.0
+    task = TxTask(
+        transport,
+        4,
+        "aux",
+        "upload",
+        "server",
+        {},
+        BlobStream(b"abcdefgh", None),
+        reliable=blocked_write != "unreliable",
+        secure=False,
+        optional=False,
+    )
+    monkeypatch.setattr(ByteStreamer, "tx_task_map", {task.sid: task})
+    cell.send_blob.return_value = task.stream_future
     cell._future_wait.return_value = False
 
-    reply = cell._send_one_request("aux", "server", "upload", Message(), timeout=5.0)
+    send = task.send_loop
+    if blocked_write == "retry":
+        # Both chunks are due in one retry batch. Only the first may enter the transport.
+        transport.fire_and_forget.return_value = {}
+        task.send_loop()
+        assert len(task.pending_messages) == 2
+        clock.monotonic = lambda: task.retry_wait + 1
+        transport.fire_and_forget.reset_mock()
+        send = task.retry_task
 
-    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.TIMEOUT
-    assert pending.cancelled()
-    task.cancel.assert_called_once_with()
-    assert not cell.requests_dict
+    entered = threading.Event()
+    release = threading.Event()
+    replies = []
+
+    def blocked_send(*args, **kwargs):
+        entered.set()
+        release.wait()
+        return {"server": ReturnCode.TIMEOUT}
+
+    def time_out():
+        replies.append(cell._send_one_request("aux", "server", "upload", Message(), timeout=0.25))
+
+    transport.fire_and_forget.side_effect = blocked_send
+    with ThreadGroup(release) as workers:
+        workers.start(send)
+        assert entered.wait(WAIT_TIMEOUT)
+        caller = workers.start(time_out)
+        caller.join(timeout=2)
+        assert not caller.is_alive(), "Cell timeout waited for the blocked transport write"
+        assert replies[0].get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.TIMEOUT
+        assert not cell.requests_dict
+        assert task.stream_future.cancelled()
+        assert task.sid not in ByteStreamer.tx_task_map
+        if task.reliable:
+            scheduler.unregister.assert_called_once_with(task)
+            assert not task.pending_messages
+            assert task.pending_message_bytes == 0
+
+    transport.fire_and_forget.assert_called_once()
+    assert "will retry" not in caplog.text
 
 
 def test_unknown_reply_warning_does_not_log_headers(caplog):
