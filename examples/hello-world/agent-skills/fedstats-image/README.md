@@ -9,7 +9,7 @@ image-statistics job from per-site synthetic PNG files.
 Use Codex or Claude Code with a Python virtual environment. Install Node.js
 22.20.0 or later with `npx` to run the skill setup commands.
 
-- A Git checkout or source ZIP requires NVFLARE 2.9.0 or later.
+- A Git checkout or source ZIP requires NVFLARE 2.10.x for shared histogram edges.
 - A standalone download requires NVFLARE 2.10.0 or later for
   `nvflare examples get` and `nvflare examples revision`. Keep the environment
   you used to download the example active during setup.

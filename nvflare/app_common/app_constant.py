@@ -167,6 +167,8 @@ class AlgorithmConstants(object):
 
 
 class StatisticsConstants(AppConstants):
+    DEFAULT_PRECISION = 4
+
     STATS_COUNT = "count"
     STATS_FAILURE_COUNT = "failure_count"
     STATS_MEAN = "mean"

@@ -15,7 +15,7 @@
 from typing import Dict
 
 from nvflare.app_common.app_constant import StatisticsConstants as StC
-from nvflare.app_common.statistics.statistics_config_utils import get_target_quantiles
+from nvflare.app_common.statistics.statistics_config_utils import get_target_quantiles, round_statistic
 from nvflare.fuel.utils.log_utils import get_module_logger
 
 try:
@@ -85,7 +85,7 @@ def compute_quantiles(g_digest: dict, quantile_config: Dict, precision: int) -> 
             quantile_values = {}
             if digest:
                 for percentile in percentiles:
-                    quantile_values[percentile] = round(digest.quantile(percentile), precision)
+                    quantile_values[percentile] = round_statistic(digest.quantile(percentile), precision)
             else:
                 for percentile in percentiles:
                     quantile_values[percentile] = None
