@@ -139,6 +139,13 @@ print("xgboost.federated import succeeded")
 PY
 }
 
+install_monai_test_dependencies() {
+    # MONAI uses TorchScript APIs removed from newer PyTorch releases.
+    # Keep torch and torchvision paired; use the release's supported CI stack.
+    "${PYTHON_BIN[@]}" -m pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124 || return $?
+    "${PYTHON_BIN[@]}" -m pip install monai==1.5.2 || return $?
+}
+
 run_system_test() {
     local test_mode=$1
     local status
@@ -191,7 +198,11 @@ run_pytest_mode() {
         tensorflow)
             run_tensorflow_test
             ;;
-        numpy|pytorch|auth|cifar|stats|xgboost|client_api|client_api_qa)
+        stats)
+            install_monai_test_dependencies || return $?
+            run_system_test "$test_mode"
+            ;;
+        numpy|pytorch|auth|cifar|xgboost|client_api|client_api_qa)
             run_system_test "$test_mode"
             ;;
         *)
