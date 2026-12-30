@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from hashlib import sha256
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from nvflare.apis.fl_constant import ConnectionSecurity
@@ -32,6 +32,7 @@ from nvflare.fuel.f3.cellnet.defs import (
     CellChannel,
     CellChannelTopic,
     CellPropertyKey,
+    Encoding,
     InvalidRequest,
     InvalidSession,
     MessageHeaderKey,
@@ -64,6 +65,7 @@ from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.mpm import MainProcessMonitor
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
+from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC
 from nvflare.fuel.f3.traffic_stats import PeerTrafficCounters
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.fuel.utils.log_utils import get_obj_logger
@@ -307,6 +309,14 @@ class CoreCell(MessageReceiver, EndpointMonitor):
     SUB_TYPE_CHILD = 1
     SUB_TYPE_CLIENT = 2
     SUB_TYPE_NONE = 0
+
+    def wants_memoryview(self, headers: Optional[dict]) -> bool:
+        if not self.accepts_memoryview or not headers:
+            return False
+        return headers.get(MessageHeaderKey.PAYLOAD_ENCODING) == Encoding.FOBS or (
+            headers.get(MessageHeaderKey.CHANNEL) == STREAM_CHANNEL
+            and headers.get(MessageHeaderKey.TOPIC) == STREAM_DATA_TOPIC
+        )
 
     def __init__(
         self,

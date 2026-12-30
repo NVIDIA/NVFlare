@@ -471,7 +471,13 @@ class ConnManager(ConnMonitor):
                 receiver = self.receivers.get(prefix.app_id)
                 if receiver:
                     if prefix.length > PREFIX_LEN + prefix.header_len:
-                        if getattr(receiver, "accepts_memoryview", False):
+                        wants_view = getattr(receiver, "wants_memoryview", None)
+                        use_view = (
+                            wants_view(headers)
+                            if callable(wants_view)
+                            else getattr(receiver, "accepts_memoryview", False)
+                        )
+                        if use_view:
                             payload = mv[PREFIX_LEN + prefix.header_len :]
                         elif getattr(sfm_conn.conn, "prefers_bytes_payload", False):
                             payload = bytes(mv[PREFIX_LEN + prefix.header_len :])

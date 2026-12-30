@@ -778,3 +778,101 @@ def test_socket_conn_send_frame_parts_short_write_inside_typed_element_two_frame
     expected_frame = bytes(header) + raw
     assert len(sock.sent) == len(expected_frame) * 2
     assert bytes(sock.sent) == expected_frame + expected_frame
+
+
+def test_core_cell_wants_memoryview_narrows_to_fobs_and_stream_data():
+    from nvflare.fuel.f3.cellnet.core_cell import CoreCell
+    from nvflare.fuel.f3.cellnet.defs import Encoding, MessageHeaderKey
+    from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC
+
+    cell = CoreCell.__new__(CoreCell)
+
+    assert cell.wants_memoryview({MessageHeaderKey.PAYLOAD_ENCODING: Encoding.FOBS})
+    assert cell.wants_memoryview(
+        {
+            MessageHeaderKey.PAYLOAD_ENCODING: Encoding.BYTES,
+            MessageHeaderKey.CHANNEL: STREAM_CHANNEL,
+            MessageHeaderKey.TOPIC: STREAM_DATA_TOPIC,
+        }
+    )
+    assert not cell.wants_memoryview(
+        {
+            MessageHeaderKey.PAYLOAD_ENCODING: Encoding.BYTES,
+            MessageHeaderKey.CHANNEL: "app",
+            MessageHeaderKey.TOPIC: "raw",
+        }
+    )
+    assert not cell.wants_memoryview(None)
+    assert not cell.wants_memoryview({})
+
+
+def test_process_frame_task_preserves_raw_bytes_payload_type_for_core_cell():
+    from nvflare.fuel.f3.cellnet.core_cell import CoreCell
+    from nvflare.fuel.f3.cellnet.defs import Encoding, MessageHeaderKey
+    from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC
+
+    class _CoreCellLikeReceiver(_CaptureReceiver):
+        accepts_memoryview = True
+
+        def wants_memoryview(self, headers):
+            return CoreCell.wants_memoryview(self, headers)
+
+    class _LegacyOptInReceiver:
+        accepts_memoryview = True
+
+        def __init__(self):
+            self.messages = []
+
+        def process_message(self, endpoint, connection, app_id, message):
+            self.messages.append(message)
+
+    cm = ConnManager(Endpoint("local"))
+    try:
+        core_receiver = _CoreCellLikeReceiver()
+        legacy_receiver = _LegacyOptInReceiver()
+        cm.register_message_receiver(1, core_receiver)
+        cm.register_message_receiver(2, legacy_receiver)
+        conn = _DefaultPartsConn()
+        sfm_conn = SfmConnection(conn, Endpoint("local"))
+        sfm_conn.sfm_endpoint = SfmEndpoint(Endpoint("peer"))
+
+        def _send(app_id, headers, payload_bytes):
+            header_bytes = msgpack.packb(headers)
+            buf = bytearray(PREFIX_LEN) + header_bytes + payload_bytes
+            Prefix(length=len(buf), header_len=len(header_bytes), type=Types.DATA, app_id=app_id).to_buffer(buf, 0)
+            cm.process_frame_task(sfm_conn, buf)
+
+        raw_headers = {
+            MessageHeaderKey.PAYLOAD_ENCODING: Encoding.BYTES,
+            MessageHeaderKey.CHANNEL: "app",
+            MessageHeaderKey.TOPIC: "echo",
+        }
+        fobs_headers = {MessageHeaderKey.PAYLOAD_ENCODING: Encoding.FOBS}
+        stream_headers = {
+            MessageHeaderKey.PAYLOAD_ENCODING: Encoding.BYTES,
+            MessageHeaderKey.CHANNEL: STREAM_CHANNEL,
+            MessageHeaderKey.TOPIC: STREAM_DATA_TOPIC,
+        }
+
+        _send(1, raw_headers, b"hello")
+        assert isinstance(core_receiver.messages[-1].payload, bytearray)
+        assert core_receiver.messages[-1].payload.decode("utf-8") == "hello"
+
+        conn.prefers_bytes_payload = True
+        _send(1, raw_headers, b"hello")
+        assert isinstance(core_receiver.messages[-1].payload, bytes)
+        assert core_receiver.messages[-1].payload.decode("utf-8") == "hello"
+
+        _send(1, fobs_headers, b"fobs-bytes")
+        assert isinstance(core_receiver.messages[-1].payload, memoryview)
+        assert bytes(core_receiver.messages[-1].payload) == b"fobs-bytes"
+
+        _send(1, stream_headers, b"chunk-bytes")
+        assert isinstance(core_receiver.messages[-1].payload, memoryview)
+        assert bytes(core_receiver.messages[-1].payload) == b"chunk-bytes"
+
+        _send(2, raw_headers, b"legacy")
+        assert isinstance(legacy_receiver.messages[-1].payload, memoryview)
+        assert bytes(legacy_receiver.messages[-1].payload) == b"legacy"
+    finally:
+        cm.stop()
