@@ -95,6 +95,77 @@ def receive(timeout: Optional[float] = None, ctx: Optional[APIContext] = None) -
     return local_ctx.api.receive(timeout)
 
 
+def broadcast_model(model, src: int = 0, *, params: Optional[Dict] = None) -> None:
+    """Synchronize a replicated PyTorch model in place between training rounds.
+
+    Call on every rank in the DDP process group, or the default group for an
+    unwrapped module. Use Gloo with CPU tensors or NCCL with the current CUDA
+    device set on each rank. Only parameters and persistent buffers are shared.
+
+    Args:
+        model: A torch.nn.Module or its DistributedDataParallel wrapper.
+        src: Global rank that supplies the weights.
+        params: Optional full state dict with unwrapped keys, on the source
+            only. If omitted, broadcast the source module's current state.
+
+    Raises:
+        RuntimeError: If the group or model is unsupported, the source cannot
+            load the weights, or the replicas disagree on keys, shapes or dtypes.
+    """
+    import torch
+    import torch.distributed as dist
+    from torch.nn.parallel import DistributedDataParallel
+
+    from nvflare.app_opt.pt.ddp import broadcast_weights, needs_local_load, replica_layout
+
+    if not dist.is_available() or not dist.is_initialized():
+        raise RuntimeError("Initialize torch.distributed before calling broadcast_model().")
+    group = None
+    if isinstance(model, DistributedDataParallel):
+        group = model.process_group
+        model = model.module
+    if not 0 <= src < dist.get_world_size():
+        raise ValueError(f"Invalid global source rank {src}.")
+    if group is not None:
+        dist.get_group_rank(group, src)  # Reject a global source outside this DDP group.
+    backend = dist.get_backend(group)
+    if backend not in ("gloo", "nccl"):
+        raise RuntimeError(f"broadcast_model requires Gloo or NCCL, got {backend}.")
+    device = "cuda" if backend == "nccl" else "cpu"
+    source = dist.get_rank() == src
+
+    # Even if the source cannot inspect its state, peers must leave this collective.
+    header = [None, None]
+    if source:
+        try:
+            header[0] = replica_layout(model, device)
+        except Exception as exc:
+            header[1] = str(exc)
+    dist.broadcast_object_list(header, src=src, group=group)
+    layout, error = header
+    if error is not None:
+        raise RuntimeError(f"Cannot inspect the source model: {error}")
+    if layout is None:
+        raise RuntimeError(f"Expected contiguous replicated parameters and persistent buffers on {device}.")
+
+    def prepare():
+        if needs_local_load(model):
+            raise RuntimeError("broadcast_model does not support custom state loaders or load hooks.")
+        if params is not None:
+            if not source:
+                raise RuntimeError("Only the source rank can supply params.")
+            model.load_state_dict(params, strict=True)
+
+    def all_ready(ready):
+        flag = torch.tensor(int(ready), dtype=torch.int32, device=device)
+        dist.all_reduce(flag, op=dist.ReduceOp.MIN, group=group)
+        return bool(flag.item())
+
+    broadcast_weights(
+        model, layout, device, all_ready=all_ready, load_weights=prepare, src=src, group=group, full_state=True
+    )
+
+
 def send(model: FLModel, clear_cache: bool = True, ctx: Optional[APIContext] = None) -> None:
     """Sends the model to NVFlare side.
 

@@ -99,6 +99,30 @@ flare.init(rank=global_rank)
 `torchrun` sets both `RANK` and `LOCAL_RANK`. `RANK` is unique across the whole
 distributed job, while `LOCAL_RANK` is only unique on the current node.
 
+### How each round starts
+
+Create the DDP wrapper once. When the server sends a new global model, DDP's
+gradient synchronization alone will not copy the new weights to the other
+ranks. In [client.py](client.py), rank 0 receives the task and every rank
+calls the same helper before training.
+
+```python
+# After all ranks agree to run the round
+params = input_model.params if global_rank == 0 else None
+flare.broadcast_model(ddp_model, params=params)
+```
+
+Rank 0 loads the unwrapped state dict. The other ranks receive each parameter
+and persistent buffer directly into the tensors they already own. This avoids
+writing and reloading a shared checkpoint each round. If rank 0 already loaded
+the weights, use `flare.broadcast_model(ddp_model)` on every rank.
+
+Rank 0 evaluates the incoming global model before local training. It uses
+`ddp_model.module` so the evaluation can run on one rank. All ranks then train
+through the same DDP wrapper. Rank 0 sends a CPU snapshot of the trained weights
+and the global accuracy, leaving the live model on its GPU. To retain a local
+checkpoint, save it explicitly on rank 0.
+
 ### Multiple Clients on Same Machine
 When running multiple clients on the same machine, use different master ports:
 ```python

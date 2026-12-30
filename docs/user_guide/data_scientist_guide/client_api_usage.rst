@@ -132,6 +132,9 @@ Below is a table overview of key Client APIs.
    * - receive
      - Receives model from NVFlare side.
      - :func:`receive<nvflare.client.api.receive>`
+   * - broadcast_model
+     - Synchronizes replicated PyTorch weights across ranks at one site.
+     - :func:`broadcast_model<nvflare.client.api.broadcast_model>`
    * - send
      - Sends the model to NVFlare side.
      - :func:`send<nvflare.client.api.send>`
@@ -167,6 +170,42 @@ Below is a table overview of key Client APIs.
    * - patch
      - Patches the PyTorch Lightning Trainer for usage with FLARE.
      - :func:`patch<nvflare.app_opt.lightning.api.patch>`
+
+PyTorch DDP weight synchronization
+----------------------------------
+
+For a PyTorch client with one model replica per process, construct
+``DistributedDataParallel`` (DDP) once. DDP synchronizes gradients during
+training. When a new global model arrives, rank 0 also needs to share its
+weights with the other ranks at the site. Call ``broadcast_model`` on every
+rank at the same point between rounds.
+
+.. code-block:: python
+
+    import torch.distributed as dist
+    import nvflare.client as flare
+
+    # Inside a round, after all ranks have agreed to continue.
+    params = flare.receive().params if dist.get_rank() == 0 else None
+    flare.broadcast_model(ddp_model, params=params)
+
+Rank 0 loads the full state dict using the underlying module's keys, without a
+``module.`` prefix. If the source has already loaded the model, all ranks can
+call ``flare.broadcast_model(ddp_model)`` instead. The default source is global
+rank 0. Use the same ``src`` on every rank in the DDP group. An unwrapped
+module uses the default process group.
+
+Parameters and persistent buffers go directly into each replica's existing
+storage. Optimizer state, task metadata and round control stay with the
+training script. Only rank 0 calls ``flare.is_running()``, ``flare.receive()``
+and ``flare.send()``. See the
+:github_nvflare_link:`PyTorch DDP example <examples/advanced/multi-gpu/pt/client.py>`
+for the complete loop.
+
+Use matching, contiguous replicas with Gloo on CPU or NCCL on CUDA. Set the
+current CUDA device on each rank before initializing NCCL. Sharded models and
+custom state loaders or load hooks are unsupported. If loading or validating
+the state fails, all participating ranks raise before broadcasting weights.
 
 Lightning step-level sync
 -------------------------
