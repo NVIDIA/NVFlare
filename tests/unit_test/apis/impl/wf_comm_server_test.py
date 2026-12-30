@@ -1216,3 +1216,22 @@ def test_broadcast_fallback_without_real_torch_module(monkeypatch, stub_torch):
     assert data1["nested"] is not data["nested"]
     assert data1["nested"]["items"] == [1, 2]
     assert data2["nested"]["items"] == [1, 2]
+
+
+def test_deepcopy_broadcast_data_skips_scalars_in_cycle_guard():
+    pytest.importorskip("torch")
+    import tracemalloc
+
+    from nvflare.apis.impl.wf_comm_server import _deepcopy_broadcast_data
+
+    data = [float(i) for i in range(200_000)]
+    tracemalloc.start()
+    try:
+        copied = _deepcopy_broadcast_data(data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert copied == data
+    assert copied is not data
+    assert peak < 4 * 1024 * 1024

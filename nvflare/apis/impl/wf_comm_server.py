@@ -72,19 +72,17 @@ def _deepcopy_broadcast_data(data):
     seen = set()
 
     def _collect_tensors(obj):
+        if isinstance(obj, tensor_type):
+            memo[id(obj)] = obj
+            return
+        if not isinstance(obj, (dict, list, tuple, set, frozenset)):
+            return
         obj_id = id(obj)
         if obj_id in seen:
             return
         seen.add(obj_id)
-        if isinstance(obj, tensor_type):
-            memo[obj_id] = obj
-            return
-        if isinstance(obj, dict):
-            for v in dict.values(obj):
-                _collect_tensors(v)
-        elif isinstance(obj, (list, tuple, set, frozenset)):
-            for v in obj:
-                _collect_tensors(v)
+        for v in dict.values(obj) if isinstance(obj, dict) else obj:
+            _collect_tensors(v)
 
     _collect_tensors(data)
     return copy.deepcopy(data, memo)
