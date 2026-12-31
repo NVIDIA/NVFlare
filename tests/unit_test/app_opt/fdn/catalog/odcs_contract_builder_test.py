@@ -344,6 +344,38 @@ def test_duckdb_enum_labels_stay_at_the_site(tmp_path):
     assert "ENUM" in types["history"][0] and "year" in types["history"][0]
 
 
+def test_sqlite_type_labels_and_comments_stay_at_the_site(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    pytest.importorskip("datacontract")
+    path = tmp_path / "study.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(
+            """CREATE TABLE records (
+                category "ENUM('private label', 'O''Brien')",
+                flags "SET('private flag')",
+                notes "TEXT DEFAULT 'private value'",
+                opaque "private information here",
+                score DOUBLE PRECISION,
+                code VARCHAR /* private annotation */ (20),
+                amount DECIMAL -- private note
+                    (10,2)
+            )"""
+        )
+    dataset, secret = dataset_config(path=path, type_="sql")
+    contract = build_odcs_contract(dataset, secret, ReadBudget(LIMITS), site="one")
+    text = json.dumps(contract)
+    assert "private" not in text and "Brien" not in text
+    types = _published_types(contract)
+    assert types["category"][0] == "ENUM"
+    assert types["flags"][0] == "SET"
+    assert types["notes"] == types["opaque"] == (None, None)
+    assert types["score"] == ("DOUBLE PRECISION", "number")
+    assert types["code"] == ("VARCHAR(20)", "string")
+    assert types["amount"] == ("DECIMAL(10,2)", "number")
+
+
 def test_sqlite_publishes_declared_types(tmp_path):
     import sqlite3
 
