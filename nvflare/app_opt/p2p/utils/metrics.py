@@ -19,7 +19,8 @@ import torch
 @contextmanager
 def _evaluation_mode(model: torch.nn.Module):
     """Put the model in evaluation mode, then give every module its previous mode back."""
-    modes = [(module, module.training) for module in model.modules()]
+    # train() also changes the children. With duplicates, a shared layer follows each parent, so its own mode wins.
+    modes = [(module, module.training) for _, module in model.named_modules(remove_duplicate=False)]
     model.eval()
     try:
         yield
@@ -28,9 +29,6 @@ def _evaluation_mode(model: torch.nn.Module):
         for module, training in modes:
             if module.training != training:
                 module.train(training)
-        # train() also changes the children, which can be wrong for a layer with two parents.
-        for module, training in modes:
-            module.training = training
 
 
 def compute_loss_over_dataset(

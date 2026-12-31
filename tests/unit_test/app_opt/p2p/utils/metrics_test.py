@@ -50,7 +50,7 @@ class _MergingLinear(nn.Linear):
 
 def _model_with_mixed_modes():
     # train() also changes the children, so layers with two parents, like "frozen" and "active", are easy to get wrong.
-    frozen, active = _MergingLinear(1, 1).eval(), nn.Dropout()
+    frozen, active = _MergingLinear(1, 1).eval(), _MergingLinear(1, 1)
     frozen_block = nn.Sequential(active).eval()
     active.train()
     return nn.Sequential(_MergingLinear(1, 1), frozen, nn.Sequential(frozen), active, frozen_block)
