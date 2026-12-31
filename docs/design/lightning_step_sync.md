@@ -90,6 +90,7 @@ def patch(
     load_state_dict_strict: bool = True,
     update_fit_loop: bool = True,
     sync_every_n_steps: Optional[int] = None,
+    handle_evaluation_tasks: bool = False,
 ): ...
 ```
 
@@ -204,9 +205,9 @@ Rules:
      Lightning runs no extra one after the stop: when the last sync falls between validation intervals, the job ends
      without a final validation.
    - A non-train task (evaluate, submit model): stop the same way, without loading it or clearing the Client API
-     cache. The task stays pending. A train-only job needs no code after `fit()`: the script exits, and the pending
-     task is handled as for any client that leaves. A job that also sends evaluate tasks (cross-site evaluation)
-     answers them after `fit()`:
+     cache. With `handle_evaluation_tasks=True`, the patched `fit()` answers consecutive evaluation tasks
+     after Lightning finishes training. See [Answering evaluation tasks after Lightning step sync](lightning_post_fit_evaluation.md).
+     By default the task stays pending for the application. A script can handle evaluation manually as follows.
 
      ```python
      trainer.fit(model, datamodule=dm)
@@ -253,8 +254,8 @@ Three hooks, defined as methods on any `pl.Callback` in `trainer.callbacks`, cal
 | `on_fl_model_loaded(trainer, pl_module, fl_model)` | the loaded model | after load | read the loaded module |
 
 - Called on every rank in the same order, so a hook may use collectives.
-- Called in both modes. In fit-per-round mode, `on_fl_before_send` also runs before the metrics-only send of an
-  evaluate task, where `fl_model.params` is `None`.
+- Called in both modes. For an evaluation task, `on_fl_before_send` sees `fl_model.params=None` on rank 0.
+  With automatic task handling, this hook runs after standalone validation finishes on every rank.
 - Not called for an empty receive or for a non-train task left pending in step mode.
 - Called in `trainer.callbacks` order.
 - Hooks get a copy of the received model, so edits change what is loaded, not the model the Client API keeps as

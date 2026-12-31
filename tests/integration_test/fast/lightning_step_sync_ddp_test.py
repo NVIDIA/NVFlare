@@ -39,6 +39,7 @@ class _FakeFlare:
         self._current = None
         self.events = []
         self.sent_steps = []
+        self.scores = []
 
     def receive(self, *args, **kwargs):
         if self._current is None:
@@ -69,6 +70,9 @@ class _FakeFlare:
     def send(self, model, clear_cache=True):
         from nvflare.app_common.abstract.fl_model import MetaKey
 
+        if model.metrics is not None:
+            assert model.params is None
+            self.scores.append(model.metrics["score"])
         self.sent_steps.append(model.meta.get(MetaKey.NUM_STEPS_CURRENT_ROUND) if model.metrics is None else "metrics")
         self.events.append("send")
         if clear_cache:
@@ -78,7 +82,7 @@ class _FakeFlare:
         self._current = None
 
 
-def _worker(rank, port, result_queue, accelerator, num_samples):
+def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
     import torch.nn.functional as F
     from pytorch_lightning.plugins.environments import LightningEnvironment
     from pytorch_lightning.strategies import DDPStrategy
@@ -107,13 +111,22 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
         def validation_step(self, batch, batch_idx):
             inputs, labels = batch
             self.log("val_loss", F.cross_entropy(self.fc(inputs), labels), sync_dist=True)
+            self.log("score", self.fc.weight[0, 0] + rank, sync_dist=True)
 
         def on_validation_end(self):
             self.validated += 1
+            if scenario == "peer_error" and rank == 1 and self.trainer.state.fn == "validate":
+                raise RuntimeError("rank 1 validation failed")
 
         def configure_optimizers(self):
             return torch.optim.SGD(self.parameters(), lr=0.1)
 
+    class FailBeforeSend(pl.Callback):
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            if rank == 1 and trainer.state.fn == "validate":
+                raise RuntimeError("rank 1 send hook failed")
+
+    fake = None
     try:
         os.environ.update(
             MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port), WORLD_SIZE="2", NODE_RANK="0", LOCAL_RANK=str(rank)
@@ -124,6 +137,10 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
         ]
         tasks = [("train", FLModel(params=weights[r], current_round=r)) for r in range(2)]
         tasks += [("evaluate", FLModel(params=weights[2])), ("submit_model", FLModel(params={}))]
+        if scenario == "shutdown":
+            tasks = tasks[:2]
+        elif scenario != "manual":
+            tasks.insert(2, ("evaluate", FLModel(params=weights[1])))
         fake = _FakeFlare(tasks if rank == 0 else [], rank)
         api = "nvflare.app_opt.lightning.api"
         with ExitStack() as stack:
@@ -143,6 +160,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
                 devices=2,
                 strategy=DDPStrategy(process_group_backend=backend, timeout=timedelta(seconds=60)),
                 plugins=[LightningEnvironment()],
+                callbacks=[FailBeforeSend()] if scenario == "hook_error" else [],
                 max_epochs=1,
                 logger=False,
                 enable_checkpointing=False,
@@ -165,11 +183,16 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
 
             stack.enter_context(patch.object(torch.distributed, "broadcast_object_list", record_objects))
             lightning_patch(trainer, sync_every_n_steps=2)
+            if scenario != "manual":
+                # Enabling automatic evaluation on an already patched trainer must keep one FL callback.
+                lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
             inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
             net = Net()
+            if scenario == "no_data":
+                trainer.limit_val_batches = 0
             trainer.fit(net, train_dataloaders=loader, val_dataloaders=loader)
-            while True:
+            while scenario == "manual":
                 evaluate = trainer.global_rank == 0 and fake.is_running() and fake.is_evaluate()
                 if not trainer.strategy.broadcast(evaluate, src=0):
                     break
@@ -187,11 +210,37 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
                 "peer_cleanups": cleanups,
                 "final_counter": net.counter.item(),
                 "validated": net.validated,
+                "scores": fake.scores,
                 "pending_task": fake._current[0] if fake._current else None,
             }
         )
     except Exception as e:
-        result_queue.put({"rank": rank, "ok": False, "error": repr(e)})
+        result_queue.put({"rank": rank, "ok": False, "error": repr(e), "sent_steps": fake.sent_steps if fake else []})
+
+
+def _run_ranks(accelerator, num_samples, scenario):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    ctx = torch.multiprocessing.get_context("spawn")
+    result_queue = ctx.Queue()
+    procs = [
+        ctx.Process(target=_worker, args=(rank, port, result_queue, accelerator, num_samples, scenario))
+        for rank in range(2)
+    ]
+    try:
+        for proc in procs:
+            proc.start()
+    finally:
+        stop_processes(*procs, timeout=60)
+    assert all(proc.exitcode == 0 for proc in procs)
+
+    try:
+        results = [result_queue.get(timeout=5) for _ in procs]
+    except queue.Empty:
+        pytest.fail("timed out waiting for a DDP step-sync worker result")
+    return sorted(results, key=lambda result: result["rank"])
 
 
 @pytest.mark.skipif(running_under_xdist, reason="nested torch.multiprocessing DDP tests are unstable under xdist")
@@ -207,30 +256,8 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
 )
 @pytest.mark.parametrize("num_samples", [8, 12], ids=["sync-at-epoch-end", "sync-mid-epoch"])
 def test_step_sync_under_ddp_pauses_all_ranks_together_and_only_rank_zero_exchanges(accelerator, num_samples):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-
-    ctx = torch.multiprocessing.get_context("spawn")
-    result_queue = ctx.Queue()
-    procs = [
-        ctx.Process(target=_worker, args=(rank, port, result_queue, accelerator, num_samples)) for rank in range(2)
-    ]
-    try:
-        for proc in procs:
-            proc.start()
-    finally:
-        stop_processes(*procs, timeout=60)
-    assert all(proc.exitcode == 0 for proc in procs)
-
-    results = []
-    for _ in procs:
-        try:
-            results.append(result_queue.get(timeout=5))
-        except queue.Empty:
-            pytest.fail("timed out waiting for a DDP step-sync worker result")
-    rank0, rank1 = sorted(results, key=lambda result: result["rank"])
-    assert rank0["ok"] and rank1["ok"], results
+    rank0, rank1 = _run_ranks(accelerator, num_samples, "manual")
+    assert rank0["ok"] and rank1["ok"], (rank0, rank1)
 
     assert rank0["global_step"] == rank1["global_step"] == 4
     assert rank0["sent_steps"] == [2, 2, "metrics"]
@@ -246,3 +273,32 @@ def test_step_sync_under_ddp_pauses_all_ranks_together_and_only_rank_zero_exchan
     assert [counter for _, _, counter in rank0["seen"]] == [10, 10, 11, 11]
     assert {device for device, _, _ in rank0["seen"]} == {"cuda" if accelerator == "gpu" else "cpu"}
     assert [rank0["seen"][0][1], rank0["seen"][2][1]] == [0.0, 1.0]
+
+
+@pytest.mark.skipif(running_under_xdist or not gloo_available, reason="requires serial execution and Gloo")
+@pytest.mark.parametrize("scenario", ["evaluate", "shutdown", "no_data", "peer_error", "hook_error"])
+def test_post_fit_evaluation_under_ddp(scenario):
+    rank0, rank1 = _run_ranks("cpu", 12, scenario)
+    assert rank1["sent_steps"] == []
+    if scenario in ("no_data", "peer_error", "hook_error"):
+        assert not rank0["ok"] and not rank1["ok"], (rank0, rank1)
+        assert rank0["sent_steps"] == [2, 2]
+        if scenario == "no_data":
+            assert "no validation batches" in rank0["error"] and "no validation batches" in rank1["error"]
+        else:
+            assert "another rank" in rank0["error"]
+            expected = "rank 1 validation failed" if scenario == "peer_error" else "rank 1 send hook failed"
+            assert expected in rank1["error"]
+        return
+
+    assert rank0["ok"] and rank1["ok"], (rank0, rank1)
+    assert rank0["global_step"] == rank1["global_step"] == 4
+    assert rank1["events"] == []
+    if scenario == "shutdown":
+        assert rank0["sent_steps"] == [2, 2]
+        assert rank0["events"].count("receive:none") == 1
+    else:
+        assert rank0["sent_steps"] == [2, 2, "metrics", "metrics"]
+        assert rank0["scores"] == [1.5, 2.5]  # Each model's weight plus the mean rank.
+        assert rank0["validated"] == rank1["validated"] == 4
+        assert rank0["pending_task"] == "submit_model"

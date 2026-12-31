@@ -3104,6 +3104,173 @@ def test_step_sync_leaves_evaluate_and_submit_model_tasks_for_after_fit(num_batc
     assert fake.is_submit_model()
 
 
+@pytest.mark.parametrize("data", ["datamodule", "positional_dm", "loaders", "positional_loaders", "module"])
+def test_post_fit_evaluation_reuses_fit_data_and_answers_each_task_once(data):
+    class Net(RecordingNet):
+        def val_dataloader(self):
+            assert data == "module"
+            return _loader(2)
+
+        def validation_step(self, batch, batch_idx):
+            self.log("score", self.fc.weight[0, 0], batch_size=1)
+
+    module = Net()
+    tasks = _train_tasks(2) + [("evaluate", _round_model(r)) for r in (7, 9)] + _train_tasks(1)
+    fake = _FakeFlare(tasks)
+    with _flare(fake):
+        trainer = _pl_trainer(max_epochs=1, val_check_interval=2)
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        if data == "datamodule":
+            trainer.fit(model=module, datamodule=_DataModule())
+        elif data == "positional_dm":
+            trainer.fit(module, _DataModule())
+        elif data == "loaders":
+            trainer.fit(module, train_dataloaders=_loader(8), val_dataloaders=_loader(2))
+        elif data == "positional_loaders":
+            trainer.fit(module, _loader(8), _loader(2))
+        else:
+            trainer.fit(module, _loader(8))
+
+    assert trainer.global_step == len(module.seen) == 4
+    assert [m.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] for m in fake.sent[:2]] == [2, 2]
+    assert [m.metrics for m in fake.sent[2:]] == [{"score": 7.0}, {"score": 9.0}]
+    assert all(m.params is None for m in fake.sent[2:])
+    assert torch.equal(module.fc.weight.detach(), tasks[3][1].params["fc.weight"])
+    assert fake.is_train() and fake.receive() is tasks[-1][1]
+
+
+@pytest.mark.parametrize("evaluate", [False, True])
+def test_post_fit_evaluation_returns_on_shutdown_without_an_extra_receive(evaluate):
+    fake = _FakeFlare(_train_tasks(1) + ([("evaluate", _round_model(1))] if evaluate else []))
+    with _flare(fake):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        trainer.fit(RecordingNet(), datamodule=_DataModule())
+
+    assert fake.events.count("receive:none") == 1
+    assert len(fake.sent) == 1 + int(evaluate)
+    if evaluate:
+        assert fake.sent[-1].params is None and "accuracy" in fake.sent[-1].metrics
+
+
+@pytest.mark.parametrize("cause", ["disabled", "empty", "no_metrics", "exception"])
+def test_post_fit_evaluation_never_sends_missing_or_stale_metrics(cause):
+    class Net(RecordingNet):
+        def validation_step(self, batch, batch_idx):
+            # Local validation produces metrics before the standalone task.
+            if self.trainer.state.fn == TrainerFn.FITTING or cause != "no_metrics":
+                return super().validation_step(batch, batch_idx)
+
+        def on_validation_end(self):
+            if cause == "exception" and self.trainer.state.fn == TrainerFn.VALIDATING:
+                raise RuntimeError("validation failed after callback")
+
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
+    with _flare(fake):
+        trainer = _pl_trainer(limit_val_batches=0 if cause == "disabled" else 1.0, val_check_interval=2)
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        expected = {"exception": "validation failed after callback", "no_metrics": "no metrics"}.get(
+            cause, "no validation batches"
+        )
+        with pytest.raises(RuntimeError, match=expected):
+            trainer.fit(Net(), _loader(4), _loader(0 if cause == "empty" else 2))
+
+    assert fake.steps() == [2]
+    assert fake.is_evaluate()
+
+
+def test_post_fit_evaluation_rejects_epoch_metrics_from_an_empty_iterable():
+    class EmptyStream(torch.utils.data.IterableDataset):
+        def __iter__(self):
+            return iter(())
+
+    class Net(RecordingNet):
+        def on_validation_epoch_end(self):
+            self.log("accuracy", 0.0)
+
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
+    with _flare(fake):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        with pytest.raises(RuntimeError, match="no validation batches"):
+            trainer.fit(Net(), _loader(4), DataLoader(EmptyStream()))
+
+    assert fake.steps() == [2]
+    assert fake.is_evaluate()
+
+
+def test_post_fit_evaluation_rejects_a_hook_that_adds_weights():
+    class AddWeights(pl.Callback):
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            if fl_model.params is None:
+                fl_model.params = pl_module.state_dict()
+
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
+    with _flare(fake):
+        trainer = _pl_trainer(callbacks=[AddWeights()])
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        with pytest.raises(RuntimeError, match="metrics-only"):
+            trainer.fit(RecordingNet(), datamodule=_DataModule())
+
+    assert fake.steps() == [2]
+    assert fake.is_evaluate()
+
+
+def test_post_fit_evaluation_can_be_disabled_by_repatching():
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
+    with _flare(fake):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=False)
+        trainer.fit(RecordingNet(), datamodule=_DataModule())
+
+    assert len(fake.sent) == 1
+    assert fake.steps() == [2]
+    assert fake.is_evaluate()
+
+
+def test_post_fit_evaluation_does_not_score_old_weights_for_an_empty_payload():
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(7)), ("evaluate", FLModel(params={}))])
+    with _flare(fake):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        with pytest.raises(RuntimeError, match="requires model parameters"):
+            trainer.fit(RecordingNet(), datamodule=_DataModule())
+
+    assert len(fake.sent) == 2
+    assert fake.sent[1].params is None and fake.sent[1].metrics
+    assert fake.is_evaluate()
+
+
+def test_post_fit_evaluation_does_not_run_when_training_teardown_fails():
+    class Net(RecordingNet):
+        def teardown(self, stage):
+            if stage == "fit":
+                raise RuntimeError("fit teardown failed")
+
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
+    with _flare(fake):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
+        with pytest.raises(RuntimeError, match="fit teardown failed"):
+            trainer.fit(Net(), datamodule=_DataModule())
+
+    assert fake.steps() == [2]
+    assert fake.is_evaluate()
+
+
+def test_post_fit_evaluation_requires_step_sync_and_persistent_ranks():
+    with _flare(_FakeFlare([])):
+        with pytest.raises(ValueError, match="sync_every_n_steps"):
+            lightning_patch(_pl_trainer(), handle_evaluation_tasks=True)
+        with pytest.raises(ValueError, match="DDP"):
+            lightning_patch(
+                _pl_trainer(strategy="ddp_spawn", devices=2), sync_every_n_steps=2, handle_evaluation_tasks=True
+            )
+        with pytest.raises(TypeError, match="bool"):
+            lightning_patch(_pl_trainer(), sync_every_n_steps=2, handle_evaluation_tasks="False")
+
+
 def test_step_sync_does_not_receive_after_validation_stops_training():
     events = []
     module = RecordingNet()

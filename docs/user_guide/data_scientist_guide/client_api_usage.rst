@@ -347,23 +347,47 @@ matching mixed-precision training. Scoring time inside ``on_fl_model_loaded`` co
 time-based ``val_check_interval``; use batch- or epoch-based validation to keep cadence tied to training
 progress.
 
-The global model can still be evaluated after training: evaluate tasks such as cross-site evaluation are
-answered by ``trainer.validate()`` after ``fit()``, as shown below.
-
 Each received global model is loaded in place, so the optimizer, LR scheduler, AMP scaler and
 data position carry over between rounds. Rank 0 sends at the end of the sync batch and receives the
 next task at the start of the next batch (or at the end of the epoch, for a sync on an epoch's last
 batch), and every rank loads the next global model there. Validation and other callbacks in between
-run while the server aggregates. ``fit()`` ends when the server stops sending training tasks. When the
-last sync falls between validation intervals, the job ends without a final validation.
+run while the server aggregates. Training ends when the server stops sending training tasks. When the
+last sync falls between validation intervals, Lightning skips the last local validation.
 
 This order changes when events are noticed: a shutdown or a pending evaluate task is found only after
 the validation that follows a sync, and a validation that stops training (``EarlyStopping``) or raises
 does so before the next receive.
 
-A train-only job needs no code after ``fit()``. If the job also sends evaluate tasks (cross-site
-evaluation), answer them after ``fit()``. The loop stops on any other task, and rank 0 decides for all
-ranks, since only rank 0 can call ``is_evaluate()``:
+**Final-model and cross-site evaluation**
+
+The last global model is aggregated after clients send their last training updates. To score it,
+set ``evaluate_final_model=True`` in the server recipe and let the Lightning client answer the
+separate evaluation task. The same client handles consecutive cross-site evaluations.
+
+.. code-block:: python
+
+    from pytorch_lightning import Trainer
+    import nvflare.client.lightning as flare
+
+    trainer = Trainer()
+    flare.patch(trainer, sync_every_n_steps=10, handle_evaluation_tasks=True)
+    trainer.fit(model, datamodule=dm)
+
+After Lightning finishes training, the patched ``fit()`` runs ``trainer.validate()`` for each pending
+evaluation task. It uses the same data module, validation loaders or module-defined validation
+data. A data module must support ``setup("validate")``. Log epoch metrics in ``validation_step()``
+with a key that matches the recipe's ``key_metric``. Empty or skipped validation raises an error.
+On standard DDP, use ``sync_dist=True`` for scalar metrics that Lightning should reduce across ranks.
+The option supports a single device or ``strategy="ddp"`` with persistent ranks.
+
+Rank 0 sends metrics only. The client waits for the next task or shutdown. A different task stays
+pending for your script. The module retains the last evaluated weights, which may come from another
+site. Restore a local checkpoint if you need the previous weights. This option adds no evaluation
+before a training round. See the :doc:`post-fit evaluation design </design/lightning_post_fit_evaluation>`
+for a complete task sequence and failure handling.
+
+Both options default to ``False``. A train-only job needs no code after ``fit()``. If your script
+already handles evaluation, leave ``handle_evaluation_tasks`` off and keep your loop.
 
 .. code-block:: python
 
@@ -373,6 +397,8 @@ ranks, since only rank 0 can call ``is_evaluate()``:
         if not trainer.strategy.broadcast(evaluate, src=0):
             break
         trainer.validate(model, datamodule=dm)
+
+**Training limits**
 
 Once training starts, the server's ``num_rounds`` decides how long training runs. Step mode lifts the
 remaining trainer limits, so epochs keep cycling the data until the server stops sending training tasks. A site
@@ -481,3 +507,5 @@ Learn More
    :hidden:
 
    hf_client_api
+   /design/lightning_step_sync
+   /design/lightning_post_fit_evaluation
