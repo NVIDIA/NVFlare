@@ -207,7 +207,8 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
             net = Net()
-            if scenario == "no_data":
+            if scenario == "no_data" and rank == 1:
+                # Only the peer lacks validation. Both ranks must stop before the first receive.
                 trainer.limit_val_batches = 0
             trainer.fit(net, train_dataloaders=loader, val_dataloaders=loader)
             while scenario == "manual":
@@ -233,7 +234,15 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             }
         )
     except Exception as e:
-        result_queue.put({"rank": rank, "ok": False, "error": repr(e), "sent_steps": fake.sent_steps if fake else []})
+        result_queue.put(
+            {
+                "rank": rank,
+                "ok": False,
+                "error": repr(e),
+                "sent_steps": fake.sent_steps if fake else [],
+                "events": fake.events if fake else [],
+            }
+        )
 
 
 def _run_ranks(accelerator, num_samples, scenario):
@@ -290,10 +299,11 @@ def test_post_fit_evaluation_under_ddp(accelerator, scenario):
     assert rank1["sent_steps"] == []
     if scenario in ("no_data", "peer_error", "hook_error"):
         assert not rank0["ok"] and not rank1["ok"], (rank0, rank1)
-        assert rank0["sent_steps"] == [2, 2]
         if scenario == "no_data":
-            assert "no validation batches" in rank0["error"] and "no validation batches" in rank1["error"]
+            assert rank0["events"] == rank1["events"] == []
+            assert "limit_val_batches" in rank0["error"] and "limit_val_batches" in rank1["error"]
         else:
+            assert rank0["sent_steps"] == [2, 2]
             assert "another rank" in rank0["error"]
             expected = "rank 1 validation failed" if scenario == "peer_error" else "rank 1 send hook failed"
             assert expected in rank1["error"]

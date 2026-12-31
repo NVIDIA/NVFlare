@@ -103,8 +103,10 @@ def patch(
     Automatic validation:
         Set ``auto_validate=True`` in the PyTorch recipe to let step sync run ``trainer.validate()``
         after training and before the patched ``fit()`` returns. The server must request validation,
-        for example with ``evaluate_final_model=True``. Use a single device or standard DDP and log
-        scalar metrics. The last evaluated weights stay loaded. By default the script handles validation.
+        for example with ``evaluate_final_model=True``. Use a single device or standard DDP. At fit
+        start every rank must have a ``validation_step()``, a validation data source and a positive
+        ``limit_val_batches``. Log scalar metrics during validation. The last evaluated weights stay
+        loaded. By default the script handles validation.
 
     Hooks:
         Any callback in ``trainer.callbacks`` may define ``on_fl_receive(trainer, pl_module, fl_model)``
@@ -775,6 +777,15 @@ class _StepSyncFLCallback(_FLCallbackBase):
     def on_fit_start(self, trainer, pl_module):
         super().on_fit_start(trainer, pl_module)
         self._evaluation_pending = False
+        # Only rank 0 receives SESSION_OPEN in attach mode. Agree before sanity checks or the first receive.
+        if isinstance(trainer.strategy, DDPStrategy):
+            self.auto_validate = trainer.strategy.broadcast(self.auto_validate, src=0)
+        if self.auto_validate and not trainer.strategy.reduce_boolean_decision(trainer.enable_validation):
+            raise ValueError(
+                "auto_validate=True requires validation_step(), a validation data loader and "
+                "limit_val_batches > 0 on every rank. Configure Lightning validation or set "
+                "auto_validate=False in the recipe."
+            )
         # An empty epoch can exhaust max_epochs without taking a step. Lift exhausted limits
         # before Lightning skips training, keeping usable budgets for scheduler estimation.
         steps_exhausted = 0 <= trainer.max_steps <= trainer.global_step
@@ -803,11 +814,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
         if model and self._is_training:
             self._received_model = model
             return
-        # Only rank 0 receives SESSION_OPEN in attach mode. Agree on automatic validation
-        # while all ranks are still in fit and have received the same evaluation task.
-        self._evaluation_pending = (
-            model is not None and self._is_evaluation and trainer.strategy.broadcast(self.auto_validate, src=0)
-        )
+        self._evaluation_pending = model is not None and self._is_evaluation and self.auto_validate
         trainer.should_stop = True
 
     def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0):

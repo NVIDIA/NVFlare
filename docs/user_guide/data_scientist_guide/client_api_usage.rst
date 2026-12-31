@@ -387,6 +387,11 @@ Keep the usual step-sync code in ``client.py``.
     flare.patch(trainer, sync_every_n_steps=100)
     trainer.fit(model, datamodule=dm)
 
+With ``auto_validate=True``, Lightning must have a ``validation_step()``, a validation data
+source and ``limit_val_batches > 0`` on every rank. FLARE checks these at the start of
+``fit()``, before the first training update, even if the server requests no score.
+For a training-only module without validation, leave ``auto_validate`` off.
+
 After Lightning finishes training, the patched ``fit()`` runs ``trainer.validate()`` for each pending
 evaluation task. It uses the same data module, validation loaders or module-defined validation
 data. A data module must support ``setup("validate")``. Log epoch metrics in ``validation_step()``

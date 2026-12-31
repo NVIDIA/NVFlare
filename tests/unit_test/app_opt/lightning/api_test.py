@@ -3157,7 +3157,34 @@ def test_post_fit_evaluation_returns_on_shutdown_without_an_extra_receive(evalua
         assert fake.sent[-1].params is None and "accuracy" in fake.sent[-1].metrics
 
 
-@pytest.mark.parametrize("cause", ["disabled", "empty", "no_metrics", "exception"])
+class _TrainOnlyNet(RecordingNet):
+    validation_step = pl.LightningModule.validation_step
+
+
+@pytest.mark.parametrize(
+    "cause,expected",
+    [("train_only", "validation_step"), ("no_loader", "validation data"), ("disabled", "limit_val_batches")],
+)
+def test_auto_validate_rejects_unavailable_validation_before_training(cause, expected):
+    net = _TrainOnlyNet() if cause == "train_only" else RecordingNet()
+    fake = _FakeFlare(_train_tasks(1))
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer(limit_val_batches=0 if cause == "disabled" else 1.0)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        with pytest.raises(ValueError, match=f"auto_validate=True.*{expected}"):
+            trainer.fit(net, _loader(4), None if cause == "no_loader" else _loader(2))
+
+    assert trainer.global_step == 0 and not net.seen
+    assert not fake.received and not fake.sent
+
+
+def test_train_only_step_sync_does_not_require_validation_by_default():
+    fake = _FakeFlare(_train_tasks(1))
+    _fit_with_step_sync(fake, _TrainOnlyNet(), _loader(4), sync_every_n_steps=2)
+    assert fake.steps() == [2]
+
+
+@pytest.mark.parametrize("cause", ["empty", "no_metrics", "exception"])
 def test_post_fit_evaluation_never_sends_missing_or_stale_metrics(cause):
     class Net(RecordingNet):
         def validation_step(self, batch, batch_idx):
@@ -3171,7 +3198,7 @@ def test_post_fit_evaluation_never_sends_missing_or_stale_metrics(cause):
 
     fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
     with _flare(fake, config=_auto_validate_config()):
-        trainer = _pl_trainer(limit_val_batches=0 if cause == "disabled" else 1.0, val_check_interval=2)
+        trainer = _pl_trainer(val_check_interval=2)
         lightning_patch(trainer, sync_every_n_steps=2)
         expected = {"exception": "validation failed after callback", "no_metrics": "no metrics"}.get(
             cause, "no validation batches"
