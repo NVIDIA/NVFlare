@@ -28,6 +28,8 @@ from lightning_utilities.core.apply_func import apply_to_collection
 from pytorch_lightning.utilities.model_helpers import is_overridden
 from torch.utils.data import BatchSampler, DataLoader, SequentialSampler, default_collate
 
+from nvflare.app_opt.pt.utils import evaluation_mode
+
 
 def compute_metrics(method):
     """Mark a LightningModule method returning a dictionary of scalar batch means.
@@ -109,21 +111,6 @@ def _isolated_rng(device, loader=None):
         np.random.set_state(numpy_state)
         for generator, state in states.items():
             generator.set_state(state)
-
-
-@contextmanager
-def _evaluation_mode(module):
-    # Visit shared children after each parent that can recursively change their mode.
-    modes = [(child, child.training) for _, child in module.named_modules(remove_duplicate=False)]
-    try:
-        module.eval()
-        yield
-    finally:
-        # Some adapters merge weights in eval() and unmerge in train(). Restore
-        # parents first, then reapply any child-specific modes they changed.
-        for child, training in modes:
-            if child.training != training:
-                child.train(training)
 
 
 def _scalars(metrics):
@@ -253,7 +240,7 @@ class GlobalEvaluator:
             evaluation_stage(trainer, "scoring the global model"),
             _isolated_rng(module.device, self.loader),
             torch.no_grad(),
-            _evaluation_mode(module),
+            evaluation_mode(module),
             trainer.precision_plugin.val_step_context(),
         ):
             batches = _DeviceBatches(self.loader, trainer.precision_plugin, module.device)
