@@ -93,7 +93,8 @@ def main():
 
     train_args = f"--batch_size {args.batch_size} --local_epochs {args.local_epochs}"
     recipe = create_recipe(args.workflow, args.num_rounds, train_args)
-    env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config="progress")
+    log_config = "progress" if args.workflow == "cyclic" else None
+    env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config=log_config)
     run = recipe.execute(env)
     # Client-controlled failures already propagate through execute(). Check server-controlled
     # training before get_result() prints the simulator's completion summary.

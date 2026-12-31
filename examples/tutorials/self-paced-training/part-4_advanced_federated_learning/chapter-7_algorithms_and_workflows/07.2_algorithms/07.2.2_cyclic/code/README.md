@@ -37,7 +37,8 @@ The client sends the trained weights back with `flare.send(output_model)`. Both 
 
 ```python
 recipe = create_recipe(args.workflow, args.num_rounds, train_args)
-env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config="progress")
+log_config = "progress" if args.workflow == "cyclic" else None
+env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config=log_config)
 run = recipe.execute(env)
 ```
 
@@ -55,6 +56,8 @@ python job.py --workflow client-cyclic
 Both sites train for two local epochs per round with batches of four images. The default is three rounds. For a shorter CPU run, add `--num_rounds 1 --local_epochs 1 --batch_size 256`.
 
 ## Output
+
+The server-controlled run shows round summaries. In the client-controlled run, the clients pass the model directly to each other, so the server has no round metrics to display. The default log shows each client’s accuracy after training and loss every 2,000 mini-batches within an epoch. The shorter CPU run above finishes each epoch before the first loss report.
 
 After a successful run, open the printed results directory. Find `FL_global_model.pt` under `server/simulate_job/app_server/` for server control and under the result clients’ `simulate_job/app_site-*/` directories for client control.
 
