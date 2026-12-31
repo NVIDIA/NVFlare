@@ -416,3 +416,38 @@ def test_reprovision_refreshes_changed_server_names_under_existing_ca(tmp_path, 
     assert names.get_values_for_type(x509.DNSName) == ["server1", "*.cluster.example.com"]
     assert new_cert.public_key() == old_cert.public_key()
     assert (reprovisioned_kit / "rootCA.pem").read_bytes() == root_pem
+
+
+def test_supplied_root_cannot_change_when_reusing_cached_certificates(tmp_path):
+    project = _make_project()
+    identity = Identity("supplied-root")
+    key, public_key = generate_keys()
+    root = generate_cert(identity, identity, key, public_key, ca=True)
+    project.serialized_root_cert = serialize_cert(root)
+    project.root_private_key = key
+    provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
+    assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
+
+    workspace = tmp_path / project.name
+    state_file = workspace / "state" / "cert.json"
+    state_before = state_file.read_bytes()
+    assert CtxKey.ROOT_CERT not in json.loads(state_before)
+    project.add_client("site-2", "test_org", {})
+
+    other_key, other_public_key = generate_keys()
+    other_root = generate_cert(identity, identity, other_key, other_public_key, ca=True)
+    project.serialized_root_cert = serialize_cert(other_root)
+    project.root_private_key = other_key
+    rejected = provisioner.provision(project)
+
+    assert rejected.get(CtxKey.BUILD_ERROR)
+    assert any("did not issue the cached certificate" in str(error) for error in rejected.get_errors())
+    assert state_file.read_bytes() == state_before
+    assert not (workspace / "prod_01").exists()
+
+    project.serialized_root_cert = serialize_cert(root)
+    project.root_private_key = key
+    accepted = provisioner.provision(project)
+    assert not accepted.get(CtxKey.BUILD_ERROR), accepted.get_errors()
+    new_cert = load_crt(str(workspace / "prod_01" / "site-2" / "startup" / "client.crt"))
+    new_cert.verify_directly_issued_by(root)
