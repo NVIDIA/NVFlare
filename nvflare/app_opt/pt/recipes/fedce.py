@@ -77,6 +77,8 @@ class FedCERecipe(FedAvgRecipe):
         cuda_empty_cache: bool = False,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         if not isinstance(min_clients, int):
             raise TypeError(f"min_clients must be int, got {type(min_clients).__name__}")
@@ -139,4 +141,6 @@ class FedCERecipe(FedAvgRecipe):
             cuda_empty_cache=cuda_empty_cache,
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )

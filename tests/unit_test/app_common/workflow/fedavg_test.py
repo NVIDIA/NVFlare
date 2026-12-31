@@ -1752,6 +1752,27 @@ class TestScaffoldAggregation:
         assert metrics_info["metric_source"] == "client_reported_flmodel_metrics"
         assert metrics_info["aggregation"]["method"] == "weighted_average"
 
+    def test_scaffold_bfloat16_means_preserve_model_and_control_updates(self):
+        torch = pytest.importorskip("torch")
+        from nvflare.app_common.workflows.scaffold import scaffold_aggregate_fn
+
+        control = AlgorithmConstants.SCAFFOLD_CTRL_DIFF
+        results = [
+            FLModel(
+                params={"w": torch.tensor([1.0], dtype=torch.bfloat16)},
+                meta={
+                    "client_name": f"site-{i}",
+                    FLMetaKey.NUM_STEPS_CURRENT_ROUND: steps,
+                    control: {"w": torch.tensor([-2.0], dtype=torch.bfloat16)},
+                },
+            )
+            for i, steps in enumerate((256, 1, 1))
+        ]
+        result = scaffold_aggregate_fn(results)
+        for value, expected in [(result.params["w"], 1.0), (result.meta[control]["w"], -2.0)]:
+            assert value.dtype == torch.bfloat16
+            assert value.item() == expected
+
     def test_scaffold_aggregate_fn_aggregates_generic_numeric_metrics_with_step_weights(self):
         """Test Scaffold aggregates metric keys generically with client local-step weights."""
         from nvflare.app_common.app_constant import AlgorithmConstants

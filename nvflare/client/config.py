@@ -23,6 +23,13 @@ class ExchangeFormat(str, Enum):
     KERAS_LAYER_WEIGHTS = "keras_layer_weights"
 
 
+def default_server_format(params_exchange_format) -> ExchangeFormat:
+    """Exchange PyTorch tensors natively; other trainer formats use NumPy arrays."""
+    if params_exchange_format == ExchangeFormat.PYTORCH:
+        return ExchangeFormat.PYTORCH
+    return ExchangeFormat.NUMPY
+
+
 def normalize_exchange_format(value, name: str) -> ExchangeFormat:
     """Return a validated ExchangeFormat value for a config declaration."""
 

@@ -141,10 +141,12 @@ class TestPTFedOptRecipe:
     ):
         """Tensor disk offload only applies to PyTorch tensor payloads."""
         from nvflare.app_opt.pt.recipes.fedopt import FedOptRecipe
+        from nvflare.client.config import ExchangeFormat
 
         with pytest.warns(UserWarning, match="only applies to streamed PyTorch tensors"):
             FedOptRecipe(
                 name="test_fedopt_tensor_disk_offload_warning",
+                server_expected_format=ExchangeFormat.NUMPY,
                 model=simple_model,
                 enable_tensor_disk_offload=True,
                 **base_recipe_params,

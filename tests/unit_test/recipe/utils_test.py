@@ -651,7 +651,7 @@ class TestFinalGlobalEvaluation:
         persistor.handle_event(EventType.START_RUN, ctx)
         locator.handle_event(EventType.START_RUN, ctx)
         final = persistor.load(ctx)
-        final["weights"]["weight"].fill(7.0)
+        final["weights"]["weight"].fill_(7.0)
         if kind.startswith("cyclic"):
             metrics = {
                 "accuracy": np.float32(0.5),

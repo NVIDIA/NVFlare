@@ -32,6 +32,8 @@ class AppConstants(object):
     START_ROUND = "start_round"
     CURRENT_ROUND = "current_round"
     FINAL_MODEL_EVALUATION = "final_model_evaluation"
+    MODEL_HISTORY_INTERVAL = "model_history_interval"
+    MODEL_HISTORY_ROUND = "model_history_round"
     CONTRIBUTION_ROUND = "contribution_round"
     CONTRIBUTION_CLIENT = "contribution_client"
     NUM_ROUNDS = "num_rounds"

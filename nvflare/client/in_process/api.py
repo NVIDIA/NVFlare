@@ -327,6 +327,7 @@ class InProcessClientAPI(APISpec):
             exchange,
             self._params_conversion_state,
             self.logger,
+            from_server=True,
         )
         self.fl_model = fl_model
 

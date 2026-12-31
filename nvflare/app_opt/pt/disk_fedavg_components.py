@@ -308,7 +308,7 @@ class DiskFedAvgPersistor(ModelPersistor):
 
     This component owns storage only. The recipe selects the aggregator. Saved
     contains the latest model, or the controller's best model with early stopping.
-    Model metadata and historical snapshots are not persisted.
+    Model metadata is not persisted. Optional history copies the saved safetensors file.
     """
 
     def __init__(self, initial_model_path: str):
@@ -369,6 +369,14 @@ class DiskFedAvgPersistor(ModelPersistor):
         os.replace(current, saved)
         for ref in weights.values():
             ref.file_path = saved
+
+    def save_model_history(self, model, fl_ctx):
+        import shutil
+
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        saved = _model_path(fl_ctx, SAVED_MODEL)
+        shutil.copyfile(saved, model_history_path(saved, fl_ctx))
 
 
 class DiskFedAvgFinalEval(CrossSiteModelEval):

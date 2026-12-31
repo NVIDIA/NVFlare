@@ -158,6 +158,114 @@ perform additional evaluations. With ``NumpyFedAvgRecipe``, enabling
 ``evaluate_final_model`` makes the client script answer cross-site validation
 tasks too. The recipe omits the synthetic ``NPValidator``.
 
+Best and final checkpoints
+--------------------------
+
+Standard FedAvg recipes configure ``IntimeModelSelector`` by default, using
+``key_metric="accuracy"`` and maximizing it unless another direction is configured.
+Clients must report the corresponding validation metric. With the default
+PyTorch persistor and ``stop_cond=None``, the checkpoints have different purposes:
+
+* ``FL_global_model.pt`` holds the latest saved global model and, after normal
+  completion, the final aggregate.
+* ``best_FL_global_model.pt`` holds the global model selected using the reported
+  validation metrics. A best checkpoint is written only when selection succeeds.
+
+In the usual evaluate-before-training client loop, the reported metrics describe
+the global model received at the start of a round. They do not describe the new
+aggregate produced after that round. The selector skips round zero because its
+metrics describe the initial model, before any federated aggregation.
+
+By default, a one-round run can produce ``FL_global_model.pt`` without producing
+``best_FL_global_model.pt``. In longer runs, the last round's metrics still
+describe the preceding global model. Set ``evaluate_final_model=True`` to let
+the selector consider the final aggregate as well. A separate cross-site
+evaluation reports performance without updating the training-time selector.
+
+With ``stop_cond`` configured, FedAvg saves only models that improve its stopping
+metric, so ``FL_global_model.pt`` can retain an earlier aggregate rather than the
+last aggregate produced.
+
+Model checkpoint history
+------------------------
+
+Model-saving recipes accept ``keep_model_history=False`` and
+``model_history_interval=1``. Enable history to keep native round checkpoints
+without writing a callback or a custom persistor::
+
+   recipe = FedAvgRecipe(
+       name="training",
+       model=model,
+       min_clients=2,
+       train_script="client.py",
+       keep_model_history=True,
+       model_history_interval=5,
+   )
+
+This retains history at rounds 5, 10, 15, and so on, when the workflow calls its
+persistor. The interval must be a positive integer. With history disabled, the
+interval has no effect. The latest and best checkpoint behavior is unchanged.
+FLARE's internal round indices start at zero; history filenames start at one.
+For the default PyTorch persistor, files are placed beside the latest model::
+
+   FL_global_model.pt
+   best_FL_global_model.pt
+   model_history/
+       round_000005_FL_global_model.pt
+       round_000010_FL_global_model.pt
+
+The same options are exposed by the model-saving FedAvg family, Cyclic,
+FedOpt, SCAFFOLD, Swarm Learning, and NumPy logistic-regression recipes. Built-in
+persistors write their native formats: PyTorch checkpoints, safetensors, TensorFlow
+weights, NumPy arrays, or joblib parameters.
+Swarm history is retained at the sites that persist models.
+
+History follows the workflow's persistence calls. A workflow that saves only at
+selected rounds or only on improvement does not create history for other rounds.
+For the scikit-learn persistor, enabling history can write intermediate round
+snapshots even when its latest-file policy writes only the final model.
+History files are not automatically added to cross-site evaluation inventories.
+All selected checkpoints are retained; account for the additional storage use.
+Enabling history requires a persistor that implements ``save_model_history``.
+The recipe checks for a compatible persistor at export or run time.
+Evaluation-only and external-executor recipes without a shared model persistor
+do not expose these options.
+
+History adds the ``nvflare.app_common.widgets.model_history.ModelHistory``
+component to the job. It is in the default component allow list. Sites with an
+explicit ``class_allow_list``, including startup kits provisioned by an earlier
+release, must add it before running non-BYOC jobs with history enabled.
+
+PyTorch model exchange
+----------------------
+
+PyTorch recipes exchange PyTorch tensors by default and preserve their dtype. No
+format setting is needed, including with a supplied persistor::
+
+   from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+   from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+
+   persistor = PTFileModelPersistor(
+       source_ckpt_file_full_name="/models/initial.pt",
+   )
+   recipe = FedAvgRecipe(
+       name="training",
+       min_clients=2,
+       train_script="client.py",
+       model_persistor=persistor,
+   )
+
+To use NumPy exchange instead, pass
+``server_expected_format=ExchangeFormat.NUMPY``, or supply a persistor with
+``allow_numpy_conversion=True``. The training script still receives tensors. The
+recipe does not change a supplied persistor's settings. All sites must use the
+same exchange format.
+
+Custom aggregators receive tensors and can return tensors or NumPy arrays.
+Other custom persistor types use NumPy exchange unless a format is supplied.
+Disk aggregation requires PyTorch exchange and uses its own persistor. See the
+:ref:`migration guide <migration_guide>` for details about the changed default.
+
 Recipe Execution
 ----------------
 
@@ -231,14 +339,28 @@ not use them to replace generated ``components``, ``workflows``, or
 
 File packaging helpers:
 
-``recipe.add_client_file(file_path, clients=None)``
+``recipe.add_client_file(file_path, clients=None, *, dest_dir=None)``
    Bundle a file or directory into generated client app packages.
 
-``recipe.add_server_file(file_path)``
+``recipe.add_server_file(file_path, *, dest_dir=None)``
    Bundle a file or directory into the generated server app package.
 
-For Python files, job export performs best-effort discovery of locally
-resolvable imports and includes discovered modules in the same target app.
+By default, adding a directory copies its contents directly into ``custom``.
+To preserve an importable package root, set ``dest_dir`` to its package name::
+
+   recipe.add_client_file("src/my_package", dest_dir="my_package")
+   recipe.add_server_file("src/my_package", dest_dir="my_package")
+
+Both calls produce ``custom/my_package/`` with nested source files and resources
+intact. ``dest_dir`` must be relative and must not contain ``..`` path segments.
+Directory copies into ``custom`` exclude ``__pycache__``, ``*.pyc``, and ``*.pyo``;
+this also applies when ``dest_dir`` is omitted. Explicitly added individual files
+are copied as requested.
+
+With ``dest_dir`` omitted, Python file export performs best-effort discovery of
+locally resolvable imports and includes discovered modules in the same target
+app. An explicit ``dest_dir`` copies the supplied file or directory as a resource
+without scanning imports; include all required dependencies yourself.
 
 For a registered Python entry script, discovery follows the module names used
 by its imports:
@@ -353,6 +475,17 @@ For NVFlare 2.9, the public Recipe configuration surface also includes:
    ``data_loader`` for every site; bagging also accepts ``lr_scale``. They add
    their required data loader and executor components directly to each
    configured site.
+
+   PyTorch FedAvg and FedProx require one common ``server_expected_format``.
+   For NumPy exchange with NumPy or TensorFlow trainers, set
+   ``server_expected_format=ExchangeFormat.NUMPY`` on the recipe and enable
+   ``allow_numpy_conversion`` on a supplied ``PTFileModelPersistor``. Site
+   overrides cannot change the initial weights loaded by the server.
+
+   If any site sets ``framework="raw"``, specify the format on the recipe.
+   Explicit settings at every site are valid only when they match the recipe
+   and its persistor. RAW scripts receive the initial weights unchanged and
+   must return updates in the same format.
 
    Where present, the deprecated ``per_site_config=...`` constructor argument
    delegates to this helper and emits ``FutureWarning``. New code should call

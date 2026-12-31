@@ -875,7 +875,7 @@ The following SwarmClientController parameters are particularly important for la
 .. warning::
 
    Tensor disk offload requires PyTorch payloads. With ``SwarmLearningRecipe``,
-   set ``aggregation_format=ExchangeFormat.PYTORCH``; NumPy payloads still
+   keep the default ``aggregation_format=ExchangeFormat.PYTORCH``; NumPy payloads still
    stream, but they do not use tensor disk offload. Temporary data follows
    Python's ``TMPDIR`` setting, so point ``TMPDIR`` to a disk-backed mount
    rather than RAM-backed ``tmpfs`` on every client that can be selected as the

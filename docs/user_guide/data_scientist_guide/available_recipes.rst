@@ -185,8 +185,8 @@ This option requires a task-lifetime Client API executor with native PyTorch
 exchange on both ends and full-weight results. Workers need access to
 ``/proc/self/fd`` on Linux or ``/dev/fd`` on macOS to open the verified file
 for memory mapping. If the path is unavailable, input decoding fails before
-the training script starts. For PyTorch FedAvg, select
-``server_expected_format=ExchangeFormat.PYTORCH`` and keep
+the training script starts. For PyTorch FedAvg, keep the defaults
+``server_expected_format=ExchangeFormat.PYTORCH`` and
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 
 .. code-block:: python
@@ -763,9 +763,7 @@ PyTorch FedOpt
 
 .. note::
    PyTorch FedOpt supports ``enable_tensor_disk_offload=True`` for streamed PyTorch tensor updates.
-   Import ``ExchangeFormat`` from ``nvflare.client.config`` and configure
-   ``server_expected_format=ExchangeFormat.PYTORCH`` so the server path preserves tensors instead of converting
-   updates to NumPy before aggregation.
+   Keep the default ``server_expected_format=ExchangeFormat.PYTORCH``; NumPy payloads are not offloaded.
 
 **Examples:**
 
@@ -820,9 +818,7 @@ PyTorch SCAFFOLD
 
 .. note::
    PyTorch SCAFFOLD supports ``enable_tensor_disk_offload=True`` for streamed PyTorch tensor updates.
-   Import ``ExchangeFormat`` from ``nvflare.client.config`` and configure
-   ``server_expected_format=ExchangeFormat.PYTORCH`` so the server path preserves tensors instead of converting
-   updates to NumPy before aggregation.
+   Keep the default ``server_expected_format=ExchangeFormat.PYTORCH``; NumPy payloads are not offloaded.
 
 PyTorch Lightning clients can use the same patched training script for FedAvg and SCAFFOLD:
 
@@ -1402,8 +1398,8 @@ clients.
      when their explicit parameters are omitted.
    - ``progress_timeout`` (default 3600 s): maximum time without workflow progress.
    - ``max_concurrent_submissions`` (default 1, minimum 1): concurrent aggregation submissions.
-   - For PyTorch tensor streaming with lower aggregation-client memory pressure, set
-     ``aggregation_format=ExchangeFormat.PYTORCH`` and
+   - For PyTorch tensor streaming with lower aggregation-client memory pressure, keep the
+     default ``aggregation_format=ExchangeFormat.PYTORCH`` and set
      ``enable_tensor_disk_offload=True``. Configure ``tensor_download_chunk_size``
      and streaming timeouts through ``recipe.add_client_config({...})``. This
      offloads the receiving aggregation path, not the trainer's in-memory model

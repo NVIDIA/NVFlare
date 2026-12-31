@@ -16,6 +16,7 @@ from abc import ABC, abstractmethod
 from typing import Dict
 
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.model_desc import ModelDescriptor
 from nvflare.fuel.sec import model_audit
 
@@ -58,11 +59,27 @@ class ModelPersistor(LearnablePersistor, ABC):
                     learnable = _filter.process_pre_save(learnable=learnable, fl_ctx=fl_ctx)
 
             audit.call("implementation", self.save_model, learnable, fl_ctx)
-
-            if self.filter_id:
-                with audit.stage("post_save_filter"):
-                    _filter.process_post_save(learnable=learnable, fl_ctx=fl_ctx)
+            try:
+                if self._is_history_round(fl_ctx):
+                    audit.call("history", self.save_model_history, learnable, fl_ctx)
+            finally:
+                # The latest model is saved: undo in-place pre-save filtering even if history fails.
+                if self.filter_id:
+                    with audit.stage("post_save_filter"):
+                        _filter.process_post_save(learnable=learnable, fl_ctx=fl_ctx)
             audit.returned()
+
+    @staticmethod
+    def _is_history_round(fl_ctx: FLContext) -> bool:
+        interval = fl_ctx.get_prop(AppConstants.MODEL_HISTORY_INTERVAL, 0)
+        current_round = fl_ctx.get_prop(AppConstants.MODEL_HISTORY_ROUND, fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+        return (
+            type(interval) is int
+            and interval > 0
+            and type(current_round) is int
+            and current_round >= 0
+            and (current_round + 1) % interval == 0
+        )
 
     def get(self, model_file: str, fl_ctx: FLContext) -> object:
         with model_audit.operation("retrieve", fl_ctx, owner=self) as audit:
@@ -99,6 +116,14 @@ class ModelPersistor(LearnablePersistor, ABC):
 
         """
         pass
+
+    def save_model_history(self, model: ModelLearnable, fl_ctx: FLContext):
+        """Save a native round checkpoint when recipe history is enabled.
+
+        Called with the same filtered learnable as save_model. Custom persistors
+        can override this hook to support their storage provider and model format.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not support model history")
 
     def get_model_inventory(self, fl_ctx: FLContext) -> Dict[str, ModelDescriptor]:
         """Get the model inventory of the ModelPersister.

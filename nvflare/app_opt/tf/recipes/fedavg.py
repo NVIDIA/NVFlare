@@ -44,6 +44,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
             Clients must handle evaluation-only tasks and return metrics only.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - tf.keras.Model instance
@@ -144,6 +146,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         client_memory_gc_rounds: int = 0,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Call the unified FedAvgRecipe with TensorFlow-specific settings
         super().__init__(
@@ -176,6 +180,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             cuda_empty_cache=False,
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
 
     def _setup_model_and_persistor(self, job) -> str:

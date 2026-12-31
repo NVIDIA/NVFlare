@@ -147,3 +147,8 @@ class JoblibModelParamPersistor(ModelPersistor):
                 # save 'weights' which contains model parameters
                 model = model_learnable[ModelLearnableKey.WEIGHTS]
                 dump(model, self.save_path, compress=1)
+
+    def save_model_history(self, model_learnable: ModelLearnable, fl_ctx: FLContext):
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        dump(model_learnable[ModelLearnableKey.WEIGHTS], model_history_path(self.save_path, fl_ctx), compress=1)

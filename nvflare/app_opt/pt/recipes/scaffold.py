@@ -39,7 +39,7 @@ class _ScaffoldValidator(BaseModel):
     train_args: str
     launch_external_process: bool = False
     command: str = "python3 -u"
-    server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY
+    server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH
     params_transfer_type: TransferType = TransferType.FULL
     server_memory_gc_rounds: int = 0
     client_memory_gc_rounds: int = 0
@@ -76,6 +76,8 @@ class ScaffoldRecipe(Recipe):
     This recipe sets up a complete federated learning workflow with Scaffold controller.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "scaffold".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance
@@ -121,7 +123,7 @@ class ScaffoldRecipe(Recipe):
         train_args: str = "",
         launch_external_process: bool = False,
         command: str = "python3 -u",
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         params_transfer_type: TransferType = TransferType.FULL,
         server_memory_gc_rounds: int = 0,
         client_memory_gc_rounds: int = 0,
@@ -129,6 +131,8 @@ class ScaffoldRecipe(Recipe):
         enable_tensor_disk_offload: bool = False,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _ScaffoldValidator(
@@ -231,4 +235,4 @@ class ScaffoldRecipe(Recipe):
         )
         job.to_clients(executor)
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)

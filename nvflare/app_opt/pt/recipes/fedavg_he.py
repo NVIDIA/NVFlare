@@ -103,6 +103,8 @@ class FedAvgRecipeWithHE(Recipe):
         https://nvflare.readthedocs.io/en/2.7/programming_guide/provisioning_system.html
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance
@@ -125,7 +127,8 @@ class FedAvgRecipeWithHE(Recipe):
             declares expected_data_kind, the declaration must match. Defaults to DataKind.WEIGHTS.
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3".
-        server_expected_format (str): What format to exchange the parameters between server and client.
+        server_expected_format (str): Defaults to NumPy for the HE filters and server updates.
+            The training script receives PyTorch tensors.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
@@ -185,6 +188,8 @@ class FedAvgRecipeWithHE(Recipe):
         cuda_empty_cache: bool = False,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _FedAvgRecipeWithHEValidator(
@@ -258,6 +263,7 @@ class FedAvgRecipeWithHE(Recipe):
                 model=self.model,
                 source_ckpt_file_full_name=ckpt_path,
                 filter_id="model_serialize_filter",
+                allow_numpy_conversion=True,
             )
             pt_model = PTModel(model=self.model, persistor=model_persistor)
             job.comp_ids.update(job.to_server(pt_model))
@@ -336,7 +342,7 @@ class FedAvgRecipeWithHE(Recipe):
             filter_type=FilterType.TASK_RESULT,
         )
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
 
     def process_env(self, env: ExecEnv):
         from nvflare.recipe.sim_env import SimEnv

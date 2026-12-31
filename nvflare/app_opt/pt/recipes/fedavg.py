@@ -19,7 +19,7 @@ from nvflare.apis.dxo import DataKind
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.abstract.model_locator import ModelLocator
 from nvflare.app_common.abstract.model_persistor import ModelPersistor
-from nvflare.client.config import ExchangeFormat, TransferType
+from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
 from nvflare.fuel.utils.constants import FrameworkType
 from nvflare.recipe.fedavg import FedAvgRecipe as UnifiedFedAvgRecipe
 
@@ -46,6 +46,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
             Clients must handle evaluation-only tasks and return metrics only.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance
@@ -66,12 +68,22 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             declares expected_data_kind, the declaration must match. Defaults to DataKind.WEIGHTS.
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3 -u".
-        server_expected_format (str): Parameter exchange format. Defaults to NumPy for in-memory
-            aggregation and PyTorch for disk aggregation. Disk aggregation rejects other formats.
+        server_expected_format (str): Parameter exchange format. Defaults to PyTorch for built-in
+            PyTorch persistence. A supplied PTFileModelPersistor with allow_numpy_conversion=True
+            selects NumPy when the format is omitted. Other custom persistors retain the NumPy
+            fallback. An explicit format takes precedence. All sites must use the same format.
+            For NumPy exchange with NumPy or TensorFlow trainers, configure NumPy on the
+            recipe and enable conversion on a supplied PTFileModelPersistor.
+            For ``framework="raw"``, set the format on the recipe. Explicit settings at every
+            site also work if they match the recipe and persistor. RAW scripts receive the
+            initial weights unchanged and must return updates in the same format.
+            Disk aggregation requires PyTorch.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
             Defaults to TransferType.FULL.
         model_persistor: Custom model persistor. If None, PTFileModelPersistor will be used.
+            A supplied PTFileModelPersistor preserves tensors by default; set allow_numpy_conversion=True
+            to request NumPy conversion. The recipe does not change the supplied persistor's policy.
         model_locator: Custom model locator. If None, PTFileModelLocator will be used.
         per_site_config: Deprecated constructor form. New code should call
             ``set_per_site_config(recipe, config)`` immediately after construction.
@@ -159,7 +171,10 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         execution_lifetime: str = "job",
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
+        self._server_format_explicit = server_expected_format is not None
         self.enable_disk_aggregation = enable_disk_aggregation
         if enable_tensor_disk_offload is None:
             enable_tensor_disk_offload = enable_disk_aggregation
@@ -181,7 +196,14 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             aggregator = DiskFedAvgAggregator(aggregation_weights=aggregation_weights, exclude_vars=exclude_vars)
             server_expected_format = ExchangeFormat.PYTORCH
         elif server_expected_format is None:
-            server_expected_format = ExchangeFormat.NUMPY
+            from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+            if model_persistor is None or (
+                isinstance(model_persistor, PTFileModelPersistor) and not model_persistor.allow_numpy_conversion
+            ):
+                server_expected_format = ExchangeFormat.PYTORCH
+            else:
+                server_expected_format = ExchangeFormat.NUMPY
 
         # Store PyTorch-specific model_locator before calling parent
         self._pt_model_locator = model_locator
@@ -223,6 +245,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             execution_lifetime=execution_lifetime,
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
 
     def _setup_model_and_persistor(self, job) -> str:
@@ -269,6 +293,65 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         if persistor_id and hasattr(job, "comp_ids"):
             job.comp_ids.setdefault("persistor_id", persistor_id)
         return persistor_id
+
+    def _apply_per_site_config(self, config):
+        formats = {
+            normalize_exchange_format(
+                self._site_value(site_config, "server_expected_format", self.server_expected_format),
+                "server_expected_format",
+            )
+            for site_config in config.values()
+        }
+        if len(formats) > 1:
+            names = ", ".join(sorted(fmt.value for fmt in formats))
+            raise ValueError(
+                "All sites must use the same server_expected_format so the server can average their updates. "
+                f"Got {names}. Set a common format on the recipe and remove conflicting site overrides."
+            )
+        self._validate_initial_format(config, next(iter(formats)))
+        super()._apply_per_site_config(config)
+
+    def _validate_initial_format(self, config, site_format):
+        from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+        # The server persistor is built before site overrides. RAW bypasses conversion in both directions.
+        frameworks = {site.get("framework") for site in config.values()}
+        raw = FrameworkType.RAW in frameworks
+        if raw and (
+            site_format != self.server_expected_format
+            or (
+                not self._server_format_explicit
+                and any(site.get("server_expected_format") is None for site in config.values())
+            )
+        ):
+            raise ValueError(
+                'With framework="raw", set an explicit server_expected_format on the recipe and remove conflicting '
+                "site overrides. RAW scripts receive the initial weights unchanged and must return the same format."
+            )
+        if site_format == ExchangeFormat.RAW:
+            return
+
+        initial_format = self.server_expected_format
+        if isinstance(self.model_persistor, PTFileModelPersistor):
+            initial_format = (
+                ExchangeFormat.NUMPY if self.model_persistor.allow_numpy_conversion else ExchangeFormat.PYTORCH
+            )
+        if site_format == initial_format:
+            return
+        if raw:
+            raise ValueError(
+                'With framework="raw", the supplied PTFileModelPersistor must match server_expected_format. '
+                f"Check allow_numpy_conversion. The persistor loads {initial_format.value} weights."
+            )
+        # Neither NumPy pass-through nor the Keras layer adapter converts incoming tensors to arrays.
+        if site_format == ExchangeFormat.NUMPY and frameworks.intersection(
+            {FrameworkType.NUMPY, FrameworkType.TENSORFLOW}
+        ):
+            raise ValueError(
+                "NumPy exchange with a NumPy or TensorFlow trainer requires array weights. "
+                "Set server_expected_format=ExchangeFormat.NUMPY on the recipe and "
+                "allow_numpy_conversion=True on a supplied PTFileModelPersistor."
+            )
 
     def _create_client_runner(self, site_config):
         if self.enable_disk_aggregation:
