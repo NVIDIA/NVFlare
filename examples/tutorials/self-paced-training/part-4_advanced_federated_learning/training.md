@@ -11,8 +11,18 @@ Chapter 7 uses CIFAR-10 to compare federated algorithms and workflows. Chapter 8
 | TensorFlow algorithms | CIFAR-10 and a CUDA GPU for the eight-client comparison |
 | PyTorch workflows | CIFAR-10 and two simulated sites. A GPU speeds up training. Run private set intersection (PSI) before split learning. |
 | Named entity recognition | NCBI disease corpus, pretrained BERT and a GPU |
-| Supervised fine-tuning, LoRA and quantization | GPT-Neo-1.3B, Dolly and OpenAssistant. The original experiments used a 48 GB RTX 6000 Ada with bfloat16 support. |
+| Supervised fine-tuning, LoRA and quantization | GPT-Neo-1.3B, Dolly and OpenAssistant. Use a GPU with bfloat16 support. See the measured peaks below. |
 | Object streaming | GPT-Neo-1.3B, Linux with `free`, and enough RAM and disk space for the full model. The original regular transfer peaked at about 42 GB of host memory. |
+
+### Budget GPU memory and time
+
+One run of the full language model chapter on an A100 80 GB took about 6.4 hours. These observations depend on the software versions, batch sizes and concurrent clients. The 48 GB RTX 6000 Ada used in earlier experiments may run out of memory with these settings.
+
+| Lesson | Peak GPU memory | Elapsed time | To reduce the workload |
+| --- | ---: | ---: | --- |
+| Supervised fine-tuning | 56.2 GiB | 90.1 min | Check available GPU memory before training. |
+| Two-client LoRA (`--threads 2`) | 75.0 GiB | 81.3 min | Try `--threads 1` to run one client at a time. |
+| Quantization and tensor transfer | 78.4 GiB (`float4`) | 198.3 min for all six modes | Try one or two modes first to save time. |
 
 ### Set up a notebook kernel
 
@@ -22,12 +32,12 @@ Use Linux with Python 3.11 or 3.12 for the full course. From the root of the NVF
 python3 -m venv .venv-advanced
 source .venv-advanced/bin/activate
 python -m pip install --upgrade pip
-NVFL_BASE_VERSION=2.10.0 python -m pip install -e . jupyterlab
+NVFL_BASE_VERSION=2.10.0 python -m pip install -e . jupyterlab ipywidgets
 course=examples/tutorials/self-paced-training/part-4_advanced_federated_learning
 python -m jupyterlab "$course/part-4_introduction.ipynb"
 ```
 
-For a published release, replace the editable install with `python -m pip install "nvflare>=2.10.0.dev0,<2.11" jupyterlab`. Select the environment as the kernel and open each lesson in its own directory.
+For a published release, replace the editable install with `python -m pip install "nvflare>=2.10.0.dev0,<2.11" jupyterlab ipywidgets`. Select the environment as the kernel and open each lesson in its own directory.
 
 The notebook install cells use `requirements-lesson.txt` for the additional packages so they leave your NVFlare installation in place. Each lesson’s `requirements.txt` includes NVFlare for a standalone release install. Restart the kernel after installation if prompted.
 
