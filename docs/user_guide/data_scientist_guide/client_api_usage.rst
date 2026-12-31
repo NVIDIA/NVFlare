@@ -280,19 +280,86 @@ fresh trainer and callback using the state from the last completed round, or the
 the first round failed. Lightning's ``ddp_spawn`` strategy requires a new trainer even after an
 empty fit because it permits only one ``fit()`` per trainer.
 
-The two kinds of validation differ:
+During training, the weights being scored depend on when validation runs.
 
-* **Per-round global-model evaluation**: ``trainer.validate()`` before ``fit()`` scores the global model
-  received for the round. Only fit-per-round mode does this, and only there can its metrics be sent with
-  ``train_with_evaluation``, which step mode does not support.
-* **Local validation**: validation that Lightning runs inside ``fit()`` (``val_check_interval``, epoch
-  end) scores the site's own weights, not the new global model, in both modes. In step mode it is the only
-  validation during training. Its metrics, and ``ModelCheckpoint`` or ``EarlyStopping`` callbacks that
-  monitor them, describe the local model.
+* **Before each fit**, fit-per-round scripts can call ``trainer.validate()`` to score the incoming
+  global model and include its metrics with the training update.
+* **Inside a fit**, Lightning's scheduled validation scores the site's local weights in both modes.
+  Its metrics and the ``ModelCheckpoint`` or ``EarlyStopping`` callbacks that monitor them describe
+  the local model.
 
-To score each received global model in step mode (for example, for server-side model selection such as
-``IntimeModelSelector``), disable ``train_with_evaluation`` and evaluate in a callback using
-``on_fl_model_loaded`` and ``on_fl_before_send``. For single-device and replicated DDP training, rank 0
+**Automatic global model evaluation**
+
+A federated round can start halfway through a local epoch. To measure the weights the server sent
+before the site trains on them, set ``auto_validate=True`` on the PyTorch recipe in ``job.py``.
+It defaults to ``False``. In the Lightning module, define one method that returns scalar batch means.
+
+.. code-block:: python
+
+    # Inside your LightningModule
+    def compute_metrics(self, batch):
+        x, y = batch
+        logits = self(x)
+        return {"accuracy": (logits.argmax(1) == y).float().mean()}
+
+In ``client.py``, keep the same call to ``flare.patch(trainer, sync_every_n_steps=100)`` and
+``trainer.fit(model, datamodule=dm)``. FLARE calls the method on the validation data before each
+round's first optimizer step and attaches the score to the training update. If the server later
+sends a separate model to evaluate, FLARE uses the same method and returns metrics only.
+You do not need ``validation_step()`` for these scores. Lightning may log that it skips its own
+validation loop when you supply validation data without that method. FLARE still runs its scorer.
+
+To keep global scoring independent of Lightning's validation lifecycle, pass a dedicated
+loader to FLARE. With ``compute_metrics(batch)``, this example needs no ``val_dataloader()``
+or ``validation_step()`` on the module. Keep ``eval_loader`` open until ``fit()`` returns.
+
+.. code-block:: python
+
+    flare.patch(trainer, sync_every_n_steps=100, eval_dataloader=eval_loader)
+    trainer.fit(model, train_dataloaders=train_loader)
+
+You can also pass ``evaluator=my_evaluator`` alongside ``eval_dataloader`` to keep the
+metric calculation outside the module.
+
+* FLARE looks for ``compute_metrics(batch)`` first. To keep a different method name, mark one
+  method with ``@flare.compute_metrics``. Return the batch means directly. Calling ``self.log()``
+  inside the scorer can overwrite ``trainer.callback_metrics`` with the last batch's value.
+  Keep training counters and local TorchMetrics state separate. For local validation, call
+  this method from ``validation_step()`` and log its results there.
+* Use a single validation DataLoader supplied to ``fit()``, the data module or the model. The
+  global scorer uses the full loader, independently of Lightning's local validation schedule
+  and ``limit_val_batches``. If a ``LightningDataModule`` or ``LightningModule`` supplies
+  ``val_dataloader()``, FLARE calls ``setup("validate")`` on that object, gets a fresh loader
+  and calls ``teardown("validate")`` for each standalone request after training. Keep loaders
+  passed directly to ``fit()`` or ``flare.patch()`` usable after fit.
+  For mutable datasets, persistent workers or different local transforms,
+  pass ``eval_dataloader=separate_loader`` to ``flare.patch()`` with an independent dataset instance.
+  Supply batches ready for evaluation. FLARE applies device and precision conversion directly.
+* FLARE weights batch means by sample count. For ``compute_metrics()``, use batch-first tensors
+  with the sample count in the first dimension. FLARE raises an error if those counts conflict
+  with each other or with the expected batch size. A custom ``collate_fn`` requires ordered
+  batches from a standard ``BatchSampler`` with a known sample count. For other custom
+  batching schemes, sequence-first inputs such as
+  ``[sequence_length, batch_size]`` or stateful metrics like AUROC, pass
+  ``evaluator=my_evaluator`` to ``flare.patch()``. This overrides method discovery.
+  Define ``my_evaluator(model, dataloader)`` to iterate over device-ready batches and return
+  a dictionary of finite scalar scores for the full dataset. Use fresh state for each model.
+  For example, a Hugging Face or vision-language batch can contain ``input_ids`` of shape
+  ``(B, L)`` and shared ``position_ids`` of shape ``(1, L)``. For ``B > 1`` the leading dimensions
+  disagree. Use ``evaluator=`` and count examples from ``input_ids.shape[0]``.
+* For standard DDP batch scoring, supply an unsharded sequential loader with ``drop_last=False``.
+  FLARE divides examples among ranks without padding. A full-dataset evaluator runs on rank
+  zero with the original loader, including when you pass it to ``trainer.validate()``. Custom
+  batches must cover every example exactly once. Avoid collectives in either scoring function.
+  Peers wait for rank zero to finish the full pass. Set the process group timeout above the
+  longest expected pass, for example ``DDPStrategy(timeout=timedelta(minutes=30))``.
+* If you keep your own evaluation callback, leave automatic scoring off or remove the duplicate
+  calculation. Send hooks may add metrics but cannot overwrite an automatic score.
+
+**Manual per-round evaluation**
+
+You can also score incoming models with ``on_fl_model_loaded`` and ``on_fl_before_send``.
+For single-device and replicated DDP training, rank 0
 can run a full, unsharded evaluation loader with a forward pass free of distributed collectives:
 
 .. code-block:: python
@@ -347,23 +414,78 @@ matching mixed-precision training. Scoring time inside ``on_fl_model_loaded`` co
 time-based ``val_check_interval``; use batch- or epoch-based validation to keep cadence tied to training
 progress.
 
-The global model can still be evaluated after training: evaluate tasks such as cross-site evaluation are
-answered by ``trainer.validate()`` after ``fit()``, as shown below.
-
 Each received global model is loaded in place, so the optimizer, LR scheduler, AMP scaler and
 data position carry over between rounds. Rank 0 sends at the end of the sync batch and receives the
 next task at the start of the next batch (or at the end of the epoch, for a sync on an epoch's last
 batch), and every rank loads the next global model there. Validation and other callbacks in between
-run while the server aggregates. ``fit()`` ends when the server stops sending training tasks. When the
-last sync falls between validation intervals, the job ends without a final validation.
+run while the server aggregates. Training ends when the server stops sending training tasks. When the
+last sync falls between validation intervals, Lightning skips the last local validation.
 
 This order changes when events are noticed: a shutdown or a pending evaluate task is found only after
 the validation that follows a sync, and a validation that stops training (``EarlyStopping``) or raises
 does so before the next receive.
 
-A train-only job needs no code after ``fit()``. If the job also sends evaluate tasks (cross-site
-evaluation), answer them after ``fit()``. The loop stops on any other task, and rank 0 decides for all
-ranks, since only rank 0 can call ``is_evaluate()``:
+**Scoring the final model**
+
+The server creates the last global model after clients send their last updates. To score those
+weights, set two options in the PyTorch recipe in ``job.py``. Both default to ``False``.
+
+.. code-block:: python
+
+    from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+
+    recipe = FedAvgRecipe(
+        model=model,
+        min_clients=2,
+        train_script="client.py",
+        evaluate_final_model=True,
+        auto_validate=True,
+    )
+
+* ``evaluate_final_model=True`` asks the server to send the final aggregate back for scoring.
+* ``auto_validate=True`` lets Lightning step sync answer that request. If a global scorer is
+  configured, it also scores the model that starts each training round.
+
+Keep the usual step-sync code in ``client.py``.
+
+.. code-block:: python
+
+    from pytorch_lightning import Trainer
+    import nvflare.client.lightning as flare
+
+    trainer = Trainer()
+    flare.patch(trainer, sync_every_n_steps=100)
+    trainer.fit(model, datamodule=dm)
+
+If your module already uses ``validation_step()`` and has no global scorer, FLARE answers
+standalone requests through Lightning's ``trainer.validate()`` after training. Incoming
+models are left to your existing callbacks. This path needs validation data, a positive
+``limit_val_batches`` and a data module that supports ``setup("validate")`` if one is used.
+Log epoch metrics with names matching the server's ``key_metric``. Use ``sync_dist=True``
+for scalar values that Lightning should reduce across ranks.
+
+.. note::
+
+   With native Lightning validation, the default DDP sampler can repeat samples to give
+   each rank the same number of examples. For example, five samples across two ranks
+   can produce six predictions. ``sync_dist=True`` combines the results and still counts
+   the repeated sample. When each sample must count exactly once, use ``compute_metrics()``
+   with FLARE's unpadded shards or a full-dataset ``evaluator`` on rank zero.
+
+FLARE checks the selected evaluation path at fit startup. Without a usable scorer or
+native validation setup, training stops before the first optimizer step. Missing metrics
+or empty validation runs also cause an error. Automatic handling supports a single device
+and standard DDP with persistent ranks.
+
+Rank 0 sends metrics only. The client waits for the next task or shutdown. A different task stays
+pending for your script. The module retains the last evaluated weights. Restore a local
+checkpoint if you need the previous weights. See the
+:doc:`post-fit evaluation design </design/lightning_post_fit_evaluation>` for the task sequence
+and failure handling.
+
+Leave ``auto_validate`` off for fit-per-round clients, which call validation explicitly.
+It requires ``sync_every_n_steps`` in ``flare.patch()``. If your step-sync script already
+answers validation requests, keep the option off and keep your existing loop.
 
 .. code-block:: python
 
@@ -373,6 +495,8 @@ ranks, since only rank 0 can call ``is_evaluate()``:
         if not trainer.strategy.broadcast(evaluate, src=0):
             break
         trainer.validate(model, datamodule=dm)
+
+**Training limits**
 
 Once training starts, the server's ``num_rounds`` decides how long training runs. Step mode lifts the
 remaining trainer limits, so epochs keep cycling the data until the server stops sending training tasks. A site
@@ -389,8 +513,8 @@ A scheduler sized from the trainer's run length, such as ``OneCycleLR`` or ``Cos
 example as a script argument. ``OneCycleLR`` raises once it is stepped past ``total_steps``, and the
 callback logs a warning when training passes the trainer's own limit.
 
-In this mode, ``restore_state`` and ``update_fit_loop`` have no effect, and ``train_with_evaluation``
-is not supported. Optimizer state carries over between rounds only with job lifetime. With task lifetime
+In this mode, ``restore_state`` and ``update_fit_loop`` have no effect. Optimizer state carries
+over between rounds only with job lifetime. With task lifetime
 (``launch_once=False``) each round starts a fresh optimizer, so step mode gives no benefit over
 ``max_steps=N`` there.
 
@@ -481,3 +605,5 @@ Learn More
    :hidden:
 
    hf_client_api
+   /design/lightning_step_sync
+   /design/lightning_post_fit_evaluation

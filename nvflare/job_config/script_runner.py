@@ -90,6 +90,7 @@ class ScriptRunner:
         memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
         execution_mode: Optional[str] = None,
+        auto_validate: bool = False,
     ):
         """Initializes the runner.
 
@@ -116,7 +117,11 @@ class ScriptRunner:
             execution_mode: Optional explicit ``in_process`` or ``external_process`` mode.
                 Use ``ClientAPIExecutor`` directly for an independently managed trainer
                 in ``attach`` mode.
+            auto_validate: Enable automatic global model scoring in Lightning step sync.
         """
+        if not isinstance(auto_validate, bool):
+            raise TypeError("auto_validate must be a bool")
+        self._auto_validate = auto_validate
         if execution_mode is None:
             execution_mode = ExecutionMode.EXTERNAL_PROCESS if launch_external_process else ExecutionMode.IN_PROCESS
         available_modes = (ExecutionMode.IN_PROCESS, ExecutionMode.EXTERNAL_PROCESS)
@@ -200,6 +205,7 @@ class ScriptRunner:
             "params_transfer_type": self._params_transfer_type,
             "memory_gc_rounds": self._memory_gc_rounds,
             "cuda_empty_cache": self._cuda_empty_cache,
+            "auto_validate": self._auto_validate,
         }
         if self._execution_mode == ExecutionMode.EXTERNAL_PROCESS:
             command = self._external_process_argv(packaged_script_path)

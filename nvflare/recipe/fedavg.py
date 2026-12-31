@@ -431,7 +431,7 @@ class FedAvgRecipe(Recipe):
         value = site_config.get(key)
         return default if value is None else value
 
-    def _create_client_runner(self, site_config: Dict) -> ScriptRunner:
+    def _create_client_runner(self, site_config: Dict, *, auto_validate: bool = False) -> ScriptRunner:
         return ScriptRunner(
             script=self._site_value(site_config, "train_script", self.train_script),
             script_args=self._site_value(site_config, "train_args", self.train_args),
@@ -447,6 +447,7 @@ class FedAvgRecipe(Recipe):
             shutdown_timeout=self._site_value(site_config, "shutdown_timeout", self.shutdown_timeout),
             memory_gc_rounds=self.client_memory_gc_rounds,
             cuda_empty_cache=self.cuda_empty_cache,
+            auto_validate=auto_validate,
         )
 
     def _apply_per_site_config(self, config: Dict[str, Dict]) -> None:

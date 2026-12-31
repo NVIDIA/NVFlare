@@ -76,6 +76,7 @@ FROZEN_CONSTRUCTOR_PARAMS = [
     "attach_timeout",
     "allow_reconnect",
     "allow_insecure_attach",
+    "auto_validate",
 ]
 
 # Minimal valid constructor kwargs per mode.
@@ -906,6 +907,7 @@ class TestSurfaceFreeze:
             "attach_timeout": None,
             "allow_reconnect": False,
             "allow_insecure_attach": False,
+            "auto_validate": False,
         }
         actual_defaults = {name: p.default for name, p in sig.parameters.items() if name != "self"}
         actual_defaults.pop("execution_mode")

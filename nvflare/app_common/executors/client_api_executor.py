@@ -90,6 +90,7 @@ class ClientAPIExecutor(Executor):
         attach_timeout: Optional[float] = None,
         allow_reconnect: bool = False,
         allow_insecure_attach: bool = False,
+        auto_validate: bool = False,
     ):
         """Initializes the ClientAPIExecutor.
 
@@ -169,6 +170,7 @@ class ClientAPIExecutor(Executor):
             allow_insecure_attach (bool): attach only. Deprecated compatibility argument with
                 no effect. Network Attach uses the site's existing CP trust model; a CJ-owned
                 shared-file route must always satisfy its filesystem protection checks.
+            auto_validate (bool): Enable automatic global model scoring in Lightning step sync.
         """
         super().__init__()
 
@@ -280,6 +282,9 @@ class ClientAPIExecutor(Executor):
         if not isinstance(memory_gc_rounds, int) or isinstance(memory_gc_rounds, bool) or memory_gc_rounds < 0:
             raise ValueError(f"memory_gc_rounds must be an integer >= 0, but got {memory_gc_rounds!r}")
 
+        if not isinstance(auto_validate, bool):
+            raise TypeError("auto_validate must be a bool")
+        self._auto_validate = auto_validate
         self._execution_mode = execution_mode
         self._command = command
         self._task_script_path = task_script_path
@@ -473,6 +478,7 @@ class ClientAPIExecutor(Executor):
             evaluate_task_name=self._evaluate_task_name,
             submit_model_task_name=self._submit_model_task_name,
             train_with_evaluation=self._train_with_evaluation,
+            auto_validate=self._auto_validate,
             params_exchange_format=self._params_exchange_format,
             server_expected_format=self._server_expected_format,
             params_transfer_type=self._params_transfer_type,

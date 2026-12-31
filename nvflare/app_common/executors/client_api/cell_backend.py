@@ -395,6 +395,7 @@ class CellBackendBase(ClientAPIBackendSpec):
         context = self._context
         return {
             ConfigKey.TRAIN_WITH_EVAL: context.train_with_evaluation,
+            ConfigKey.AUTO_VALIDATE: context.auto_validate,
             # Keep bootstrap/session control payloads independent of Python enum
             # registration. JSON happened to serialize these str enums as their
             # values in launched mode, but FOBS preserves their Python type and

@@ -48,6 +48,9 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
         model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
+        auto_validate: Enable automatic evaluation in Lightning step sync. With compute_metrics(batch),
+            score each incoming model and answer validation requests. With validation_step() alone,
+            answer standalone requests only. Defaults to False. Set evaluate_final_model separately.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance
@@ -173,8 +176,12 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         final_evaluation_timeout: int = 6000,
         keep_model_history: bool = False,
         model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         self._server_format_explicit = server_expected_format is not None
+        if not isinstance(auto_validate, bool):
+            raise TypeError("auto_validate must be a bool")
+        self.auto_validate = auto_validate
         self.enable_disk_aggregation = enable_disk_aggregation
         if enable_tensor_disk_offload is None:
             enable_tensor_disk_offload = enable_disk_aggregation
@@ -360,4 +367,4 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
                 != ExchangeFormat.PYTORCH
             ):
                 raise ValueError("disk aggregation requires PyTorch exchange for every site")
-        return super()._create_client_runner(site_config)
+        return super()._create_client_runner(site_config, auto_validate=self.auto_validate)
