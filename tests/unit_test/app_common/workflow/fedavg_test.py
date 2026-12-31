@@ -994,23 +994,6 @@ class TestFedAvgAggregation:
                 assert np.all(aggr_result.metrics[key] == expected)
         assert aggr_result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == non_finite
 
-    @pytest.mark.parametrize("first_shape, second_shape", [((), (1,)), ((1,), ()), ((1, 1), ())])
-    def test_builtin_one_element_metrics_of_different_shapes_aggregate(self, first_shape, second_shape):
-        """Test one-element tensor metrics of different shapes aggregate to a 0-d tensor, keeping both clients."""
-        torch = pytest.importorskip("torch")
-        controller = FedAvg(num_clients=2)
-        with patch.object(controller, "warning") as mock_warning:
-            self._start_builtin_round(controller, 0)
-            for client, shape, value in (("site-1", first_shape, 0.25), ("site-2", second_shape, 0.75)):
-                accepted = controller._aggregate_one_result(
-                    self._client_result(client, {"accuracy": torch.full(shape, value)})
-                )
-                assert accepted is True
-            aggr_result = controller._get_aggregated_result()
-        accuracy = aggr_result.metrics["accuracy"]
-        assert (accuracy.shape, accuracy.dtype, accuracy.item()) == (torch.Size([]), torch.float32, 0.5)
-        mock_warning.assert_not_called()
-
     @pytest.mark.parametrize("first, second", ONE_ELEMENT_DTYPE_PAIRS)
     def test_builtin_one_element_metrics_of_any_dtype_combine(self, first, second):
         """Test a one-element float64 metric combines with a one-element np.longdouble or complex one, as on main."""
@@ -1211,7 +1194,7 @@ class TestFedAvgAggregation:
         ],
     )
     def test_aggregate_fl_model_metrics_rejects_one_element_mixed_with_multi_element(self, first, second):
-        """Test a one-element metric, aggregated as a number, still cannot mix with a multi-element metric."""
+        """Test a one-element metric cannot mix with a multi-element metric."""
         from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
         from nvflare.app_common.workflows.base_fedavg import _aggregate_fl_model_metrics
 
@@ -1323,7 +1306,7 @@ class TestFedAvgAggregation:
 
     @pytest.mark.parametrize("shape", [(1,), ()], ids=["one-element", "0d"])
     def test_aggregate_fn_keeps_one_element_sparse_tensor_metric(self, shape):
-        """A sparse COO metric supports .item() but not reshape; it must not abort the round or change layout."""
+        """A sparse COO metric must not abort the round or change layout."""
         torch = pytest.importorskip("torch")
         indices = torch.zeros((len(shape), 1), dtype=torch.long)
         sparse = torch.sparse_coo_tensor(indices, torch.tensor([0.8]), size=shape)
@@ -1338,6 +1321,26 @@ class TestFedAvgAggregation:
         result = aggr_result.metrics["sparse"]
         assert (result.layout, result.dtype, tuple(result.shape)) == (torch.sparse_coo, torch.float32, shape)
         assert result.to_dense().item() == pytest.approx(0.8)
+
+    @pytest.mark.parametrize("path", ["builtin", "aggregate_fn"])
+    def test_dense_then_sparse_one_element_metric_keeps_both_clients(self, path):
+        """Test a dense (1,) metric and a sparse COO (1,) one of the same key aggregate, as on main."""
+        torch = pytest.importorskip("torch")
+        first = self._client_result("site-1", {"m": torch.tensor([0.8]), "accuracy": 0.8})
+        second = self._client_result("site-2", {"m": torch.sparse_coo_tensor([[0]], [0.9], (1,)), "accuracy": 0.9})
+        first.params, second.params = {"w": torch.tensor([1.0])}, {"w": torch.tensor([3.0])}
+        if path == "builtin":
+            controller = FedAvg(num_clients=2)
+            self._start_builtin_round(controller, 0)
+            assert [controller._aggregate_one_result(result) for result in (first, second)] == [True, True]
+            aggr_result = controller._get_aggregated_result()
+        else:
+            aggr_result = BaseFedAvg.aggregate_fn([first, second])
+
+        assert aggr_result.meta["nr_aggregated"] == 2
+        assert aggr_result.params["w"].tolist() == [2.0]
+        assert aggr_result.metrics["accuracy"] == pytest.approx(0.85)
+        assert (aggr_result.metrics["m"].shape, aggr_result.metrics["m"].item()) == ((1,), pytest.approx(0.85))
 
     def test_base_fedavg_aggregate_fn_keeps_single_element_jagged_tensor_metric(self):
         """A one-element jagged tensor (no .item() support) must not abort aggregation of other metrics."""

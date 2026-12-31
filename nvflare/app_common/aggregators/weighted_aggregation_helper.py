@@ -28,99 +28,21 @@ import numpy as np
 from nvflare.app_common.app_constant import AppConstants
 
 
-def _one_element_item(v: Any) -> Any:
-    """Return the number held by a one-element tensor or array, or v unchanged.
-
-    Any shape with exactly one element counts: (), (1,), (1, 1) and so on. .item() returns a Python int,
-    float, bool or complex, or a NumPy scalar where Python has no equivalent type (np.longdouble), so
-    precision is kept. Numbers, values with any other element count, values whose element count or
-    .item() fails (nested/jagged, sparse CSR or meta tensors raise NotImplementedError or RuntimeError;
-    other objects may raise TypeError, ValueError or AttributeError), and one-element arrays of
-    non-numbers (str or object dtype) are returned unchanged. So are masked arrays, whose .item() ignores the mask.
-    """
-    if isinstance(v, (numbers.Number, np.ma.MaskedArray)) or not callable(getattr(v, "item", None)):
-        return v
-    try:
-        numel = v.numel() if callable(getattr(v, "numel", None)) else getattr(v, "size", None)
-        if numel != 1:
-            return v
-        item = v.item()
-    except (RuntimeError, TypeError, ValueError, AttributeError):  # RuntimeError covers NotImplementedError
-        return v
-    return item if isinstance(item, numbers.Number) else v
-
-
-def _one_element_scalar(v: Any) -> Any:
-    """Return a one-element tensor as a 0-d tensor and a one-element array as a NumPy scalar, or v unchanged.
-
-    Any shape with exactly one element becomes shape (), so the weighted aggregation shape check lets shapes
-    such as () and (1,) of the same metric mix while still rejecting a multi-element value of the same key.
-    A plain Python number, which has no shape, stays unchecked.
-
-    A PyTorch tensor stays a tensor, so WeightedAggregationHelper(aggregate_metrics=True) widens float16 and
-    bfloat16 as for other metrics. Integer, bool and other dtypes without CPU arithmetic (such as float8)
-    become the wider of float32 and the default dtype, as PyTorch accumulators promote integral inputs.
-
-    A NumPy value goes through .item(), so float16 and float32 widen to float64, integers to int64 (uint64
-    when too large) and complex to complex128, while np.longdouble keeps its precision. A bool becomes
-    float64 (True=1.0). np.longdouble and complex results are returned as 0-d arrays for FOBS (see
-    WeightedAggregationHelper.get_result). A tensor and a NumPy value of the same key are combined in
-    NumPy (see _align_one_element_metric). Values that _one_element_item returns unchanged are returned unchanged.
-    """
-    item = _one_element_item(v)
-    if item is v:
-        return v
-    torch = _torch_module_for(v)
-    if torch is not None:
-        if v.layout != torch.strided:  # sparse tensors cannot be reshaped
-            return v
-        v = v.reshape(())
-        if v.dtype not in (
-            torch.float16,
-            torch.bfloat16,
-            torch.float32,
-            torch.float64,
-            torch.complex64,
-            torch.complex128,
-        ):
-            v = v.to(torch.promote_types(torch.float32, torch.get_default_dtype()))
-        return v
-    # np.bool_ + np.bool_ is a logical or, so unweighted sums of bools would be wrong.
-    return np.float64(item) if type(item) is bool else np.asarray(item)[()]
-
-
-def _align_one_element_metric(current: Any, value: Any) -> Tuple[Any, Any]:
-    """Return a metric total and a new value of the same key in types that combine the same in either order.
-
-    Only pairs of shape () change. Two tensors: the total is promoted to their result dtype, because an
-    in-place add cannot widen it. A tensor and a NumPy value: the tensor becomes a NumPy scalar, because
-    PyTorch would combine them in the tensor's dtype.
-    """
-    if getattr(current, "shape", None) != () or getattr(value, "shape", None) != ():
-        return current, value
-    torch = _torch_module_for(current)
-    if torch and _torch_module_for(value):
-        return current.to(torch.result_type(current, value)), value
-    return tuple(v.detach().cpu().numpy()[()] if _torch_module_for(v) else v for v in (current, value))
-
-
 def is_non_finite_number(v: Any) -> bool:
     """Return True if v is a real scalar that is NaN, +inf or -inf.
 
-    Scalars are Python and NumPy real numbers, and NumPy arrays or PyTorch tensors with exactly one
-    element (zero-dimensional or single-element). Integers and bools are always finite. Arrays and
-    tensors with any other number of elements, and other types, return False.
-    A tensor whose layout or device cannot report its element count or extract a scalar (for example
-    nested/jagged, sparse CSR or meta tensors, which raise NotImplementedError or RuntimeError) is
-    not treated as a scalar and returns False, so it is left to the existing arithmetic check, as
-    before this change.
+    Scalars are Python and NumPy real numbers, and NumPy arrays or PyTorch tensors with exactly one element
+    of any shape. Everything else returns False: masked arrays (.item() ignores the mask), other types, and
+    values whose .item() fails, such as multi-element, jagged, sparse CSR and meta tensors.
     The value is compared in its own type rather than converted to a Python float, so a finite
     extended-precision value (for example np.longdouble beyond the float64 range) stays finite.
     """
-    v = _one_element_item(v)
-    if not isinstance(v, numbers.Real) or isinstance(v, numbers.Integral):
-        return False
-    return bool(v != v or v == math.inf or v == -math.inf)
+    if not isinstance(v, (numbers.Number, np.ma.MaskedArray)) and callable(getattr(v, "item", None)):
+        try:
+            v = v.item()
+        except (RuntimeError, TypeError, ValueError, AttributeError):  # RuntimeError covers NotImplementedError
+            return False
+    return isinstance(v, numbers.Real) and bool(v != v or v == math.inf or v == -math.inf)
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
@@ -145,13 +67,14 @@ def _is_aggregatable_metric_value(v: Any) -> bool:
 
 
 def _resolve_single_element_ref(v: Any) -> Any:
-    """Return the number held by a disk-backed one-element tensor ref, or v unchanged.
+    """Return the tensor held by a disk-backed one-element tensor ref, or v unchanged.
 
     With tensor disk offload, every streamed PyTorch tensor, scalar metrics included, arrives as a ref
     with get_metadata() and materialize(). Only a ref whose metadata shape has exactly one element is
-    loaded, which reads only that ref's file, and its tensor is converted as in memory (see _one_element_scalar).
-    Other values, multi-element refs, and refs that cannot be loaded or have no usable metadata shape are
-    returned unchanged, so they are skipped as unsupported metric types, as before.
+    loaded, which reads only that ref's file. The tensor keeps its shape and dtype, so it aggregates as in memory.
+    Other values, multi-element refs, and refs that cannot be loaded, have no usable metadata shape or hold
+    a dtype without arithmetic (such as float8 or uint16) are returned unchanged, so they are skipped as unsupported
+    metric types.
     """
     if not callable(getattr(v, "materialize", None)) or not callable(getattr(v, "get_metadata", None)):
         return v
@@ -161,10 +84,10 @@ def _resolve_single_element_ref(v: Any) -> Any:
     try:
         if math.prod(v.get_metadata().shape) != 1:
             return v
-        value = _one_element_scalar(v.materialize())
+        value = v.materialize()
+        return value if _is_aggregatable_metric_value(value) else v
     except (OSError, ValueError, RuntimeError, SafetensorError, AttributeError, TypeError):
         return v
-    return value
 
 
 def filter_aggregatable_metrics(
@@ -180,11 +103,9 @@ def filter_aggregatable_metrics(
         Values containing NaN or inf (scalars, arrays and tensors) are always skipped. When non_finite_keys
         is given, their keys are added to it instead of being reported through warn_skipped, so callers
         can warn about them per client (see record_non_finite_metrics) without warning twice.
-        One-element tensors and arrays of any shape and numeric dtype, in memory or as disk-backed refs,
-        are converted to 0-d tensors and NumPy scalars first (see _one_element_scalar and
-        _resolve_single_element_ref), so shapes such as () and (1,) of the same metric can be combined.
+        Values keep their type and shape. Only a disk-backed ref to a one-element tensor is replaced, by the
+        tensor it holds (see _resolve_single_element_ref); other refs are unchanged.
         Model weights are never passed here; disk-backed weights stay on disk.
-        Multi-element values and other refs are unchanged.
 
     Args:
         metrics: Dict of metric name -> value.
@@ -199,14 +120,14 @@ def filter_aggregatable_metrics(
 
     filtered = {}
     for key, value in metrics.items():
-        value = _one_element_scalar(_resolve_single_element_ref(value))
-        finite = _is_finite(value)
-        if _is_aggregatable_metric_value(value) and finite is not False:
-            filtered[key] = value
-            continue
-        if finite is False and non_finite_keys is not None:
-            non_finite_keys.add(key)
-            continue
+        value = _resolve_single_element_ref(value)
+        if _is_aggregatable_metric_value(value):
+            if _is_finite(value) is not False:
+                filtered[key] = value
+                continue
+            if non_finite_keys is not None:
+                non_finite_keys.add(key)
+                continue
         if warn_skipped is None:
             continue
         if warned_metric_keys is None or key not in warned_metric_keys:
@@ -564,8 +485,6 @@ class WeightedAggregationHelper(object):
 
     def _accumulate(self, key, value, weight):
         current = self.total.get(key)
-        if self.aggregate_metrics:
-            current, value = _align_one_element_metric(current, value)
         if self._is_pytorch_tensor(value):
             if current is None:
                 if not value.is_floating_point() and not value.is_complex():
@@ -623,19 +542,14 @@ class WeightedAggregationHelper(object):
         return normalized.astype(result_dtype) if result_dtype is not None else normalized
 
     def get_result(self):
-        """Divide weighted sums by their validated sums of weights and reset the round.
-
-        An np.longdouble or complex NumPy scalar result, which FOBS cannot send, is returned as a 0-d array
-        of the same type.
-        """
+        """Divide weighted sums by their validated sums of weights and reset the round."""
         with self.lock:
-            aggregated_dict = {}
-            for key, value in self.total.items():
-                result = self._normalize(
+            aggregated_dict = {
+                key: self._normalize(
                     value, self.counts[key], in_place=True, result_dtype=self._parameter_result_dtypes.get(key)
                 )
-                is_unsendable_scalar = isinstance(result, (np.longdouble, np.complexfloating))
-                aggregated_dict[key] = np.asarray(result) if is_unsendable_scalar else result
+                for key, value in self.total.items()
+            }
             self.last_aggregation_stats = self._compute_aggregation_stats()
             self.reset_stats()
             return aggregated_dict

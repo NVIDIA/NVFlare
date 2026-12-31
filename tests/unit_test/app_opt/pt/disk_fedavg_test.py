@@ -423,6 +423,16 @@ def test_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(tmp_pat
     assert warned == expected_warnings
 
 
+def test_non_finite_metric_keys_meta_is_not_set_when_a_client_omits_metrics(tmp_path):
+    """One accepted result without metrics disables the round's metrics, so no key is reported either."""
+    aggr = aggregator(tmp_path)
+    aggr.accept_model(model(refs(tmp_path, "one", {"w": torch.ones(1)}), metrics={"accuracy": float("nan")}))
+    aggr.accept_model(model(refs(tmp_path, "two", {"w": torch.ones(1)}), client="site-2", metrics=None))
+    result = aggr.aggregate_model()
+    assert result.metrics is None
+    assert AppConstants.NON_FINITE_METRIC_KEYS not in result.meta
+
+
 @pytest.mark.parametrize("failure", ["abort", "enospc", "corrupt", "diff"])
 def test_failed_round_keeps_saved_output_and_cleans_staging(tmp_path, monkeypatch, failure):
     saved = tmp_path / disk.SAVED_MODEL
@@ -1133,7 +1143,7 @@ def test_streamed_single_element_metric_is_aggregated(tmp_path, shape):
         aggr.accept_model(update)
     result = aggr.aggregate_model()
     assert result.metrics == {"accuracy": 0.5, "loss": 3.0}
-    assert (result.metrics["accuracy"].shape, result.metrics["accuracy"].dtype) == (torch.Size([]), torch.float32)
+    assert (result.metrics["accuracy"].shape, result.metrics["accuracy"].dtype) == (shape, torch.float32)
     assert AppConstants.NON_FINITE_METRIC_KEYS not in result.meta
     aggr.warning.assert_not_called()
 
@@ -1189,8 +1199,7 @@ def _aggregate_metrics(root, mode, client_metrics, steps=1, **aggregator_kwargs)
         (torch.tensor(float("nan")), torch.tensor(float("nan"))),
         (torch.tensor(float("inf")), torch.tensor(float("-inf"))),
         (torch.tensor(float("nan")), 0.5),
-        (torch.tensor(0.25), torch.tensor([0.75 + 0.5j])),
-        (torch.tensor([[0.25 + 0.5j]]), torch.tensor([0.75])),
+        (torch.tensor([0.25 + 0.5j]), torch.tensor([0.75])),
     ],
 )
 def test_streamed_metrics_match_in_memory_aggregation(tmp_path, mode, first, second):
@@ -1325,7 +1334,7 @@ def test_resolving_metrics_never_loads_model_weights(tmp_path, monkeypatch):
 
 
 def test_unresolved_metric_refs_keep_previous_skip_behavior(tmp_path):
-    """Refs that cannot be loaded, or that hold no element, are skipped; uint16 and float8 now aggregate."""
+    """Refs that cannot be loaded, hold no element or have a dtype without arithmetic are skipped, not raised on."""
     aggr = aggregator(tmp_path)
     aggr.warning = MagicMock()
     metrics = {
@@ -1343,9 +1352,10 @@ def test_unresolved_metric_refs_keep_previous_skip_behavior(tmp_path):
     aggr.accept_model(update)
     result = aggr.aggregate_model()
     assert torch.equal(result.params["w"].materialize(), torch.ones(1))
-    assert result.metrics == {"unsigned": 7.0, "float8": 0.5, "loss": 1.0}
+    assert result.metrics == {"loss": 1.0}
     assert sorted(c.args[0] for c in aggr.warning.call_args_list) == [
-        f"Metric '{key}' (_LazyRef) skipped for aggregation." for key in ("corrupt", "empty", "missing")
+        f"Metric '{key}' (_LazyRef) skipped for aggregation."
+        for key in ("corrupt", "empty", "float8", "missing", "unsigned")
     ]
 
 
@@ -1357,48 +1367,68 @@ def test_base_fedavg_aggregate_fn_aggregates_streamed_metrics(tmp_path):
     assert FedAvg.aggregate_fn(results).metrics == {"accuracy": 0.5}
 
 
-# One client reports a one-element metric with shape () and the other with (1,) or (1, 1), in both orders.
-ONE_ELEMENT_SHAPES = [((), (1,)), ((1,), ()), ((1, 1), ())]
-
-
-@pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])
-@pytest.mark.parametrize("first_shape, second_shape", ONE_ELEMENT_SHAPES)
-def test_one_element_metrics_of_different_shapes_aggregate_in_disk_aggregation(
-    tmp_path, mode, first_shape, second_shape
+@pytest.mark.parametrize("mode", ["memory", "streamed"])
+@pytest.mark.parametrize("shape", [(), (1,), (1, 1)])
+@pytest.mark.parametrize(
+    "dtype, first, second, expected_dtype, expected",
+    [
+        (torch.float32, 0.25, 0.75, torch.float32, 0.5),
+        (torch.float64, 0.25, 0.75, torch.float64, 0.5),
+        (torch.float16, 0.25, 0.75, torch.float32, 0.5),
+        (torch.bfloat16, 0.25, 0.75, torch.float32, 0.5),
+        (torch.int64, 3, 6, torch.float32, 4.5),
+        (torch.bool, True, False, torch.float32, 0.5),
+        (torch.complex64, 0.25 + 1j, 0.75, torch.complex64, 0.5 + 0.5j),
+    ],
+    ids=["fp32", "fp64", "fp16", "bf16", "int64", "bool", "complex64"],
+)
+@pytest.mark.parametrize("path", ["disk", "aggregate_fn"])
+def test_streamed_one_element_metric_aggregates_as_in_memory_on_main(
+    tmp_path, mode, shape, dtype, first, second, expected_dtype, expected, path
 ):
-    client_metrics = [
-        ("site-1", {"accuracy": torch.full(first_shape, 0.25)}),
-        ("site-2", {"accuracy": torch.full(second_shape, 0.75)}),
-    ]
-    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics) == (
-        {"accuracy": ("Tensor", "torch.float32", 0.5)},
-        None,
-        [],
-    )
-
-
-@pytest.mark.parametrize("mode", ["memory", "offload"])
-@pytest.mark.parametrize("first_shape, second_shape", ONE_ELEMENT_SHAPES)
-def test_one_element_metrics_of_different_shapes_aggregate_in_builtin_fedavg(tmp_path, mode, first_shape, second_shape):
-    accuracies = (torch.full(first_shape, 0.25), torch.full(second_shape, 0.75))
-    record = _run_controller(tmp_path / mode, mode, [accuracies], None, None)
-    assert record["aggregates"] == [({"accuracy": ("Tensor", "torch.float32", 0.5), "loss": 1.0}, None)]
-    assert record["warnings"] == []
-
-
-@pytest.mark.parametrize("streamed", [False, True], ids=["memory", "streamed"])
-@pytest.mark.parametrize("first_shape, second_shape", ONE_ELEMENT_SHAPES)
-def test_one_element_metrics_of_different_shapes_aggregate_in_aggregate_fn(
-    tmp_path, streamed, first_shape, second_shape
-):
-    results = []
-    for client, shape, value in (("site-1", first_shape, 0.25), ("site-2", second_shape, 0.75)):
-        metrics = {"accuracy": torch.full(shape, value)}
-        if streamed:
-            results.append(streamed_model(tmp_path, client, {"w": torch.ones(1)}, metrics))
+    """The expected values are what main returns for the memory cases; there, streamed metrics are skipped."""
+    updates = []
+    for client, value in (("site-1", first), ("site-2", second)):
+        metrics = {"accuracy": torch.full(shape, value, dtype=dtype)}
+        if mode == "streamed":
+            update = streamed_model(tmp_path, client, {"w": torch.ones(1)}, metrics)
+            assert isinstance(update.metrics["accuracy"], _LazyRef)
         else:
-            results.append(model({"w": torch.ones(1)}, client, metrics=metrics))
-    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"accuracy": ("Tensor", "torch.float32", 0.5)}
+            update = model(refs(tmp_path, client, {"w": torch.ones(1)}), client, metrics=metrics)
+        updates.append(update)
+    if path == "disk":
+        aggr = aggregator(tmp_path)
+        for update in updates:
+            aggr.accept_model(update)
+        result = aggr.aggregate_model()
+    else:
+        result = FedAvg.aggregate_fn(updates)
+    accuracy = result.metrics["accuracy"]
+    assert (accuracy.shape, accuracy.dtype, accuracy.item()) == (shape, expected_dtype, expected)
+
+
+@pytest.mark.parametrize("shapes", [((), (1,)), ((1,), ())], ids=["0d-first", "1-first"])
+def test_streamed_one_element_metrics_of_different_shapes_are_rejected_as_in_memory(tmp_path, shapes):
+    """With offload, a metric shape mismatch fails as it does in memory; main skipped the metric and kept the update."""
+    first, second = (torch.full(shape, value) for shape, value in zip(shapes, (0.25, 0.75)))
+    # Built-in FedAvg rejects the second client's whole update and completes the round with the first.
+    memory, offload = (
+        _run_controller(tmp_path / mode, mode, [(first, second)], None, None) for mode in ("memory", "offload")
+    )
+    assert offload == memory
+    assert offload["saved"] == [0]
+    assert offload["aggregates"] == [({"accuracy": ("Tensor", "torch.float32", first.tolist()), "loss": 1.0}, None)]
+    assert len(offload["warnings"]) == 1
+    assert offload["warnings"][0].startswith("Discarding result from client site-2: Shape mismatch")
+    # DiskFedAvgAggregator refuses to publish a round with a rejected update, so the job fails.
+    with pytest.raises(RuntimeError, match="refusing to update or save the model"):
+        _run_controller(tmp_path / "disk", "disk", [(first, second)], None, None)
+    updates = [
+        streamed_model(tmp_path, client, {"w": torch.ones(1)}, {"accuracy": value})
+        for client, value in (("site-1", first), ("site-2", second))
+    ]
+    with pytest.raises(AggregationShapeError):
+        FedAvg.aggregate_fn(updates)
 
 
 @pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])

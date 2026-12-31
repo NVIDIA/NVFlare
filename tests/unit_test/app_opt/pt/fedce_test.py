@@ -508,8 +508,9 @@ def test_fedce_times_mode_handles_zero_updates_and_aggregates_metrics():
         ({"accuracy": 0.5, "loss": 0.4}, None),
     ],
 )
-def test_fedce_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(second, expected):
-    aggregator = FedCEModelAggregator(mode="plus")
+@pytest.mark.parametrize("estimate_only", [False, True])
+def test_fedce_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(second, expected, estimate_only):
+    aggregator = FedCEModelAggregator(mode="plus", estimate_only=estimate_only)
     aggregator.warning = MagicMock()
     for round_number in range(2):
         aggregator.reset_stats()
@@ -521,7 +522,7 @@ def test_fedce_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(s
         aggregator.accept_model(site_2)
         result = aggregator.aggregate_model()
         assert result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == expected
-        weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
+        weights = result.meta[FedCEConstants.AGGREGATION_WEIGHTS]
         assert result.metrics["loss"] == pytest.approx(0.2 * weights["site-1"] + 0.4 * weights["site-2"])
 
     warned = sorted(c.args[0] for c in aggregator.warning.call_args_list)
@@ -529,6 +530,21 @@ def test_fedce_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(s
     if "accuracy" in second and expected:
         expected_warnings.append("Skipping non-finite value of metric 'accuracy' from client 'site-2'.")
     assert warned == expected_warnings
+
+
+@pytest.mark.parametrize("estimate_only", [False, True])
+def test_fedce_non_finite_metric_keys_describe_only_the_rounds_aggregated_metrics(estimate_only):
+    """Keys are not reported when a client omits metrics, and do not carry into the next round."""
+    aggregator = FedCEModelAggregator(mode="plus", estimate_only=estimate_only)
+    nan_metrics, finite = {"accuracy": float("nan"), "loss": 0.2}, {"loss": 0.4}
+    reported = []
+    for round_number, (first, second) in enumerate([(nan_metrics, finite), (nan_metrics, None), (finite, finite)]):
+        aggregator.reset_stats()
+        aggregator.accept_model(_result("site-1", [1.0, 0.0], 0.5, round_number, metrics=first))
+        aggregator.accept_model(_result("site-2", [0.0, 1.0], 0.5, round_number, metrics=second))
+        result = aggregator.aggregate_model()
+        reported.append((result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS), result.metrics is None))
+    assert reported == [(["accuracy"], False), (None, True), (None, False)]
 
 
 def test_fedce_aggregates_disk_backed_single_element_metrics(tmp_path):
@@ -554,34 +570,9 @@ def test_fedce_aggregates_disk_backed_single_element_metrics(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("disk_backed", [False, True], ids=["memory", "disk-backed"])
-@pytest.mark.parametrize("first_shape, second_shape", [((), (1,)), ((1,), ()), ((1, 1), ())])
-def test_fedce_one_element_metrics_of_different_shapes_aggregate(tmp_path, disk_backed, first_shape, second_shape):
-    from safetensors.torch import save_file
-
-    from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
-
-    aggregator = FedCEModelAggregator(mode="plus")
-    for client, shape, value in (("site-1", first_shape, 0.25), ("site-2", second_shape, 0.75)):
-        accuracy = torch.full(shape, value)
-        if disk_backed:
-            path = tmp_path / f"{client}.safetensors"
-            save_file({"accuracy": accuracy}, path)
-            accuracy = safetensors_refs(str(path))["accuracy"]
-        result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
-        result.metrics = {"accuracy": accuracy}
-        aggregator.accept_model(result)
-    result = aggregator.aggregate_model()
-    weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
-    expected = (0.25 * weights["site-1"] + 0.75 * weights["site-2"]) / (weights["site-1"] + weights["site-2"])
-    accuracy = result.metrics["accuracy"]
-    assert (accuracy.shape, accuracy.dtype) == (torch.Size([]), torch.float32)
-    assert accuracy.item() == pytest.approx(expected, rel=1e-6)
-
-
 @pytest.mark.parametrize("first, second", [(torch.tensor([0.5]), torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
 def test_fedce_one_element_metric_cannot_mix_with_multi_element_metric(first, second):
-    """A one-element metric, aggregated as a number, still cannot mix with a multi-element metric."""
+    """A one-element metric cannot mix with a multi-element metric."""
     from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
 
     aggregator = FedCEModelAggregator(mode="plus")

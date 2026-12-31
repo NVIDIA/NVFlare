@@ -20,14 +20,12 @@ import numpy as np
 import pytest
 import torch
 
-from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationShapeError,
     AggregationStatsKey,
     AggregationValidationError,
     WeightedAggregationHelper,
     _is_aggregatable_metric_value,
-    _one_element_scalar,
     filter_aggregatable_metrics,
     is_non_finite_number,
     record_non_finite_metrics,
@@ -70,43 +68,6 @@ FINITE_OR_MULTI_ELEMENT_VALUES = [
     pytest.param(torch.tensor(3), id="tensor-0d-int"),
 ]
 
-
-def optional_dtype_param(dtype_name, make, *args, id=None):
-    """Build a param from torch.<dtype_name>, or a skipped param when this torch build lacks that dtype."""
-    dtype = getattr(torch, dtype_name, None)
-    if dtype is None:
-        reason = f"torch {torch.__version__} has no torch.{dtype_name}"
-        return pytest.param(None, *args, id=id or dtype_name, marks=pytest.mark.skip(reason=reason))
-    return pytest.param(make(dtype), *args, id=id)
-
-
-def _number(value):
-    """The complex number a one-element value holds."""
-    return complex(value.item() if isinstance(value, torch.Tensor) else np.asarray(value).item())
-
-
-def _one_element_kinds():
-    """One-element metric values of every kind: Python and NumPy scalars, and arrays and tensors of shape (), (1,), (1, 1)."""
-    kinds = [
-        pytest.param(0.5, id="float"),
-        pytest.param(3, id="int"),
-        pytest.param(True, id="bool"),
-        pytest.param(np.float64(0.5), id="np.float64"),
-        pytest.param(np.float32(0.5), id="np.float32"),
-        pytest.param(np.longdouble(0.5), id="np.longdouble"),
-    ]
-    sample = {"bool": True, "int64": 3, "complex128": 0.5 + 0.5j, "complex64": 0.5 + 0.5j}
-    for shape in ((), (1,), (1, 1)):
-        for name in ("float64", "float32", "float16", "longdouble", "int64", "bool", "complex128"):
-            value = np.full(shape, sample.get(name, 0.5), dtype=getattr(np, name))
-            kinds.append(pytest.param(value, id=f"numpy-{name}-{shape}"))
-        for name in ("float32", "float16", "bfloat16", "int64", "bool", "complex64"):
-            value = torch.full(shape, sample.get(name, 0.5), dtype=getattr(torch, name))
-            kinds.append(pytest.param(value, id=f"torch-{name}-{shape}"))
-    return kinds
-
-
-ONE_ELEMENT_KINDS = _one_element_kinds()
 
 requires_extended_longdouble = pytest.mark.skipif(
     np.finfo(np.longdouble).max <= np.finfo(np.float64).max,
@@ -1173,129 +1134,17 @@ def test_filter_skips_ref_like_value_without_usable_shape(metadata):
     assert RefLike.materialize_calls == 0
 
 
-class TestOneElementMetricScalars:
-    """One-element metrics take shape (): tensors stay 0-d tensors and NumPy values become NumPy scalars."""
+class TestOneElementMetrics:
+    """One-element metrics keep their type and shape."""
 
-    @pytest.mark.parametrize(
-        "value, expected, expected_dtype",
-        [
-            pytest.param(torch.tensor(0.5), 0.5, torch.float32, id="torch-0d"),
-            pytest.param(torch.tensor([0.5]), 0.5, torch.float32, id="torch-1"),
-            pytest.param(torch.tensor([[0.5]]), 0.5, torch.float32, id="torch-1x1"),
-            # float16 and bfloat16 are widened by WeightedAggregationHelper(aggregate_metrics=True).
-            pytest.param(torch.tensor(0.5, dtype=torch.float16), 0.5, torch.float16, id="fp16"),
-            pytest.param(torch.tensor(0.5, dtype=torch.bfloat16), 0.5, torch.bfloat16, id="bf16"),
-            pytest.param(torch.tensor(0.5, dtype=torch.float64), 0.5, torch.float64, id="fp64"),
-            pytest.param(torch.tensor(3), 3, torch.float32, id="int64"),
-            pytest.param(torch.tensor([True]), 1.0, torch.float32, id="bool"),
-            *[
-                optional_dtype_param(name, lambda dtype: torch.tensor(7, dtype=dtype), 7, torch.float32, id=name)
-                for name in ("uint16", "uint32", "uint64")
-            ],
-            *[
-                optional_dtype_param(name, lambda dtype: torch.tensor(0.5).to(dtype), 0.5, torch.float32, id=id)
-                for name, id in (
-                    ("float8_e4m3fn", "float8-e4m3fn"),
-                    ("float8_e5m2", "float8-e5m2"),
-                    ("float8_e8m0fnu", "float8-e8m0fnu"),
-                )
-            ],
-            pytest.param(np.array(0.5), 0.5, np.float64, id="numpy-0d"),
-            pytest.param(np.array([0.5], dtype=np.float32), 0.5, np.float64, id="numpy-1"),
-            pytest.param(np.array([3]), 3, np.int64, id="numpy-int"),
-            pytest.param(np.array(True), 1.0, np.float64, id="numpy-bool"),
-        ],
-    )
-    def test_one_element_values_become_0d_tensors_or_numpy_scalars(self, value, expected, expected_dtype):
-        filtered = filter_aggregatable_metrics({"m": value})["m"]
-        if isinstance(value, torch.Tensor):
-            assert (type(filtered), filtered.shape, filtered.dtype) == (torch.Tensor, torch.Size([]), expected_dtype)
-        else:
-            assert type(filtered) is expected_dtype
-        assert filtered.item() == expected
-
-    @pytest.mark.parametrize(
-        "value, expected_type",
-        [
-            (np.array([1.5], dtype=np.longdouble), np.longdouble),
-            (np.array([[1 + 2j]], dtype=np.complex64), np.complex128),
-            (torch.tensor([1 + 2j]), torch.complex64),
-        ],
-        ids=["longdouble", "numpy-complex64", "torch-complex64"],
-    )
-    def test_one_element_longdouble_and_complex_keep_their_precision(self, value, expected_type):
-        """np.longdouble keeps its precision, NumPy complex widens to complex128 and a complex tensor stays one."""
-        filtered = filter_aggregatable_metrics({"m": value})["m"]
-        if isinstance(value, torch.Tensor):
-            assert (filtered.shape, filtered.dtype) == (torch.Size([]), expected_type)
-        else:
-            assert type(filtered) is expected_type
-        assert filtered.item() == value.item()
-
-    @pytest.mark.skipif(
-        np.finfo(np.longdouble).max <= np.finfo(np.float64).max, reason="longdouble is no wider than float64 here"
-    )
-    def test_longdouble_beyond_float64_range_stays_finite(self):
-        big = np.array([np.longdouble(np.finfo(np.float64).max) * 4])
-        filtered = filter_aggregatable_metrics({"m": big})["m"]
-        assert type(filtered) is np.longdouble
-        assert filtered == big.item()
-
-    @pytest.mark.parametrize(
-        "value", [np.array([True]), np.bool_(True), torch.tensor(True)], ids=["numpy-1", "np.bool_", "torch-0d"]
-    )
-    def test_one_element_bools_sum_as_numbers_without_local_iter_weights(self, value):
-        """Unweighted sums add bools as 1.0, not as a logical or (np.bool_ + np.bool_ is True)."""
-        helper = WeightedAggregationHelper(weigh_by_local_iter=False)
-        for site in ("site-1", "site-2"):
-            helper.add(filter_aggregatable_metrics({"b": value}), 1.0, site, 0)
-        assert helper.get_result() == {"b": 1.0}
-
-    @pytest.mark.parametrize("order", ["complex-first", "float64-first"])
-    def test_complex64_and_float64_aggregate_in_complex128_precision(self, order):
-        """A complex64 tensor metric does not round a float64 metric of the same key to complex64 precision."""
-        values = [torch.tensor([0.3 + 0j], dtype=torch.complex64), np.array([0.1])]
-        if order == "float64-first":
-            values.reverse()
-        helper = WeightedAggregationHelper(aggregate_metrics=True)
-        for index, value in enumerate(values):
-            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, f"site-{index}", 0)
-        result = helper.get_result()["m"]
-        assert (type(result), result.dtype, result.shape) == (np.ndarray, np.complex128, ())
-        assert result == (complex(np.complex64(0.3)) + 0.1) / 2
-
-    @pytest.mark.parametrize("partner", [None, "first", "second"], ids=["alone", "float64-first", "float64-second"])
-    @pytest.mark.parametrize("value", ONE_ELEMENT_KINDS)
-    def test_aggregated_one_element_metric_survives_fobs(self, isolated_fobs, value, partner):
-        """Aggregated metrics are sent to clients in the DXO meta, so they must serialize with FOBS.
-
-        Each one-element kind is aggregated alone (two clients) and mixed with a float64 (1,) array in both orders.
-        """
-        from nvflare.app_common.utils.fl_model_utils import FLModelUtils
-        from nvflare.app_opt.pt.decomposers import TensorDecomposer
-        from nvflare.fuel.utils import fobs
-
-        fobs.register(TensorDecomposer)
-        other = value if partner is None else np.array([0.25])
-        values = (other, value) if partner == "first" else (value, other)
-        helper = WeightedAggregationHelper(aggregate_metrics=True)
-        for index, metric in enumerate(values):
-            helper.add(filter_aggregatable_metrics({"m": metric}), 1.0, f"site-{index}", 0)
-        model = FLModel(params={}, params_type=ParamsType.FULL, metrics=helper.get_result())
-        received = FLModelUtils.from_shareable(fobs.loads(fobs.dumps(FLModelUtils.to_shareable(model))))
-        assert list(received.metrics) == ["m"]
-        assert _number(received.metrics["m"]) == pytest.approx((_number(values[0]) + _number(values[1])) / 2)
-
-    @pytest.mark.parametrize("failure", ["size", "item"])
-    def test_object_whose_size_or_item_fails_is_skipped_as_before(self, failure):
-        """An object whose element count or .item() raises is left to the arithmetic check, as on main."""
+    def test_object_whose_item_fails_is_skipped_as_before(self):
+        """An object whose .item() raises is not a number and is skipped by the arithmetic check."""
 
         class Odd:
-            size = np.array([1, 1]) if failure == "size" else 1
-
             def item(self):
                 raise TypeError("no item")
 
+        assert is_non_finite_number(Odd()) is False
         skipped = []
         assert filter_aggregatable_metrics({"m": Odd()}, warn_skipped=lambda k, t: skipped.append((k, t))) == {}
         assert skipped == [("m", "Odd")]
@@ -1311,7 +1160,7 @@ class TestOneElementMetricScalars:
         assert skipped == [("m", "ndarray")]
 
     def test_one_element_sparse_tensors_are_averaged_as_before(self):
-        """A sparse COO tensor has a working .item() but cannot be reshaped, so it is not converted."""
+        """Sparse COO metrics aggregate and stay sparse."""
         helper = WeightedAggregationHelper(aggregate_metrics=True)
         for value in (0.5, 1.0):
             metric = torch.sparse_coo_tensor([[0]], [value], (1,))
@@ -1328,131 +1177,30 @@ class TestOneElementMetricScalars:
             helper.add(filter_aggregatable_metrics({"m": value}), 1.0, "site", 0)
         assert np.ma.getmaskarray(helper.get_result()["m"]).all()
 
-    def test_tensor_whose_item_fails_is_not_converted(self):
-        value = torch.empty(1, device="meta")
-        assert _one_element_scalar(value) is value
+    def test_tensor_whose_item_fails_is_not_a_non_finite_number(self):
+        assert is_non_finite_number(torch.empty(1, device="meta")) is False
 
     @pytest.mark.parametrize(
-        "values",
-        [
-            (torch.tensor(0.25), torch.tensor([0.75])),
-            (torch.tensor([[0.25]]), 0.75),
-            (np.array(0.25), torch.tensor([0.75])),
-            (np.array([0.25], dtype=np.float32), np.float64(0.75)),
-        ],
-        ids=["0d-and-1", "1x1-and-float", "numpy-and-torch", "numpy-array-and-scalar"],
+        "value", [np.ma.array([math.nan], mask=[True]), complex(math.nan, 0)], ids=["masked-nan", "complex-nan"]
     )
-    def test_mixed_one_element_shapes_and_types_aggregate(self, values):
-        helper = WeightedAggregationHelper(aggregate_metrics=True)
-        for index, value in enumerate(values):
-            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, f"site-{index}", 0)
-        result = helper.get_result()["m"]
-        # Tensors only stay tensors; a tensor mixed with a NumPy value is combined in NumPy.
-        expected_type = torch.Tensor if all(isinstance(v, (torch.Tensor, float)) for v in values) else np.float64
-        assert (type(result), tuple(result.shape)) == (expected_type, ())
-        assert result.item() == 0.5
+    def test_masked_and_complex_values_are_not_non_finite_real_numbers(self, value):
+        assert is_non_finite_number(value) is False
 
     @pytest.mark.parametrize(
-        "first, second, expected_dtype",
-        [
-            (torch.tensor(0.1), torch.tensor([0.3], dtype=torch.float64), torch.float64),
-            (torch.tensor(0.5), torch.tensor([[0.5 + 1j]]), torch.complex64),
-            (torch.tensor(1.0, dtype=torch.float16), torch.tensor([3.0], dtype=torch.bfloat16), torch.float32),
-        ],
-        ids=["float32-float64", "float32-complex64", "fp16-bf16"],
+        "aggregate_metrics, shape",
+        [(True, (2,)), (True, ()), (False, ())],
+        ids=["multi-element-metric", "0d-metric", "0d-parameter"],
     )
-    def test_two_one_element_tensors_of_one_key_combine_in_either_order(self, first, second, expected_dtype):
-        """The total takes the wider dtype whichever tensor arrives first; an in-place add alone cannot widen it."""
-        results = []
-        for values in ((first, second), (second, first)):
-            helper = WeightedAggregationHelper(aggregate_metrics=True)
-            for index, value in enumerate(values):
-                helper.add(filter_aggregatable_metrics({"m": value}), 1.0, f"site-{index}", 0)
-            result = helper.get_result()["m"]
-            results.append((result.shape, result.dtype, result.item()))
-        assert results[0] == results[1]
-        assert results[0][:2] == (torch.Size([]), expected_dtype)
-
-    @pytest.mark.parametrize(
-        "tensor, array, expected_type, expected",
-        [
-            (torch.tensor([0.1]), np.array([0.3]), np.float64, (np.float64(np.float32(0.1)) + 0.3) / 2),
-            (torch.tensor(1.0, dtype=torch.float16), np.array([3.0]), np.float64, 2.0),
-            (torch.tensor([[2]], dtype=torch.int32), np.array(4), np.float64, 3.0),
-            (torch.tensor([0.5 + 1j]), np.array([1.5]), np.ndarray, (np.complex64(0.5 + 1j) + 1.5) / 2),
-            (torch.tensor(0.5), np.array([1.5], dtype=np.longdouble), np.ndarray, np.longdouble(1.0)),
-        ],
-        ids=["float32-float64", "fp16-float64", "int32-int64", "complex64-float64", "float32-longdouble"],
-    )
-    def test_tensor_and_numpy_value_of_one_key_combine_in_either_order(
-        self, isolated_fobs, tensor, array, expected_type, expected
-    ):
-        """A tensor and a NumPy value of the same metric aggregate in NumPy, whatever arrives first, and serialize."""
-        from nvflare.app_common.utils.fl_model_utils import FLModelUtils
-        from nvflare.app_opt.pt.decomposers import TensorDecomposer
-        from nvflare.fuel.utils import fobs
-
-        fobs.register(TensorDecomposer)
-        results = []
-        for values in ((tensor, array), (array, tensor)):
-            helper = WeightedAggregationHelper(aggregate_metrics=True)
-            for index, value in enumerate(values):
-                helper.add(filter_aggregatable_metrics({"m": value}), 1.0, f"site-{index}", 0)
-            result = helper.get_result()["m"]
-            model = FLModel(params={}, params_type=ParamsType.FULL, metrics={"m": result})
-            received = FLModelUtils.from_shareable(fobs.loads(fobs.dumps(FLModelUtils.to_shareable(model))))
-            results.append((type(result), result.dtype, result.item(), _number(received.metrics["m"])))
-        assert results[0] == results[1]
-        assert results[0][0] is expected_type
-        assert results[0][2] == expected
-        assert results[0][3] == pytest.approx(complex(expected))
-
-    @pytest.mark.parametrize(
-        "first, second, expected_dtype",
-        [
-            (torch.tensor(0.1), torch.tensor([0.3], dtype=torch.float64), torch.float64),
-            (torch.tensor([0.1]), np.array([0.3]), np.float64),
-            (torch.tensor(3), np.array([0.3]), np.float64),
-            (torch.tensor([0.1 + 1j]), np.array(0.3), np.complex128),
-        ],
-        ids=["float32-float64-tensors", "float32-numpy", "int64-numpy", "complex64-numpy"],
-    )
-    @pytest.mark.parametrize("weigh_by_local_iter", [True, False])
-    def test_unequal_weights_combine_the_same_in_either_order(self, first, second, expected_dtype, weigh_by_local_iter):
-        """Each value keeps its own weight, and the result keeps its type, whichever client replies first."""
-        results = []
-        for contributions in (((first, 3.0), (second, 7.0)), ((second, 7.0), (first, 3.0))):
-            helper = WeightedAggregationHelper(aggregate_metrics=True, weigh_by_local_iter=weigh_by_local_iter)
-            for value, weight in contributions:
-                helper.add(filter_aggregatable_metrics({"m": value}), weight, "site", 0)
-            results.append(helper.get_result()["m"])
-        factors = (3.0, 7.0) if weigh_by_local_iter else (1.0, 1.0)
-        expected = (first.item() * factors[0] + second.item() * factors[1]) / 10.0
-        assert type(results[0]) is type(results[1])
-        assert [result.dtype for result in results] == [expected_dtype] * 2
-        # float32 rounding: a tensor's weighted value may be computed in either dtype.
-        assert [result.item() for result in results] == [pytest.approx(expected, rel=1e-6)] * 2
-
-    @pytest.mark.parametrize(
-        "aggregate_metrics, shape", [(True, (2,)), (False, ())], ids=["multi-element-metric", "0d-parameter"]
-    )
-    def test_other_tensors_keep_the_accumulator_dtype(self, aggregate_metrics, shape):
-        """Only one-element metrics are promoted; larger metrics and all model parameters are not."""
+    def test_tensors_keep_the_accumulator_dtype(self, aggregate_metrics, shape):
+        """Metrics and parameters both keep the dtype of the first contribution."""
         helper = WeightedAggregationHelper(aggregate_metrics=aggregate_metrics)
         helper.add({"m": torch.ones(shape)}, 1.0, "site-1", 0)
         helper.add({"m": torch.ones(shape, dtype=torch.float64)}, 1.0, "site-2", 0)
         assert helper.get_result()["m"].dtype == torch.float32
 
-    @pytest.mark.parametrize(
-        "dtype",
-        [
-            torch.float16,
-            torch.bfloat16,
-            *(optional_dtype_param(name, lambda dtype: dtype) for name in ("uint16", "float8_e4m3fn")),
-        ],
-    )
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
     def test_large_weights_do_not_overflow_low_precision_metrics(self, dtype):
-        """Low-precision and integer tensors are summed in float32, so 10.0 at weight 5,000 does not overflow."""
+        """Low-precision tensors are summed in float32, so 10.0 at weight 5,000 does not overflow."""
         helper = WeightedAggregationHelper(aggregate_metrics=True)
         for site in ("site-1", "site-2"):
             helper.add(filter_aggregatable_metrics({"loss": torch.tensor(10.0).to(dtype)}), 5000.0, site, 0)
@@ -1481,13 +1229,6 @@ class TestMetricsHelper:
         helper.add(filter_aggregatable_metrics({"m": first}), 1.0, "site-1", 0)
         with pytest.raises(AggregationShapeError, match="from contributor 'site-2'"):
             helper.add(filter_aggregatable_metrics({"m": second}), 1.0, "site-2", 0)
-
-    @pytest.mark.parametrize("first", [0.25, np.float64(0.25), torch.tensor(0.25), np.array([[0.25]])])
-    def test_converted_one_element_value_mixes_with_scalars(self, first):
-        helper = WeightedAggregationHelper(aggregate_metrics=True)
-        for site, value in (("site-1", first), ("site-2", torch.tensor([0.75]))):
-            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, site, 0)
-        assert helper.get_result() == {"m": 0.5}
 
     def test_negative_weight_is_rejected(self):
         helper = WeightedAggregationHelper(aggregate_metrics=True)
