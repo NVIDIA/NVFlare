@@ -219,7 +219,7 @@ def patch(
     if hasattr(trainer, "fit"):
         if not isinstance(trainer.fit, _CheckedFit):
             trainer.fit = _CheckedFit(trainer)
-        trainer.fit.after_fit = fl_callback._validate_after_fit if fl_callback.auto_validate else None
+        trainer.fit.after_fit = fl_callback._validate_after_fit if step_mode else None
 
 
 class _CheckedFit:
@@ -803,7 +803,11 @@ class _StepSyncFLCallback(_FLCallbackBase):
         if model and self._is_training:
             self._received_model = model
             return
-        self._evaluation_pending = model is not None and self._is_evaluation
+        # Only rank 0 receives SESSION_OPEN in attach mode. Agree on automatic validation
+        # while all ranks are still in fit and have received the same evaluation task.
+        self._evaluation_pending = (
+            model is not None and self._is_evaluation and trainer.strategy.broadcast(self.auto_validate, src=0)
+        )
         trainer.should_stop = True
 
     def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx, dataloader_idx=0):

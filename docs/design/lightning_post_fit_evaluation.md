@@ -76,9 +76,10 @@ The two settings take different paths and meet when a client receives the final 
    In process, `build_task_metadata()` includes it in the task metadata. For an external
    trainer, `CellBackendBase._task_exchange_config()` includes it in the launch configuration.
 2. **Client initialization.** During `flare.patch()`, `_FLCallbackBase` reads
-   `get_config()["TASK_EXCHANGE"].get("auto_validate", False)`. A missing key keeps the
-   existing manual behavior. When enabled, `_CheckedFit` calls
-   `_StepSyncFLCallback._validate_after_fit()` after a successful Lightning fit.
+   `get_config()["TASK_EXCHANGE"].get("auto_validate", False)`. In attach mode, only rank 0
+   receives the configuration through `SESSION_OPEN`. When an evaluation task ends training,
+   rank 0 broadcasts its setting before the fit finishes. All ranks then validate together
+   or leave the pending task for the script. A missing key on rank 0 keeps manual handling.
 3. **Server request.** With `evaluate_final_model=True`, the workflow calls
    `ModelController.evaluate_final_global_model()` after aggregation.
    `broadcast_final_model()` sends the existing `validate` task with the final weights.

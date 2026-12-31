@@ -169,7 +169,8 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             cleanup = stack.enter_context(patch("nvflare.fuel.utils.memory_utils.cleanup_memory"))
             cleanup.side_effect = lambda cuda_empty_cache: cleanups.append((trainer.global_step, cuda_empty_cache))
             stack.enter_context(patch(f"{api}.get_config", return_value={}))
-            if scenario != "manual":
+            # In attach mode only rank 0 receives the recipe settings through SESSION_OPEN.
+            if rank == 0 and scenario != "manual":
                 lightning_api.get_config.return_value[ConfigKey.TASK_EXCHANGE] = {ConfigKey.AUTO_VALIDATE: True}
             for name in ("receive", "is_train", "is_evaluate", "is_submit_model", "send", "clear"):
                 stack.enter_context(patch(f"{api}.{name}", new=getattr(fake, name)))
