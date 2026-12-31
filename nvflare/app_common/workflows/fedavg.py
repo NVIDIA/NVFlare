@@ -357,8 +357,8 @@ class FedAvg(BaseFedAvg):
 
             if self.stop_condition and self.best_target_metric_value is None:
                 self.warning(
-                    f"Best-model selection produced no checkpoint: no finite value of '{self.stop_condition[0]}' "
-                    "was received."
+                    f"No training round produced a finite aggregated value of '{self.stop_condition[0]}', "
+                    "so stop_cond did not select a best model to save."
                 )
             if has_aggregate:
                 self.evaluate_final_global_model(model, clients)

@@ -291,7 +291,11 @@ def run_metric_rounds(monkeypatch, round_metrics, rounds=5, patience=2, bad_acce
 
 
 def no_checkpoint_warnings(warnings):
-    return [w for w in warnings if "produced no checkpoint" in w]
+    expected = (
+        "No training round produced a finite aggregated value of 'accuracy', "
+        "so stop_cond did not select a best model to save."
+    )
+    return [w for w in warnings if w == expected]
 
 
 @pytest.mark.parametrize(
