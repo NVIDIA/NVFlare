@@ -18,10 +18,15 @@ from nvflare.app_common.np.constants import NPConstants
 
 def main():
     flare.init()
-    while flare.is_running():
-        incoming = flare.receive()
-        updated = incoming.params[NPConstants.NUMPY_KEY] + 1.0
-        flare.send(flare.FLModel(params={NPConstants.NUMPY_KEY: updated}))
+    try:
+        while flare.is_running():
+            incoming = flare.receive()
+            if incoming is None:
+                break
+            updated = incoming.params[NPConstants.NUMPY_KEY] + 1.0
+            flare.send(flare.FLModel(params={NPConstants.NUMPY_KEY: updated}))
+    finally:
+        flare.shutdown()
 
 
 if __name__ == "__main__":

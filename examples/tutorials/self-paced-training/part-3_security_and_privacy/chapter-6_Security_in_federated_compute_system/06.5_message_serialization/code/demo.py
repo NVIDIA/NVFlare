@@ -21,6 +21,7 @@ from nvflare.fuel.utils import fobs
 def main():
     fobs.register(CountDecomposer)
     outgoing = Shareable()
+    # Encode the field separately so we can inspect a field decode failure after the outer message loads.
     outgoing["examples"] = fobs.dumps(Count(12))
     incoming = fobs.loads(fobs.dumps(outgoing))
     print("Received count:", fobs.loads(incoming["examples"]).value)
