@@ -47,18 +47,36 @@ while flare.is_running():
         flare.send(flare.FLModel(params={k: v + step for k, v in net.state_dict().items()}, metrics={"accuracy": 0.5}))
 """
 
+NUMPY_TRAIN = """
+import numpy as np
+import nvflare.client as flare
+
+flare.init()
+while flare.is_running():
+    params = flare.receive().params
+    assert isinstance(params["0.weight"], np.ndarray)
+    assert params["1.num_batches_tracked"].shape == ()
+    if flare.is_evaluate():
+        flare.send(flare.FLModel(metrics={"weight": params["0.weight"].mean().item()}))
+    else:
+        step = 1 if flare.get_site_name() == "site-1" else 3
+        flare.send(flare.FLModel(params={k: v + step for k, v in params.items()}, metrics={"accuracy": 0.5}))
+"""
+
 
 @pytest.mark.parametrize(
-    "exchange_format,transfer_type,numpy_source,inline",
+    "exchange_format,transfer_type,numpy_source,inline,numpy_site",
     [
-        (ExchangeFormat.PYTORCH, TransferType.FULL, False, False),
-        (ExchangeFormat.NUMPY, TransferType.FULL, False, False),
-        (ExchangeFormat.PYTORCH, TransferType.DIFF, True, False),
-        (ExchangeFormat.NUMPY, TransferType.DIFF, False, True),
+        (ExchangeFormat.PYTORCH, TransferType.FULL, False, False, None),
+        (ExchangeFormat.NUMPY, TransferType.FULL, False, False, None),
+        (ExchangeFormat.PYTORCH, TransferType.DIFF, True, False, None),
+        (ExchangeFormat.NUMPY, TransferType.DIFF, False, True, None),
+        pytest.param(None, TransferType.FULL, False, False, "site-1", id="numpy-external"),
+        pytest.param(None, TransferType.FULL, False, False, "site-2", id="numpy-in-process"),
     ],
 )
 def test_numpy_aggregate_reaches_pytorch_trainers(
-    tmp_path, monkeypatch, single_threaded_torch, exchange_format, transfer_type, numpy_source, inline
+    tmp_path, monkeypatch, single_threaded_torch, exchange_format, transfer_type, numpy_source, inline, numpy_site
 ):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
@@ -88,16 +106,11 @@ def test_numpy_aggregate_reaches_pytorch_trainers(
     )
     if inline:
         recipe.add_server_config({"tensor_download_chunk_size": 0})
-    set_per_site_config(
-        recipe,
-        {
-            "site-1": {
-                "launch_external_process": True,
-                "command": [sys.executable, "-u"],
-            },
-            "site-2": {},
-        },
-    )
+    sites = {"site-1": {"launch_external_process": True, "command": [sys.executable, "-u"]}, "site-2": {}}
+    if numpy_site:
+        (tmp_path / "numpy_train.py").write_text(NUMPY_TRAIN)
+        sites[numpy_site].update(framework="numpy", train_script="numpy_train.py")
+    set_per_site_config(recipe, sites)
     add_final_global_evaluation(recipe, validation_timeout=60)
     recipe.export(str(tmp_path))
 

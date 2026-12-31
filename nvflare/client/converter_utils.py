@@ -77,8 +77,9 @@ def _numpy_to_pytorch(params, state: MutableMapping[str, Any], logger=None):
     return result
 
 
-def _pytorch_to_numpy(params, state: MutableMapping[str, Any], logger=None):
+def _pytorch_to_numpy(params, state: MutableMapping[str, Any], logger=None, *, from_server=False):
     torch = _load_dependency("torch", "", ExchangeFormat.PYTORCH)
+    np = _load_dependency("numpy", "", ExchangeFormat.PYTORCH)
     result = {}
     tensor_shapes = {}
     exclude_vars = {}
@@ -91,9 +92,14 @@ def _pytorch_to_numpy(params, state: MutableMapping[str, Any], logger=None):
                     "failed to convert a PyTorch tensor to NumPy; use a NumPy-supported dtype "
                     f"or declare a native PyTorch server exchange format: {e}"
                 ) from e
-            tensor_shapes[key] = value.shape
+        elif from_server and isinstance(value, (np.ndarray, np.generic)) and value.dtype.kind in "biufc":
+            # Aggregators can return arrays and scalar weights. On send, non-tensor
+            # PyTorch state must still stay local to the trainer.
+            result[key] = np.asarray(value)
         else:
             exclude_vars[key] = value
+            continue
+        tensor_shapes[key] = value.shape
 
     state["tensor_shapes"] = tensor_shapes
     state["exclude_vars"] = exclude_vars
@@ -125,8 +131,10 @@ def convert_params(
     target_format,
     state: MutableMapping[str, Any],
     logger: Optional[Any] = None,
+    *,
+    from_server: bool = False,
 ) -> Any:
-    """Adapt trainer parameters according to an explicit source/target declaration."""
+    """Adapt parameters to the declared format. Set from_server for incoming tasks."""
 
     if params is None:
         return None
@@ -148,4 +156,7 @@ def convert_params(
     if ExchangeFormat.KERAS_LAYER_WEIGHTS in (source, target) and not isinstance(params, dict):
         raise TypeError(f"Keras layer-weight conversion expects a parameter dict, got {type(params)}")
 
-    return _get_adapter(source, target)(params, state, logger)
+    adapter = _get_adapter(source, target)
+    if adapter is _pytorch_to_numpy:
+        return adapter(params, state, logger, from_server=from_server)
+    return adapter(params, state, logger)

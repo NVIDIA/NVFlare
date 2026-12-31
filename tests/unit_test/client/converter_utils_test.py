@@ -55,6 +55,7 @@ def test_pytorch_round_trip_preserves_tensor_shape_and_local_non_tensor_state():
     native = {
         "w": torch.arange(6, dtype=torch.float32, requires_grad=True).reshape(2, 3),
         "local_metadata": "not aggregated",
+        "local_array": np.array([7.0]),
     }
 
     server = convert_params(native, ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY, state, logger)
@@ -70,6 +71,7 @@ def test_pytorch_round_trip_preserves_tensor_shape_and_local_non_tensor_state():
     assert tuple(restored["w"].shape) == (2, 3)
     assert torch.equal(restored["w"], native["w"])
     assert restored["local_metadata"] == "not aggregated"
+    assert restored["local_array"] is native["local_array"]
 
 
 @pytest.mark.parametrize("second_round_has_metadata", [False, True])
@@ -135,6 +137,23 @@ def test_pytorch_exchange_converts_numpy_values_from_custom_aggregators():
     torch.testing.assert_close(params["array"], torch.tensor([2.0]))
     assert isinstance(params["scalar"], torch.Tensor) and params["scalar"].item() == 2
     assert params["tensor"] is tensor
+
+
+def test_numpy_trainer_updates_array_and_scalar_weights_from_a_pytorch_aggregate():
+    torch = pytest.importorskip("torch")
+    state = {}
+    aggregate = {"w": np.array([[2.0]], dtype=np.float32), "count": np.int64(3), "bias": torch.tensor([1.0])}
+    received = convert_params(aggregate, ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY, state, from_server=True)
+
+    assert received.keys() == aggregate.keys()
+    assert received["w"] is aggregate["w"]
+    assert received["count"].shape == () and received["count"].dtype == np.int64
+    np.testing.assert_array_equal(received["bias"], [1.0])
+    updated = {k: v + 1 for k, v in received.items()}
+    wire = convert_params(updated, ExchangeFormat.NUMPY, ExchangeFormat.PYTORCH, state)
+    torch.testing.assert_close(wire["w"], torch.tensor([[3.0]]))
+    torch.testing.assert_close(wire["count"], torch.tensor(4))
+    torch.testing.assert_close(wire["bias"], torch.tensor([2.0]))
 
 
 def test_pytorch_exchange_normalizes_batchnorm_scalar_from_numpy_aggregation():
