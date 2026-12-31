@@ -15,6 +15,7 @@
 """Exchange replicated Lightning weights without serializing a second model on every rank."""
 
 import copy
+from typing import NamedTuple
 
 import torch.distributed as dist
 from pytorch_lightning.strategies import DDPStrategy
@@ -33,16 +34,19 @@ def is_replicated_ddp(trainer) -> bool:
     )
 
 
+class _DDPPlan(NamedTuple):
+    layout: dict
+    keys: tuple
+
+
 def share_ddp_model(trainer, receive_task=None, has_hooks=False, pending_model=None, on_fallback=None):
     """Share a new task or refresh the tensor layout for a pending validation model.
 
-    A None layout means every rank received the full model and should load it locally.
+    Rank zero retains the full payload until every rank confirms the plan at load time.
     """
     strategy = trainer.strategy
-    # A hook installed on even one rank needs the original, editable payload.
-    can_sync = strategy.reduce_boolean_decision(not has_hooks and not needs_local_load(trainer.lightning_module))
     model = pending_model
-    header = flags = layout = error = None
+    header = flags = plan = error = None
     clear_cache = False
     if trainer.global_rank == 0:
         try:
@@ -50,16 +54,16 @@ def share_ddp_model(trainer, receive_task=None, has_hooks=False, pending_model=N
                 model, flags = receive_task()
                 # Only the control rank knows the live session's cleanup policy and send count.
                 clear_cache = client_api.get_context().api.should_clear_cuda_cache_on_send()
-            if can_sync and model is not None and model.params:
-                layout = replica_layout(trainer.lightning_module, strategy.root_device.type, model.params)
-            if layout is None:
-                if model is not None and model.params and on_fallback is not None:
-                    reason = (
-                        "the model contains state that cannot be updated in place"
-                        if can_sync
-                        else "a rank uses a receive hook or requires local state loading"
-                    )
-                    on_fallback(reason)
+            if model is not None and model.params:
+                module = trainer.lightning_module
+                if not has_hooks and not needs_local_load(module):
+                    layout = replica_layout(module, strategy.root_device.type, model.params)
+                    if layout is not None:
+                        # Include keys that a non-strict load would skip on rank zero.
+                        plan = _DDPPlan(layout, tuple(model.params))
+                if plan is None and on_fallback is not None:
+                    on_fallback("rank zero requires local loading or has unsupported state")
+            if plan is None:
                 header = model
             elif pending_model is None:
                 # Preserve the Client API's original model for DIFF transfers.
@@ -68,12 +72,33 @@ def share_ddp_model(trainer, receive_task=None, has_hooks=False, pending_model=N
         except Exception as exc:
             error = str(exc)
 
-    header, flags, layout, clear_cache, error = strategy.broadcast((header, flags, layout, clear_cache, error), src=0)
+    header, flags, plan, clear_cache, error = strategy.broadcast((header, flags, plan, clear_cache, error), src=0)
     if error is not None:
         raise RuntimeError(f"Rank zero failed to receive the global model: {error}")
     if trainer.global_rank != 0 and header is not None:
         model = header
-    return model, flags, layout, clear_cache
+    return model, flags, plan, clear_cache
+
+
+def confirm_ddp_model(trainer, module, model, plan, has_hooks, on_fallback):
+    """Vote just before loading. A prefetched task can outlive a hook or layout change."""
+    if plan is None:
+        return model, None
+    strategy = trainer.strategy
+    try:
+        ready = (
+            not has_hooks
+            and not needs_local_load(module)
+            and replica_layout(module, strategy.root_device.type, plan.keys) == plan.layout
+        )
+    except Exception:
+        # Even a failed local inspection must participate in the collective.
+        ready = False
+    if strategy.reduce_boolean_decision(ready):
+        return model, plan
+    if trainer.global_rank == 0:
+        on_fallback("a rank requires local loading or has a different tensor layout")
+    return strategy.broadcast(model, src=0), None
 
 
 def broadcast_ddp_weights(trainer, module, layout, load_weights):

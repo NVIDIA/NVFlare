@@ -42,7 +42,7 @@ from nvflare.fuel.utils import fobs
 
 from .algorithm import _AlgorithmHandlerManager
 from .callbacks import RestoreState
-from .ddp import broadcast_ddp_weights, is_replicated_ddp, share_ddp_model
+from .ddp import broadcast_ddp_weights, confirm_ddp_model, is_replicated_ddp, share_ddp_model
 
 FL_META_KEY = "__fl_meta__"
 
@@ -233,7 +233,7 @@ class _FLCallbackBase(Callback):
         task_exchange = get_config().get(ConfigKey.TASK_EXCHANGE, {})
         self.train_with_evaluation = task_exchange.get(ConfigKey.TRAIN_WITH_EVAL, False)
         self._warned_ddp_fallback = False
-        self._ddp_layout = None
+        self._ddp_plan = None
         self._clear_peer_cache = False
         self._diff_transfer = task_exchange.get(ConfigKey.TRANSFER_TYPE) == TransferType.DIFF
         self.current_round = None
@@ -327,7 +327,7 @@ class _FLCallbackBase(Callback):
         self._clear_round_state()
 
     def _clear_round_state(self):
-        self._ddp_layout = None
+        self._ddp_plan = None
         self._clear_peer_cache = False
         self.metrics = None
         self._pending_train_model = None
@@ -501,9 +501,12 @@ class _FLCallbackBase(Callback):
         return model
 
     def _load_received_model(self, trainer, pl_module, model: FLModel):
+        has_hooks = _has_fl_hooks(trainer, "on_fl_receive", "on_fl_model_loaded")
+        model, self._ddp_plan = confirm_ddp_model(
+            trainer, pl_module, model, self._ddp_plan, has_hooks, self._warn_ddp_fallback
+        )
         editable = copy.copy(model)
         editable.params = dict(model.params) if model.params is not None else None
-        has_hooks = _has_fl_hooks(trainer, "on_fl_receive", "on_fl_model_loaded")
         if editable.params and self._diff_transfer and trainer.global_rank == 0 and has_hooks:
             editable.params = {k: v.clone() if isinstance(v, Tensor) else v for k, v in editable.params.items()}
         if model.meta is not None:
@@ -532,20 +535,26 @@ class _FLCallbackBase(Callback):
             )
 
     def _reload_pending_model(self, trainer, pl_module, model: FLModel):
-        if self._ddp_layout is not None:
+        if self._ddp_plan is not None:
             # fit() may use a different module than validate(). Recheck the training layout
             # against the original weights on rank zero without receiving the task again.
-            model, _, self._ddp_layout, _ = share_ddp_model(
-                trainer, pending_model=model, on_fallback=self._warn_ddp_fallback
+            has_hooks = _has_fl_hooks(trainer, "on_fl_receive", "on_fl_model_loaded")
+            model, _, plan, _ = share_ddp_model(
+                trainer, has_hooks=has_hooks, pending_model=model, on_fallback=self._warn_ddp_fallback
+            )
+            model, self._ddp_plan = confirm_ddp_model(
+                trainer, pl_module, model, plan, has_hooks, self._warn_ddp_fallback
             )
         self._update_model(trainer, pl_module, model)
 
     def _update_model(self, trainer, pl_module, model: FLModel):
         """Apply a received model, including when fit reloads the pending validation model."""
-        if self._ddp_layout is None:
+        if self._ddp_plan is None:
             self._load_weights(pl_module, model)
         else:
-            broadcast_ddp_weights(trainer, pl_module, self._ddp_layout, lambda: self._load_weights(pl_module, model))
+            broadcast_ddp_weights(
+                trainer, pl_module, self._ddp_plan.layout, lambda: self._load_weights(pl_module, model)
+            )
         if model.current_round is not None:
             self.current_round = model.current_round
 
@@ -584,11 +593,11 @@ class _FLCallbackBase(Callback):
 
     def _receive_model(self, trainer) -> Optional[FLModel]:
         """Receive a task. Step sync can defer its load until the next batch."""
-        self._ddp_layout = None
+        self._ddp_plan = None
         self._clear_peer_cache = False
         if is_replicated_ddp(trainer):
             has_hooks = _has_fl_hooks(trainer, "on_fl_receive", "on_fl_model_loaded")
-            model, flags, self._ddp_layout, self._clear_peer_cache = share_ddp_model(
+            model, flags, self._ddp_plan, self._clear_peer_cache = share_ddp_model(
                 trainer, self._receive_task, has_hooks, on_fallback=self._warn_ddp_fallback
             )
             self._is_training, self._is_evaluation, self._is_submit_model = flags

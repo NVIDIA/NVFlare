@@ -239,12 +239,52 @@ def test_ddp_falls_back_to_full_payload_when_local_load_is_required(ddp_trainer,
     model = FLModel(params=module.state_dict())
     callback._receive_task = lambda: (model, (True, False, False))
     callback._receive_and_update_model(trainer, module)
-    assert trainer.strategy.broadcast.call_args.args[0][0] is model
+    payload = trainer.strategy.broadcast.call_args.args[0]
+    assert (payload if reason == "peer_hook" else payload[0]) is model
     broadcast.assert_not_called()
     if reason == "extra_state":
         assert module.value == 2
     if reason == "custom_loader":
         assert module.fc.loaded
+
+
+@pytest.mark.parametrize("reason", ["load_hook", "receive_hook", "noncontiguous", "peer_only"])
+def test_ddp_peer_rechecks_prefetched_task_before_loading(ddp_trainer, reason):
+    trainer, broadcast = ddp_trainer
+    root = trainer.lightning_module
+    peer = SimpleNet()
+    params = _clone_state_dict(root)
+    if reason == "noncontiguous":
+        root.register_buffer("matrix", torch.zeros(2, 2))
+        peer.register_buffer("matrix", torch.zeros(2, 2).t())
+        params["matrix"] = torch.ones(2, 2)
+    if reason == "peer_only":
+        peer.register_buffer("matrix", torch.zeros(2, 2))
+        params["matrix"] = torch.ones(2, 2)
+
+    model = FLModel(params=params)
+    callback = _make_callback()
+    callback._receive_task = MagicMock(return_value=(model, (True, False, False)))
+    callback._receive_model(trainer)
+    header = trainer.strategy.broadcast.call_args.args[0][0]
+    assert header.params is None
+    trainer.global_rank = 1
+    trainer.lightning_module = peer
+    trainer.strategy.broadcast.side_effect = lambda obj, src: model
+    called = []
+    if reason == "load_hook":
+        peer.register_load_state_dict_post_hook(lambda *_: called.append(True))
+    if reason == "receive_hook":
+        trainer.callbacks.append(SimpleNamespace(on_fl_receive=lambda t, m, task: called.append(bool(task.params))))
+    callback._load_received_model(trainer, peer, header)
+
+    trainer.strategy.reduce_boolean_decision.assert_called_once_with(False)
+    callback._receive_task.assert_called_once()
+    broadcast.assert_not_called()
+    if reason.endswith("hook"):
+        assert called == [True]
+    else:
+        assert torch.equal(peer.matrix, params["matrix"])
 
 
 def test_ddp_logs_full_model_fallback_only_once_per_callback(ddp_trainer, caplog):

@@ -422,10 +422,11 @@ allocation on every GPU at a round boundary.
 
 For standard multi-rank `DDPStrategy`, NVFlare separates receiving a task from loading it.
 
-1. Ranks agree on whether they need the full object. Rank 0 broadcasts the task flags, round information,
-   metadata and the ordered names, shapes and dtypes of the matching module tensors. It retains the original
-   received model for `DIFF` transfers. A prefetched task leaves the module unchanged until the load hook.
-2. Rank 0 validates keys and shapes and calls `load_state_dict` with the configured strictness. Each rank checks
+1. Rank 0 retains the received model and broadcasts the task header, all incoming keys and the proposed
+   tensor layout. Immediately before the receive hooks, every rank checks its current hooks and local layout
+   against those keys. This catches hooks added after prefetch and keys that only match on a peer. A single
+   negative vote switches all ranks to the full payload before any weights change.
+2. On unanimous agreement, rank 0 validates keys and shapes and calls `load_state_dict`. Each rank checks
    its local tensor layout. The ranks share a success flag before the first tensor collective so that a load
    failure on one rank stops the others from waiting for weights.
 3. Rank 0 broadcasts each matching parameter and persistent buffer in place with `torch.distributed.broadcast`.
