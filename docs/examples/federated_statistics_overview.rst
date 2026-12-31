@@ -64,7 +64,8 @@ The standard controller checks the returned boundaries against the requested
 grid before adding counts. The hierarchical controller checks that the sites'
 grids agree with each other.
 
-The DataFrame generator skips NaNs in counts and histograms. The default
+The DataFrame generator skips NaNs in counts, histograms and quantiles. A
+site with only NaNs does not affect the global quantiles. The default
 minimum-count filter withholds the histogram for an all-NaN feature at
 that site. Both controllers ignore NaN bounds when estimating the range,
 regardless of site order. If all sites report only NaNs, there are no

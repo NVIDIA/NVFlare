@@ -143,7 +143,14 @@ class DFStatisticsCore(Statistics, ABC):
             return results
 
         df = self.data[dataset_name]
-        data = df[feature_name]
+        # Skip missing values like the other statistics do. TDigest panics on NaN, which ends the whole task.
+        data = _normalize_nullable_float(df[feature_name]).dropna()
+        if data.empty:
+            # The server skips an empty digest when it computes the global quantiles.
+            results[StatisticsConstants.STATS_QUANTILE] = {}
+            results[StatisticsConstants.STATS_DIGEST_COORD] = {}
+            return results
+
         max_bin = self.max_bin if self.max_bin else round(sqrt(len(data)))
         digest = TDigest(data)
         digest.compress(max_bin)
