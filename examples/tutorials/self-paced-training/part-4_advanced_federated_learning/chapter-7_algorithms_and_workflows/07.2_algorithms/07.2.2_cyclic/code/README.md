@@ -37,7 +37,7 @@ The client sends the trained weights back with `flare.send(output_model)`. Both 
 
 ```python
 recipe = create_recipe(args.workflow, args.num_rounds, train_args)
-env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu)
+env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config="progress")
 run = recipe.execute(env)
 ```
 

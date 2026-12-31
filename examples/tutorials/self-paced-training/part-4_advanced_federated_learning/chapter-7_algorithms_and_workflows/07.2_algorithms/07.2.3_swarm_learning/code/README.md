@@ -37,7 +37,8 @@ After training, `flare.is_submit_model()` identifies requests for the best local
 
 ```python
 recipe = create_recipe(args.num_rounds, train_args)
-run = recipe.execute(SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu))
+env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config="progress")
+run = recipe.execute(env)
 ```
 
 ## Prepare Data

@@ -46,7 +46,8 @@ def main():
 
     train_args = f"--batch_size {args.batch_size} --local_epochs {args.local_epochs}"
     recipe = create_recipe(args.num_rounds, train_args)
-    run = recipe.execute(SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu))
+    env = SimEnv(num_clients=2, workspace_root=args.workspace, gpu_config=args.gpu, log_config="progress")
+    run = recipe.execute(env)
     print("Results:", run.get_result())
 
 
