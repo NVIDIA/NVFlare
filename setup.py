@@ -15,8 +15,10 @@
 import datetime
 import importlib.util
 import os
+from tempfile import TemporaryDirectory
 
 from setuptools import find_namespace_packages, find_packages, setup
+from setuptools.command.bdist_wheel import bdist_wheel
 
 ROOT_DIR = os.path.abspath(os.path.dirname(__file__)) if "__file__" in globals() else os.getcwd()
 
@@ -65,7 +67,22 @@ def package_files(
 extra_files = package_files(root="nvflare/dashboard/application", starting="static")
 deploy_templates = package_files(root="nvflare/tool/deploy", starting="templates")
 
+
+class IsolatedWheel(bdist_wheel):
+    """Stage wheels in a fresh directory so files from older builds cannot enter the archive."""
+
+    def run(self):
+        with TemporaryDirectory() as staging:
+            # setuptools copies all of build/lib, even files removed from the current manifest.
+            if not self.skip_build:
+                self.reinitialize_command("build", reinit_subcommands=True).build_base = staging
+            if not self.keep_temp:
+                self.bdist_dir = os.path.join(staging, "wheel")
+            super().run()
+
+
 cmdclass = versioneer.get_cmdclass()
+cmdclass["bdist_wheel"] = IsolatedWheel
 
 # These resource trees are importable namespace packages, even without __init__.py.
 resource_roots = (

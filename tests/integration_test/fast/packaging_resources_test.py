@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Build a real wheel and retain representative nested resources without metadata warnings."""
+"""Check fresh and incremental wheel and source builds for resources and operator files."""
 
 import json
 import os
@@ -31,14 +31,24 @@ ROOT = Path(__file__).resolve().parents[3]
 RESOURCES = (
     "nvflare/dashboard/application/static/nvflare-dashboard/index.html",
     "nvflare/lighter/cc/image_builder/config/gpu_policy.json",
+    "nvflare/lighter/cc/image_builder/cvm/build/cvm.py",
     "nvflare/lighter/cc/image_builder/cvm/build/kbs_client_policy_selector.patch",
     "nvflare/lighter/cc/image_builder/initramfs/hooks/cvm_verity",
     "nvflare/tool/deploy/templates/helm/server/deployment.yaml",
 )
 
 
-@pytest.mark.parametrize("archive_type", ["wheel", "sdist"])
-def test_distributions_retain_resources_and_exclude_operator_files(tmp_path, archive_type):
+@pytest.mark.parametrize(
+    "archive_type, previous_build",
+    [
+        ("wheel", "fresh"),
+        ("sdist", "fresh"),
+        ("wheel", "stale-sources"),
+        ("sdist", "stale-sources"),
+        ("wheel", "stale-build-lib"),
+    ],
+)
+def test_distributions_retain_resources_and_exclude_operator_files(tmp_path, archive_type, previous_build):
     source = tmp_path / "source"
     source.mkdir()
     for name in ("setup.py", "setup.cfg", "pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "versioneer.py"):
@@ -71,6 +81,19 @@ def test_distributions_retain_resources_and_exclude_operator_files(tmp_path, arc
         for suffix in ("yaml", "patch", "py"):
             (directory / f"dummy.{suffix}").write_text("# not-a-real-secret\n")
     (source / private_roots[0] / "__init__.py").write_text("")
+
+    # A previous build can leave operator files in the source list even after package discovery excludes them.
+    manifest = source / "nvflare.egg-info/SOURCES.txt"
+    staged = source / "build/lib/nvflare/lighter/cc/image_builder/cvm/scratch/dummy.patch"
+    if previous_build == "stale-sources":
+        manifest.parent.mkdir()
+        entries = [path.relative_to(source).as_posix() for root in private_roots for path in (source / root).iterdir()]
+        manifest.write_text("\n".join(entries) + "\n", encoding="utf-8")
+    elif previous_build == "stale-build-lib":
+        # A completed wheel build also leaves copies outside the source tree's manifest.
+        staged.parent.mkdir(parents=True)
+        staged.write_text("# not-a-real-secret\n")
+
     destination = tmp_path / "dist"
     destination.mkdir()
     hook = "build_wheel" if archive_type == "wheel" else "build_sdist"
@@ -82,8 +105,6 @@ def test_distributions_retain_resources_and_exclude_operator_files(tmp_path, arc
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
-    assert "is absent from the `packages` configuration" not in output, output
-    assert "License classifiers are deprecated" not in output, output
     archives = list(destination.glob("*.whl" if archive_type == "wheel" else "*.tar.gz"))
     assert len(archives) == 1, output
     if archive_type == "wheel":
@@ -100,8 +121,14 @@ def test_distributions_retain_resources_and_exclude_operator_files(tmp_path, arc
         metadata = contents["PKG-INFO"]
     for name in RESOURCES:
         assert contents[name] == (ROOT / name).read_bytes()
+    sources = manifest.read_text(encoding="utf-8").splitlines()
     for root in private_roots:
         assert not any(name.startswith(root + "/") for name in contents), sorted(contents)
+        assert not any(name.startswith(root + "/") for name in sources), sources
     assert all(b"not-a-real-secret" not in content for content in contents.values())
+    if previous_build == "stale-build-lib":
+        assert staged.read_text() == "# not-a-real-secret\n"
     assert "nvflight/__init__.py" in contents
     assert b"License-Expression: Apache-2.0" in metadata
+    assert "is absent from the `packages` configuration" not in output, output
+    assert "License classifiers are deprecated" not in output, output

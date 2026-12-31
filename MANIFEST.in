@@ -30,3 +30,11 @@ include nvflare/lighter/cc/image_builder/initramfs/hooks/cvm_verity
 include nvflare/lighter/cc/image_builder/initramfs/finalrd/cvm_shutdown.finalrd
 include nvflare/lighter/cc/image_builder/initramfs/scripts/local-top/verity_root
 include nvflare/lighter/cc/image_builder/initramfs/scripts/local-bottom/overlay_root
+
+# Setuptools can reuse SOURCES.txt from an older build. Drop operator directories at any depth.
+prune nvflare/lighter/cc/image_builder/**/credentials
+prune nvflare/lighter/cc/image_builder/**/inputs
+prune nvflare/lighter/cc/image_builder/**/scratch
+prune nvflare/lighter/cc/image_builder/**/target
+prune nvflare/lighter/cc/image_builder/**/base_images
+prune nvflare/lighter/cc/image_builder/**/binaries
