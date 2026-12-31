@@ -9,7 +9,8 @@ standalone consumer; the transport itself is not Flower-specific.
 ```text
 launched process -> MetricsSender -> normal child Cell
                                   -> existing CJ Cell -> MetricRelay
-                                  -> existing federated analytics event
+                                  -> local analytics event
+                                  -> ConvertToFedEvent (added by experiment tracking)
                                   -> server tracking receiver
 ```
 

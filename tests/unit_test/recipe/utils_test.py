@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
 import json
 import os
 import tempfile
@@ -848,20 +849,25 @@ class TestFinalGlobalEvaluation:
             add_final_global_evaluation(recipe)
 
 
-class TestAddExperimentTrackingClients:
+class _DummyReceiver(argparse.Namespace):
+    """Dependency-free tracking receiver that keeps its config as attributes."""
+
+    events = ["fed.analytix_log_stats"]
+
+
+class TestAddExperimentTracking:
     """Test client targeting and per-site configs in add_experiment_tracking."""
 
     @pytest.fixture
     def dummy_tracking(self, monkeypatch):
-        """Register a dependency-free tracking type backed by types.SimpleNamespace."""
+        """Register a dependency-free tracking type."""
         import nvflare.recipe.utils as utils_mod
 
         monkeypatch.setitem(
             utils_mod.TRACKING_REGISTRY,
             "dummy",
-            # json is always importable; argparse.Namespace(**config) acts as the receiver
-            # (unlike types.SimpleNamespace it exposes __module__, so it also survives export).
-            {"package": "json", "receiver_module": "argparse", "receiver_class": "Namespace"},
+            # json is always importable.
+            {"package": "json", "receiver_module": __name__, "receiver_class": "_DummyReceiver"},
         )
         return "dummy"
 
@@ -876,7 +882,7 @@ class TestAddExperimentTrackingClients:
         monkeypatch.setitem(
             utils_mod.TRACKING_REGISTRY,
             "mlflow",
-            {"package": "json", "receiver_module": "argparse", "receiver_class": "Namespace"},
+            {"package": "json", "receiver_module": __name__, "receiver_class": "_DummyReceiver"},
         )
 
     def test_mlflow_defaults_derive_from_recipe_name(self, dummy_mlflow):
@@ -891,22 +897,6 @@ class TestAddExperimentTrackingClients:
             "experiment_name": "named_job-experiment",
             "run_name": "named_job-Server",
         }
-
-    def test_mlflow_client_tracking_can_omit_config(self, dummy_mlflow):
-        from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
-        from nvflare.apis.job_def import ALL_SITES
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe("client_job")
-
-        add_experiment_tracking(recipe, "mlflow", client_side=True, server_side=False)
-
-        receiver = recipe._job._deploy_map[ALL_SITES].app_config.components["client_receiver"]
-        assert receiver.kw_args == {
-            "experiment_name": "client_job-experiment",
-            "run_name": "client_job-Client",
-        }
-        assert receiver.events == [ANALYTIC_EVENT_TYPE]
 
     def test_mlflow_defaults_preserve_explicit_values_and_input(self, dummy_mlflow):
         from nvflare.recipe.utils import add_experiment_tracking
@@ -923,19 +913,6 @@ class TestAddExperimentTrackingClients:
         }
         assert config == {"kw_args": {"experiment_name": "custom-experiment"}}
 
-    def test_mlflow_both_sides_use_side_specific_default_run_names(self, dummy_mlflow):
-        from nvflare.apis.job_def import ALL_SITES
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe("both_sides")
-
-        add_experiment_tracking(recipe, "mlflow", client_side=True)
-
-        server_receiver = recipe._job._deploy_map["server"].app_config.components["receiver"]
-        client_receiver = recipe._job._deploy_map[ALL_SITES].app_config.components["client_receiver"]
-        assert server_receiver.kw_args["run_name"] == "both_sides-Server"
-        assert client_receiver.kw_args["run_name"] == "both_sides-Client"
-
     def test_tracking_config_warns_for_secret_and_unsupported_ref(self, dummy_tracking):
         from nvflare.recipe.utils import add_experiment_tracking
 
@@ -947,60 +924,7 @@ class TestAddExperimentTrackingClients:
         with pytest.warns(UnsupportedSecretRefWarning, match="tracking_config"):
             add_experiment_tracking(recipe, dummy_tracking, {"token": secret_ref("API_TOKEN")})
 
-    def test_client_side_tracking_specific_clients(self, dummy_tracking):
-        from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
-        from nvflare.apis.job_def import ALL_SITES
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        add_experiment_tracking(
-            recipe,
-            dummy_tracking,
-            {"tracking_uri": "file:///tmp/site-1/mlruns"},
-            client_side=True,
-            server_side=False,
-            clients=["site-1"],
-        )
-
-        receiver = recipe._job._deploy_map["site-1"].app_config.components["client_receiver"]
-        assert receiver.tracking_uri == "file:///tmp/site-1/mlruns"
-        # Local (non-federated) analytics events are configured by default.
-        assert receiver.events == [ANALYTIC_EVENT_TYPE]
-        assert ALL_SITES not in recipe._job._deploy_map
-
-    def test_client_side_tracking_per_site_configs(self, dummy_tracking):
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        # Real recipes have per-site client apps (e.g. from per_site_config) before
-        # tracking is added; targeting only existing sites is enforced.
-        for site in ("site-1", "site-2"):
-            recipe._job.to({"site_arg": site}, site)
-        for site in ("site-1", "site-2"):
-            add_experiment_tracking(
-                recipe,
-                dummy_tracking,
-                {"tracking_uri": f"file:///tmp/{site}/mlruns"},
-                client_side=True,
-                server_side=False,
-                clients=[site],
-            )
-
-        for site in ("site-1", "site-2"):
-            receiver = recipe._job._deploy_map[site].app_config.components["client_receiver"]
-            assert receiver.tracking_uri == f"file:///tmp/{site}/mlruns"
-
-    def test_client_side_tracking_all_clients_by_default(self, dummy_tracking):
-        from nvflare.apis.job_def import ALL_SITES
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        add_experiment_tracking(recipe, dummy_tracking, {"tracking_uri": "u"}, client_side=True, server_side=False)
-
-        receiver = recipe._job._deploy_map[ALL_SITES].app_config.components["client_receiver"]
-        assert receiver.tracking_uri == "u"
-
-    def test_server_side_tracking_unaffected_by_clients_feature(self, dummy_tracking):
+    def test_tracking_adds_receiver_only_to_server(self, dummy_tracking):
         from nvflare.recipe.utils import add_experiment_tracking
 
         recipe = self._make_recipe()
@@ -1008,84 +932,95 @@ class TestAddExperimentTrackingClients:
 
         components = recipe._job._deploy_map["server"].app_config.components
         assert components["receiver"].tracking_uri == "u"
-        # Server receiver keeps federated (default) events.
-        assert not hasattr(components["receiver"], "events")
+        # The receiver keeps its default (federated) events.
+        assert "events" not in vars(components["receiver"])
+        assert set(recipe._job._deploy_map) == {"server"}
 
-    def test_clients_without_client_side_raises(self, dummy_tracking):
-        from nvflare.recipe.utils import add_experiment_tracking
+    @staticmethod
+    def _make_pt_recipe(kind, tmp_path):
+        torch = pytest.importorskip("torch")
+        from nvflare.app_opt.pt.recipes import CyclicRecipe, FedAvgRecipe, SwarmLearningRecipe
 
-        recipe = self._make_recipe()
-        with pytest.raises(ValueError, match="client_side=True"):
-            add_experiment_tracking(recipe, dummy_tracking, {"tracking_uri": "u"}, clients=["site-1"])
-
-    @pytest.mark.parametrize("bad_clients", ["site-1", [1, 2], [None]])
-    def test_clients_must_be_list_of_str(self, dummy_tracking, bad_clients):
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        with pytest.raises(TypeError, match="clients must be a list of str"):
-            add_experiment_tracking(
-                recipe, dummy_tracking, {"tracking_uri": "u"}, client_side=True, clients=bad_clients
-            )
-
-    def test_clients_empty_list_raises(self, dummy_tracking):
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        with pytest.raises(ValueError, match="must not be empty"):
-            add_experiment_tracking(recipe, dummy_tracking, {"tracking_uri": "u"}, client_side=True, clients=[])
-
-    def test_clients_targeting_rejects_unknown_site(self, dummy_tracking):
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        recipe._job.to({"site_arg": 1}, "site-1")
-        recipe._job.to({"site_arg": 2}, "site-2")
-
-        with pytest.raises(ValueError, match="unknown client site"):
-            add_experiment_tracking(
-                recipe,
-                dummy_tracking,
-                {"tracking_uri": "u"},
-                client_side=True,
-                server_side=False,
-                clients=["site-3"],
-            )
-
-    def test_clients_targeting_rejects_all_sites_topology(self, dummy_tracking):
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe()
-        # Default recipe topology: one client app for all clients.
-        recipe._job.to_clients({"executor_standin": True})
-
-        with pytest.raises(ValueError, match="applies to all clients"):
-            add_experiment_tracking(
-                recipe,
-                dummy_tracking,
-                {"tracking_uri": "u"},
-                client_side=True,
-                server_side=False,
-                clients=["site-1"],
-            )
-
-    def test_per_site_client_receiver_survives_export(self, dummy_tracking, tmp_path):
-        from nvflare.recipe.utils import add_experiment_tracking
-
-        recipe = self._make_recipe("test_tracking_export")
-        recipe._job.to_server({"server_arg": True})
-        add_experiment_tracking(
-            recipe,
-            dummy_tracking,
-            {"tracking_uri": "file:///tmp/site-1/mlruns"},
-            client_side=True,
-            server_side=False,
-            clients=["site-1"],
+        script = tmp_path / "client.py"
+        script.write_text("pass\n")
+        recipe_class = {"fedavg": FedAvgRecipe, "cyclic": CyclicRecipe, "swarm": SwarmLearningRecipe}[kind]
+        return recipe_class(
+            name=kind, model=torch.nn.Linear(2, 2), num_rounds=1, min_clients=2, train_script=str(script)
         )
 
-        recipe._job.export_job(str(tmp_path))
-        with open(tmp_path / "test_tracking_export" / "app_site-1" / "config" / "config_fed_client.json") as f:
-            client_cfg = json.load(f)
+    @staticmethod
+    def _export_and_count_converters(recipe, job_dir):
+        """Export the job and count the metric converters in each client app."""
+        recipe.export(str(job_dir))
+        counts = {}
+        for path in job_dir.rglob("config_fed_client.json"):
+            components = json.loads(path.read_text())["components"]
+            counts[path.parent.parent.name] = sum(c["path"].endswith(".ConvertToFedEvent") for c in components)
+        return counts
 
-        entry = next(c for c in client_cfg["components"] if c["id"] == "client_receiver")
-        assert entry["path"].endswith("Namespace")
+    @pytest.mark.parametrize("kind", ["fedavg", "cyclic", "swarm"])
+    def test_tracking_streams_client_metrics_exactly_once(self, dummy_tracking, tmp_path, kind):
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe(kind, tmp_path)
+        add_experiment_tracking(recipe, dummy_tracking)
+
+        # A second converter would record every metric twice, including when the recipe is exported again.
+        assert list(self._export_and_count_converters(recipe, tmp_path / "first").values()) == [1]
+        assert list(self._export_and_count_converters(recipe, tmp_path / "second").values()) == [1]
+
+    def test_no_metric_streaming_when_the_receiver_ignores_client_metrics(self, tmp_path):
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe("cyclic", tmp_path)
+        add_experiment_tracking(recipe, "tensorboard", {"events": ["analytix_log_stats"]})
+
+        assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
+
+    @pytest.mark.parametrize("prefix", ["audit.", ""])
+    def test_tracking_adds_its_converter_next_to_one_with_another_prefix(self, dummy_tracking, tmp_path, prefix):
+        from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe("cyclic", tmp_path)
+        existing = ConvertToFedEvent(["analytix_log_stats"], fed_event_prefix=prefix)
+        recipe._job.to_clients(existing, id="event_to_fed")
+        add_experiment_tracking(recipe, dummy_tracking)
+        recipe.export(str(tmp_path / "first"))
+        recipe.export(str(tmp_path / "second"))
+
+        client_app = next(app for target, app in recipe._job._deploy_map.items() if target != "server")
+        converters = [c for c in client_app.app_config.components.values() if isinstance(c, ConvertToFedEvent)]
+        assert sorted(c.fed_event_prefix for c in converters) == [prefix, "fed."]
+
+    def test_tracking_streams_client_metrics_when_run(self, dummy_tracking, tmp_path):
+        from nvflare.recipe.utils import add_experiment_tracking
+
+        recipe = self._make_pt_recipe("cyclic", tmp_path)
+        add_experiment_tracking(recipe, dummy_tracking)
+        env = MagicMock()
+        env.deploy.return_value = "job-id"
+
+        recipe.run(env)
+
+        job = env.deploy.call_args.args[0]
+        client_apps = [app for target, app in job._deploy_map.items() if target != "server"]
+        assert len(client_apps) == 1
+        assert "event_to_fed" in client_apps[0].app_config.components
+
+    @pytest.mark.parametrize("kind", ["fedavg", "cyclic", "swarm"])
+    def test_no_metric_streaming_without_tracking(self, tmp_path, kind):
+        recipe = self._make_pt_recipe(kind, tmp_path)
+
+        assert list(self._export_and_count_converters(recipe, tmp_path / "job").values()) == [0]
+
+    def test_tracking_covers_sites_configured_afterwards(self, dummy_tracking, tmp_path):
+        from nvflare.recipe.utils import add_experiment_tracking, set_per_site_config
+
+        recipe = self._make_pt_recipe("fedavg", tmp_path)
+        add_experiment_tracking(recipe, dummy_tracking)
+        set_per_site_config(recipe, {"site-1": {"train_args": "--a 1"}, "site-2": {"train_args": "--a 2"}})
+
+        counts = self._export_and_count_converters(recipe, tmp_path / "job")
+
+        assert counts == {"app_site-1": 1, "app_site-2": 1}

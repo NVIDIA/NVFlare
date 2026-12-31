@@ -105,12 +105,10 @@ Add this component to config_fed_client.json:
         "args": {"events_to_convert": ["analytix_log_stats"], "fed_event_prefix": "fed."}
     }
 
-``ClientAPIExecutor`` carries Client API log records in all three execution
-modes. With ``execution_mode="in_process"``, add ``ConvertToFedEvent`` as shown
-above to forward local analytics events to the server. The
-``external_process`` and ``attach`` backends forward the same records as
-federated analytics events directly; they do not require a separate
-``MetricRelay``, metrics ``CellPipe``, or ``ExternalConfigurator``.
+``ClientAPIExecutor`` fires Client API log records as local events in all three
+execution modes, so each mode needs ``ConvertToFedEvent`` to send metrics to the
+server. None of them needs a separate ``MetricRelay``, metrics ``CellPipe``, or
+``ExternalConfigurator``.
 
 
 On the server, configure the experiment tracking system in ``config_fed_server.json`` using one of the following receivers.
@@ -189,11 +187,16 @@ Start the MLflow server with one of the following commands:
   mlflow ui -port 5000
 
 
+.. _streaming_metrics_to_clients:
+
 Streaming metrics to FL clients
 ===============================
 
 If streaming metrics to the FL server isn't preferred due to privacy or other concerns, users can alternatively stream metrics to the FL client.
 In such cases, there's no need to add the ``ConvertToFedEvent`` component on the client side.
+Recipes add it only when you call ``add_experiment_tracking()``. The exceptions are the histogram-based XGBoost recipes,
+which always record metrics on the server. For those, remove ``event_to_fed`` from the exported client configuration.
+Metrics returned in ``FLModel.metrics`` are part of the training result and always go to the server.
 Additionally, since we're not streaming to the server side, there's no requirement to configure receivers in the server configuration.
 
 Instead to receive records on the client side, configure the metrics receiver in the client configuration instead of the server configuration.
@@ -210,7 +213,5 @@ For example, in the TensorBoard configuration, add this component to ``config_fe
 
 Note that the ``events`` argument is ``analytix_log_stats``, not ``fed.analytix_log_stats``, indicating that this is a local event.
 
-``ClientAPIExecutor(execution_mode="in_process")`` emits local
-``analytix_log_stats`` events, so the client-side receiver can consume them
-directly. Out-of-process backends emit federated analytics events for server-side
-receivers instead.
+``ClientAPIExecutor`` emits local ``analytix_log_stats`` events in every
+execution mode, so the client-side receiver can consume them directly.

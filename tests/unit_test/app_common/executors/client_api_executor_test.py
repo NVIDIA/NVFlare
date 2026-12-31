@@ -40,12 +40,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.decomposers import common_decomposers
 from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
-from nvflare.app_common.executors.client_api_executor import (
-    ALL_EXECUTION_MODES,
-    FED_ANALYTIC_EVENT_TYPE,
-    ClientAPIExecutor,
-    ExecutionMode,
-)
+from nvflare.app_common.executors.client_api_executor import ALL_EXECUTION_MODES, ClientAPIExecutor, ExecutionMode
 from nvflare.client.config import ExchangeFormat, TransferType
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.fobs import FOBSContextKey, dots
@@ -856,9 +851,8 @@ class TestBackendPlumbing:
 class TestAnalyticsOwnership:
     """fire_log_analytics is the executor-owned LOG-to-analytics conversion surface."""
 
-    def _fire(self, fire_fed_event: bool):
+    def test_fires_local_analytics_event(self):
         executor = ClientAPIExecutor(execution_mode="in_process")
-        executor.set_analytics_fire_fed_event(fire_fed_event)
         engine = Mock()
         scopes = []
         engine.fire_event.side_effect = lambda event_type, ctx: scopes.append(
@@ -867,22 +861,8 @@ class TestAnalyticsOwnership:
         fl_ctx = _make_fl_ctx(engine)
         dxo = create_analytic_dxo(tag="loss", value=0.1, data_type=AnalyticsDataType.SCALAR)
         executor.fire_log_analytics(fl_ctx, dxo)
-        return scopes
-
-    def test_default_path_fires_local_analytics_event(self):
-        # Default: local un-prefixed event; ConvertToFedEvent (added by BaseFedJob) is
-        # responsible for re-firing it as "fed.analytix_log_stats".
-        scopes = self._fire(fire_fed_event=False)
+        # Only a ConvertToFedEvent component may send the metric to the server.
         assert scopes == [(ANALYTIC_EVENT_TYPE, EventScope.LOCAL)]
-
-    def test_fed_path_fires_federation_scoped_event(self):
-        # The fed path must fire the already-"fed."-prefixed event name so it lands on the same
-        # server-side event used by Client API and Flower integrations
-        # ("fed.analytix_log_stats"); firing the un-prefixed name federation-scoped would miss every
-        # consumer listening on "fed.analytix_log_stats".
-        assert FED_ANALYTIC_EVENT_TYPE == "fed.analytix_log_stats"
-        scopes = self._fire(fire_fed_event=True)
-        assert scopes == [(FED_ANALYTIC_EVENT_TYPE, EventScope.FEDERATION)]
 
 
 class TestSurfaceFreeze:

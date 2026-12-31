@@ -58,9 +58,6 @@ class ClientAPIBackendContext:
 
     - call ``executor.fire_log_analytics(fl_ctx, dxo)`` for every trainer LOG message (the single
       LOG-to-analytics ownership point; see design "Configuration Surface"), and
-    - select the federation-scoped analytics path when appropriate by calling
-      ``executor.set_analytics_fire_fed_event(True)`` in ``initialize()`` (Cell backends do this
-      when no ConvertToFedEvent widget is configured), and
     - use the executor's FLComponent logging helpers.
     """
 
