@@ -116,6 +116,19 @@ class ClientAPIBackendContext:
             },
         }
 
+    def set_result_round(self, task_name: str, request: Shareable, result: Shareable) -> None:
+        """Return the requested round on the result for workflow bookkeeping.
+
+        An evaluation result keeps a round the trainer set explicitly, so the server
+        can reject metrics that were computed on another round's model.
+        """
+        current_round = request.get_header(AppConstants.CURRENT_ROUND)
+        if current_round is None:
+            return
+        if task_name == self.evaluate_task_name and result.get_header(AppConstants.CURRENT_ROUND) is not None:
+            return
+        result.set_header(AppConstants.CURRENT_ROUND, current_round)
+
 
 class ClientAPIBackendSpec(ABC):
     """The narrow lifecycle contract that ClientAPIExecutor drives on its backend.

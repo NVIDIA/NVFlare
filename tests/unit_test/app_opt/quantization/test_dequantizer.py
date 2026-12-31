@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import unittest
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import torch
@@ -440,6 +441,53 @@ class TestModelDequantizer(unittest.TestCase):
         self.assertEqual(q_pt["bn.num_batches_tracked"].dtype, torch.int64)
         deq_pt = self.dequantizer.dequantization(q_pt, state_pt, "int4", dt_pt, self.fl_ctx)
         self.assertTrue(torch.equal(deq_pt["bn.num_batches_tracked"], pt_params["bn.num_batches_tracked"]))
+
+    def test_roundtrip_keeps_zero_dimensional_counter(self):
+        """Test every mode returns a 0-d counter (e.g. num_batches_tracked) with its value, type and shape."""
+        counter = np.array(70001, dtype=np.int64)
+        # NumPy aggregation returns the counter as this scalar.
+        aggregated_counter = np.float64(70001.0)
+
+        for quantization_type in ("float16", "blockwise8", "float4", "normfloat4", "adaquant", "int4"):
+            for value in (counter, torch.as_tensor(counter), aggregated_counter):
+                with self.subTest(quantization_type=quantization_type, value_type=type(value)):
+                    quantized, quant_state, source_datatype = ModelQuantizer(quantization_type).quantization(
+                        {"bn.num_batches_tracked": value}, self.fl_ctx
+                    )
+                    restored = self.dequantizer.dequantization(
+                        quantized, quant_state, quantization_type, source_datatype, self.fl_ctx
+                    )["bn.num_batches_tracked"]
+                    self.assertEqual(restored.dtype, value.dtype)
+                    self.assertEqual(restored.shape, ())
+                    self.assertEqual(restored.item(), value.item())
+
+    def test_bitsandbytes_modes_encode_zero_dimensional_float(self):
+        """Test a 0-d float is sent with its quantization state, which released dequantizers always read."""
+        state = MagicMock(absmax=torch.ones(1), code=torch.ones(256))
+        state.as_dict.return_value = {"absmax": state.absmax, "quant_map": torch.ones(16)}
+        encode = MagicMock(return_value=(torch.zeros(1, dtype=torch.uint8), state))
+        module = "nvflare.app_opt.pt.quantization.quantizer"
+
+        # bitsandbytes needs a GPU, so only the call to it is replaced.
+        with (
+            patch.object(torch.Tensor, "cuda", lambda tensor: tensor),
+            patch(f"{module}.quantize_blockwise", encode),
+            patch(f"{module}.quantize_4bit", encode),
+        ):
+            for quantization_type in ("blockwise8", "float4", "normfloat4"):
+                for value in (np.array(2.6592, dtype=np.float32), torch.tensor(2.6592)):
+                    with self.subTest(quantization_type=quantization_type, value_type=type(value)):
+                        _, quant_state, _ = ModelQuantizer(quantization_type).quantization(
+                            {"logit_scale": value}, self.fl_ctx
+                        )
+                        self.assertIn("absmax", quant_state["logit_scale"])
+
+    def test_float16_dequantizer_rejects_unencoded_zero_dimensional_float(self):
+        """Test the 0-d pass-through does not accept a type that the quantizer always encodes."""
+        with self.assertRaisesRegex(ValueError, "Expected float16 encoded values"):
+            self.dequantizer.dequantization(
+                {"scale": np.array(1.0, dtype=np.float32)}, {"scale": {}}, "float16", {"scale": "float32"}, self.fl_ctx
+            )
 
     def test_int4_decoder_validates_scale_count_before_multiply(self):
         """Verify decoder rejects mismatched scale counts before broadcasting/multiplying."""

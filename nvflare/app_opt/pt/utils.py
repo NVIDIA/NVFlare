@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
@@ -22,6 +23,21 @@ import torch.nn as nn
 
 from nvflare.fuel.utils.log_utils import get_module_logger
 from nvflare.security.logging import secure_format_exception
+
+
+@contextmanager
+def evaluation_mode(model: nn.Module):
+    """Temporarily switch to evaluation mode, then restore each module's previous mode."""
+    # train() recurses into children. Revisit shared layers after each parent that can change their mode.
+    original_modes = [(module, module.training) for _, module in model.named_modules(remove_duplicate=False)]
+    try:
+        model.eval()
+        yield
+    finally:
+        # Use train() so adapters that merge weights in eval mode can undo the merge.
+        for module, was_training in original_modes:
+            if module.training != was_training:
+                module.train(was_training)
 
 
 @dataclass(frozen=True)

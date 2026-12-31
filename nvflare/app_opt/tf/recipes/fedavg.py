@@ -41,6 +41,9 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
     - Script runners for client-side training execution
 
     Args:
+        evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
+            Clients must handle evaluation-only tasks and return metrics only.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - tf.keras.Model instance
@@ -139,6 +142,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         server_memory_gc_rounds: int = 0,
         sampling_seed: Optional[int] = None,
         client_memory_gc_rounds: int = 0,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         # Call the unified FedAvgRecipe with TensorFlow-specific settings
         super().__init__(
@@ -169,6 +174,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             sampling_seed=sampling_seed,
             client_memory_gc_rounds=client_memory_gc_rounds,
             cuda_empty_cache=False,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
         )
 
     def _setup_model_and_persistor(self, job) -> str:

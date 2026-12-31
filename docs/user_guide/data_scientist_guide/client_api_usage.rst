@@ -132,6 +132,9 @@ Below is a table overview of key Client APIs.
    * - receive
      - Receives model from NVFlare side.
      - :func:`receive<nvflare.client.api.receive>`
+   * - broadcast_model
+     - Synchronizes replicated PyTorch weights across ranks at one site.
+     - :func:`broadcast_model<nvflare.client.api.broadcast_model>`
    * - send
      - Sends the model to NVFlare side.
      - :func:`send<nvflare.client.api.send>`
@@ -168,6 +171,45 @@ Below is a table overview of key Client APIs.
      - Patches the PyTorch Lightning Trainer for usage with FLARE.
      - :func:`patch<nvflare.app_opt.lightning.api.patch>`
 
+PyTorch DDP weight synchronization
+----------------------------------
+
+For a PyTorch client with one model replica per process, construct
+``DistributedDataParallel`` (DDP) once. DDP synchronizes gradients during
+training. When a new global model arrives, rank 0 also needs to share its
+weights with the other ranks at the site. Call ``broadcast_model`` on every
+rank at the same point between rounds.
+
+.. code-block:: python
+
+    import torch.distributed as dist
+    import nvflare.client as flare
+
+    # Inside a round, after all ranks have agreed to continue.
+    params = flare.receive().params if dist.get_rank() == 0 else None
+    flare.broadcast_model(ddp_model, params=params)
+
+Rank 0 loads the full state dict using the underlying module's keys, without a
+``module.`` prefix. If the source has already loaded the model, all ranks can
+call ``flare.broadcast_model(ddp_model)`` instead. The default source is global
+rank 0. Use the same ``src`` on every rank in the DDP group. An unwrapped
+module uses the default process group.
+
+Parameters and persistent buffers go directly into each replica's existing
+storage. Optimizer state, task metadata and round control stay with the
+training script. Only rank 0 calls ``flare.is_running()``, ``flare.receive()``
+and ``flare.send()``. See the
+:github_nvflare_link:`PyTorch DDP example <examples/advanced/multi-gpu/pt/client.py>`
+for the complete loop.
+
+Use matching, contiguous replicas with Gloo on CPU or NCCL on CUDA. Set the
+current CUDA device on each rank before initializing NCCL. The helper checks
+the source model's device against the process group's configured backends,
+including default and combined groups. Nonpersistent TorchMetrics counters
+stay local. Metrics with persistent state, sharded models and
+custom state loaders or load hooks are unsupported. If loading or validating
+the state fails, all participating ranks raise before broadcasting weights.
+
 Lightning step-level sync
 -------------------------
 
@@ -197,6 +239,46 @@ so the fit-per-round loop, which validates each received global model before tra
     # One fit() for all rounds (step mode)
     flare.patch(trainer, sync_every_n_steps=10)
     trainer.fit(model, datamodule=dm)  # in-fit validation scores the site's local weights
+
+If Lightning skips the training loop entirely, the patched ``fit()`` raises ``RuntimeError`` after
+Lightning finishes cleanup in both modes. Installing ``FLCallback`` directly raises the error in
+``on_fit_end``, which can interrupt later teardown hooks. Use ``flare.patch(trainer)`` when your
+module relies on those hooks to release resources.
+Check for an empty training DataLoader or ``limit_train_batches=0`` before retrying. In fit-per-round
+mode, also check that ``max_steps`` and ``max_epochs`` allow another round. A skipped fit sends no
+result, so retrying it unchanged inside ``while flare.is_running()`` cannot advance the round.
+
+In step mode, NVFlare lifts any ``max_steps`` or ``max_epochs`` limit the trainer has already
+reached at ``on_fit_start``. This includes zero limits and limits reached in an earlier fit.
+
+.. note::
+
+   When you resume on a fresh trainer with ``trainer.fit(model, ckpt_path=...)``, Lightning
+   restores the saved step and epoch counts **after** ``on_fit_start``. If either count reaches
+   its limit, Lightning can skip training and the patched ``fit()`` raises ``RuntimeError``
+   before exchanging a model. Set ``max_steps`` and ``max_epochs`` above the corresponding
+   saved counts, or use ``max_steps=-1, max_epochs=-1`` to disable both limits.
+
+If an iterable loader has no known length and there is no epoch limit, an empty epoch causes
+``fit()`` to raise after cleanup. With ``reload_dataloaders_every_n_epochs=N`` set to a positive
+value, NVFlare first allows up to ``N`` more epochs for a scheduled reload to supply data.
+For example, with ``N=1``, a second loader that supplies batches lets the same round continue.
+If it is also empty, the fit fails without sending an update for the pending round. This applies
+even when ``training_step`` fetches its own batches from ``dataloader_iter``.
+
+For a retry after an empty attempt, NVFlare restores Lightning's epoch counters so the attempt
+does not shift an epoch-based learning-rate schedule. Correct the loader before retrying.
+
+* **Fit per round** allows a retry if the current round completed no batches and took no optimizer
+  steps. The default ``restore_state=True`` preserves optimizer and scheduler state from prior rounds.
+* **Step sync** allows a retry only if the entire ``fit()`` completed no batches and took no optimizer
+  steps. Even if the loader ran out between rounds, another ``fit()`` would reset the optimizer and
+  scheduler after the previous round.
+
+After progress in the failed fit, the callback blocks another ``fit()``. Restart the client with a
+fresh trainer and callback using the state from the last completed round, or the initial state if
+the first round failed. Lightning's ``ddp_spawn`` strategy requires a new trainer even after an
+empty fit because it permits only one ``fit()`` per trainer.
 
 The two kinds of validation differ:
 
@@ -292,8 +374,8 @@ ranks, since only rank 0 can call ``is_evaluate()``:
             break
         trainer.validate(model, datamodule=dm)
 
-The server's ``num_rounds`` decides how long training runs: step mode lifts the trainer's ``max_epochs``
-and ``max_steps``, so epochs keep cycling the data until the server stops sending training tasks. A site
+Once training starts, the server's ``num_rounds`` decides how long training runs. Step mode lifts the
+remaining trainer limits, so epochs keep cycling the data until the server stops sending training tasks. A site
 that stops on its own (``EarlyStopping``, ``max_time``) sends its open round and leaves without answering
 later rounds. When the FedAvg server sends it a task again, that task fails and the job aborts, because the
 round can no longer reach ``min_clients`` responses. ``min_clients`` is also the number of sites sampled

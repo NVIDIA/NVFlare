@@ -24,7 +24,7 @@ from sklearn.preprocessing import StandardScaler
 
 
 def main():
-    output = Path("/tmp/flare/dataset/heart_disease_data")
+    output = Path("/tmp/nvflare/dataset/heart_disease_data")
     output.mkdir(parents=True, exist_ok=True)
     hospitals = ["cleveland", "hungarian", "switzerland", "va"]
     for site, hospital in enumerate(hospitals, 1):

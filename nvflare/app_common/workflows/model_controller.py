@@ -17,7 +17,9 @@ from typing import Callable, List, Union
 
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.app_common.workflows.base_model_controller import BaseModelController
+from nvflare.app_common.workflows.final_model_evaluation import broadcast_final_model, validate_final_evaluation_options
 
 
 class ModelController(BaseModelController, ABC):
@@ -25,14 +27,39 @@ class ModelController(BaseModelController, ABC):
         self,
         *args,
         persistor_id: str = AppConstants.DEFAULT_PERSISTOR_ID,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
         **kwargs,
     ):
         """Model Controller API for FLModel-based Controller.
 
         Args:
             persistor_id (str, optional): ID of the persistor component. Defaults to AppConstants.DEFAULT_PERSISTOR_ID ("persistor").
+            evaluate_final_model: Enable a validation-only broadcast after the last training update.
+            final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         """
         super().__init__(*args, persistor_id, **kwargs)
+        validate_final_evaluation_options(evaluate_final_model, final_evaluation_timeout)
+        self.evaluate_final_model = evaluate_final_model
+        self.final_evaluation_timeout = final_evaluation_timeout
+
+    def evaluate_final_global_model(self, model: FLModel, clients: List[str]) -> None:
+        """Call once after training with the updated model and the last round's targets.
+
+        Only the weights and round headers go to clients. Training metrics and
+        algorithm-specific state such as SCAFFOLD controls stay on the server.
+        """
+        if not self.evaluate_final_model or self.abort_signal.triggered:
+            return
+
+        # Optimizers can replace params without refreshing the learnable used by best-model persistors.
+        self.fl_ctx.set_prop(
+            AppConstants.GLOBAL_MODEL, FLModelUtils.to_model_learnable(model), private=True, sticky=True
+        )
+        request = FLModel(params=model.params, start_round=model.start_round, total_rounds=model.total_rounds)
+        broadcast_final_model(
+            self, FLModelUtils.to_shareable(request), clients, model.current_round + 1, self.fl_ctx, self.abort_signal
+        )
 
     @abstractmethod
     def run(self):

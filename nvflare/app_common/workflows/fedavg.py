@@ -114,6 +114,9 @@ class FedAvg(BaseFedAvg):
             instead of deserializing all client models into memory. Built-in aggregation may hold
             two model-sized totals plus temporary tensors while staging an update. With a custom aggregator, lazy refs are
             passed through directly and must be handled by that aggregator. Defaults to False.
+        evaluate_final_model: Broadcast the final aggregate for evaluation only and consider it for best-model
+            selection. Clients must handle validation tasks and return metrics only. Defaults to False.
+        final_evaluation_timeout: Positive timeout in seconds for the final validation task. Defaults to 6000.
         fedprox_mu (float or None, optional): Positive FedProx proximal coefficient sent to
             compatible clients. ``None`` or ``0.0`` disables FedProx. Defaults to None.
     """
@@ -218,6 +221,8 @@ class FedAvg(BaseFedAvg):
             model.start_round = self.start_round
             model.total_rounds = self.num_rounds
 
+            has_aggregate = False
+            clients = []
             for self.current_round in range(self.start_round, self.start_round + self.num_rounds):
                 self.info(center_message(message=f"Round {self.current_round} started.", boarder_str="-"))
 
@@ -324,6 +329,7 @@ class FedAvg(BaseFedAvg):
                     continue
 
                 model = self.update_model(model, aggregate_results)
+                has_aggregate = True
 
                 # Early stopping: check if current model is better
                 if self.stop_condition:
@@ -354,6 +360,8 @@ class FedAvg(BaseFedAvg):
                     f"Best-model selection produced no checkpoint: no finite value of '{self.stop_condition[0]}' "
                     "was received."
                 )
+            if has_aggregate:
+                self.evaluate_final_global_model(model, clients)
             self.info(center_message("Finished FedAvg."))
         finally:
             cleanup_tensor_disk_offload(engine=getattr(self, "engine", None), context=disk_offload_context)

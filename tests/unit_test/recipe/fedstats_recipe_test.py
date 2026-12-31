@@ -12,11 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
 
 from nvflare.app_common.abstract.statistics_spec import Statistics
+from nvflare.app_common.executors.statistics.statistics_executor import StatisticsExecutor
+from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.fuel.utils.secret_utils import PotentialSecretWarning, UnsupportedSecretRefWarning
 from nvflare.recipe import secret_ref
 from nvflare.recipe.fedstats import FedStatsRecipe
@@ -30,14 +33,33 @@ class SampleStatistics(Statistics):
         return 0
 
 
-def _recipe(generator):
+def _recipe(generator, **kwargs):
     return FedStatsRecipe(
         name="stats",
         stats_output_path="stats.json",
         sites=["site-1", "site-2"],
         statistic_configs={"count": {}},
         stats_generator=generator,
+        **kwargs,
     )
+
+
+@pytest.mark.parametrize("options, expected", [({}, 4), ({"precision": 0}, 0), ({"precision": 6}, 6)])
+def test_fedstats_exports_same_precision_for_server_and_every_client(tmp_path, options, expected):
+    _recipe(SampleStatistics(), **options)._job.export_job(str(tmp_path))
+    server = tmp_path / "stats/app_server/config/config_fed_server.json"
+    workflow = json.loads(server.read_text())["workflows"][0]
+    assert StatisticsController(**workflow["args"]).precision == expected
+    for site in ("site-1", "site-2"):
+        client = tmp_path / f"stats/app_{site}/config/config_fed_client.json"
+        executor = json.loads(client.read_text())["executors"][0]["executor"]
+        assert StatisticsExecutor(**executor["args"]).precision == expected
+
+
+@pytest.mark.parametrize("precision, error", [(-1, ValueError), (1.5, TypeError), (True, TypeError)])
+def test_fedstats_rejects_invalid_precision(precision, error):
+    with pytest.raises(error, match="precision must"):
+        _recipe(SampleStatistics(), precision=precision)
 
 
 @pytest.mark.parametrize(

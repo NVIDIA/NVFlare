@@ -9,9 +9,12 @@ NVIDIA FLARE will provide built-in federated statistics operators (controllers a
 
 At each client site, we could have one or more datasets (such as "train" and "test" datasets); each dataset may have many features. For each feature in the dataset, we will calculate the statistics and then combine them to produce global statistics for all the numeric features. The output would be complete statistics for all datasets in clients and global.
 
-The statistics here are commonly used statistics: count, sum, mean, std_dev and histogram for the numerical features. The max, min are not included as it might violate the client's data privacy. Median is not included due to the complexity of the algorithms. If the statistics sum and count are selected, the mean will be calculated with count and sum.
+For numerical features, FedStats computes counts, sums, means, standard
+deviations and histograms. When you select both sum and count, FedStats
+uses them to calculate the mean. The site's privacy policy applies to
+reported bounds such as ``min`` and ``max``.
 
-A client will only need to implement the selected methods of the :class:`Statistics<nvflare.app_common.abstract.statistic_spec.Statistics>` class from statistics_spec.
+Each client implements the selected methods of :class:`~nvflare.app_common.abstract.statistics_spec.Statistics`.
 
 The result will be statistics for all features of all datasets at all sites as well as global aggregates. The result should be visualized via the visualization utility in the notebook.
 
@@ -21,12 +24,66 @@ Assumptions
 Assume that clients will provide the following:
 
 * target statistics such as count, histogram only
-* local statistics for the target statistics (by implementing the `statistic_spec`)
+* local values for the requested statistics
 * data sets and dataset features (feature name, data type)
 
 .. note::
 
     Count is always required as we use count to enforce data privacy policy. We only support numerical features, not categorical features. The client can return all types of features but the non-numerical features will be removed.
+
+Report precision
+----------------
+
+Set ``precision`` once on ``FedStatsRecipe`` or ``StatsJob`` to configure the server
+controller and every client executor. The default is four decimal places.
+For example, ``precision=2`` reports a mean of ``1.23456`` as ``1.23``.
+Use ``precision=0`` for whole numbers. If you write job JSON by hand, set
+the same ``precision`` in the controller and executor ``args``.
+
+Clients round site means and quantiles. The server calculates global means
+from sums and counts and global quantiles from the original digests.
+Clients send standard deviations at full precision because hierarchical
+variance uses their squares. The server rounds these values in the report.
+Use site privacy filters to control which statistics leave a site.
+
+Histogram edges
+---------------
+
+The controller sends the bin count and the configured or estimated global range.
+For a finite range, the executor and server use the same function to compute the
+float64 bin edges. To receive the executor's array, add the optional keyword
+``*, bin_edges=None`` to your generator's
+:meth:`~nvflare.app_common.abstract.statistics_spec.Statistics.histogram` method.
+Use ``np.histogram(values, bins=bin_edges)`` for each batch so that the sample
+dtype cannot change the boundaries.
+
+Existing five-argument implementations still receive the bin count and range.
+When calling a generator directly, you can compute the same array with
+:func:`~nvflare.app_common.statistics.statistics_config_utils.get_histogram_edges`.
+The standard controller checks the returned boundaries against the requested
+grid before adding counts. The hierarchical controller checks that the sites'
+grids agree with each other.
+
+The DataFrame generator skips NaNs in counts and histograms. The default
+minimum-count filter withholds the histogram for an all-NaN feature at
+that site. Both controllers ignore NaN bounds when estimating the range,
+regardless of site order. If all sites report only NaNs, there are no
+estimated bins.
+
+If a feature can contain infinities, configure a finite range that covers
+its finite samples. The DataFrame generator counts negative infinity in
+the first bin and positive infinity in the last, extending the corresponding
+outer edges. With one bin, both signs contribute to that bin. The default
+privacy filter requires finite bounds. The bundled image generators exclude nonfinite pixels
+when counting over a finite range.
+
+Clients count samples and send histogram edges at full precision. The server
+validates and aggregates the histograms before applying report precision.
+For each feature, it rounds edges together across all datasets, sites and
+aggregation levels, including Global. If rounding would collapse a bin or
+close a gap anywhere, all histograms for that feature keep their original
+edges. To reproduce the counts, use the original counting edges. A rounded
+boundary can move a nearby value into the adjacent bin.
 
 Examples
 --------
@@ -40,7 +97,15 @@ The first example is to calculate the statistics for tabular data. The data can 
 
 **Data frame statistics**
 
-The result will be saved to the job workspace in json format, which can be loaded in a Pandas DataFrame. In the jupyter notebook, you can visualize the results with the provided visualization utility. For an example, this table shows the statistics for a particular feature "Age" on each site and each dataset.
+The job saves a JSON report in its workspace. Finite values and counts are
+JSON numbers. JSON has no numeric literals for nonfinite values, so
+``JsonStatsFileWriter`` writes them as the strings ``"-Infinity"``, ``"Infinity"``
+and ``"NaN"``. This preserves the sign of an infinite histogram boundary.
+The visualization utility reads these strings and older reports with numeric
+infinities. In Python, use ``float(value)`` on a numeric field to read either form.
+
+The notebook uses the visualization utility to display a pandas DataFrame.
+This table shows the statistics for the "Age" feature at each site and in each dataset.
 
 .. image:: ../resources/stats_df.png
     :height: 300px
@@ -165,6 +230,24 @@ zero at the default four decimal places. Coarser rounding can remove the offset.
 A nonfinite minimum or maximum blocks the result. This adjustment alone provides no
 formal differential privacy guarantee.
 
+Explicit ``min`` and ``max`` requests use the same first-round bounds as the
+histogram. A configured histogram ``range`` supplies those bounds regardless
+of configuration order. Otherwise, the DataFrame generator estimates
+them from finite samples. When no finite estimate exists, the site logs
+and omits the missing bound. The sum still uses the original data.
+
+For nullable floating-point columns, both missing values and arithmetic
+NaNs are excluded from the minimum-count check and the histogram.
+Infinities still count toward the threshold.
+
+The standard controller shares a feature's range across datasets. The
+hierarchical controller estimates each dataset's range separately.
+Even a site without a local estimate can count infinities in the first
+and last bins if another site supplies a range. Without a finite range,
+the histogram has no bins. Set a finite ``range`` to count a feature
+containing only infinities. The histogram uses the configured range
+even when the privacy filter adds noise to the reported bounds.
+
 The absolute offset can dominate a narrow feature range. For example, if values
 span ``[0, 2e-6]``, noise levels of 0.1 to 0.3 move the minimum to between
 ``-0.0013`` and ``-0.0011``. With ten equal-width bins, all values then fall
@@ -193,7 +276,7 @@ Federated statistics includes numerical statistics measures for:
 * histogram
 * quantile
 
-We did not include min, max value to avoid data privacy concerns.
+If you explicitly request ``min`` or ``max``, the report uses the available bounds described under **AddNoiseToMinMax**.
 
 Quantiles
 ~~~~~~~~~

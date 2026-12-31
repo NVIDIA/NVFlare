@@ -20,7 +20,7 @@ setup, prompt, and validation instructions.
 
 ## Try an example
 
-1. Use the NVFLARE 2.10 environment from the course setup.
+1. Use the NVFLARE 2.10 environment from the course setup. Install Node.js 22.20.0 or later with npm and `npx` for the skill setup commands.
    - **Git checkout** — Follow the [one-time skill setup](../../../../../hello-world/agent-skills/README.md#one-time-setup)
      at the repository root.
    - **Source ZIP** — Run the following command in each example directory
