@@ -72,6 +72,8 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             PyTorch persistence. A supplied PTFileModelPersistor with allow_numpy_conversion=True
             selects NumPy when the format is omitted. Other custom persistors retain the NumPy
             fallback. An explicit format takes precedence. All sites must use the same format.
+            For NumPy exchange with NumPy or TensorFlow trainers, configure NumPy on the
+            recipe and enable conversion on a supplied PTFileModelPersistor.
             For ``framework="raw"``, set the format on the recipe. Explicit settings at every
             site also work if they match the recipe and persistor. RAW scripts receive the
             initial weights unchanged and must return updates in the same format.
@@ -306,31 +308,50 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
                 "All sites must use the same server_expected_format so the server can average their updates. "
                 f"Got {names}. Set a common format on the recipe and remove conflicting site overrides."
             )
-        if any(site.get("framework") == FrameworkType.RAW for site in config.values()):
-            self._validate_raw_format(config, next(iter(formats)))
+        self._validate_initial_format(config, next(iter(formats)))
         super()._apply_per_site_config(config)
 
-    def _validate_raw_format(self, config, site_format):
+    def _validate_initial_format(self, config, site_format):
         from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
         # The server persistor is built before site overrides. RAW bypasses conversion in both directions.
-        if site_format != self.server_expected_format or (
-            not self._server_format_explicit
-            and any(site.get("server_expected_format") is None for site in config.values())
+        frameworks = {site.get("framework") for site in config.values()}
+        raw = FrameworkType.RAW in frameworks
+        if raw and (
+            site_format != self.server_expected_format
+            or (
+                not self._server_format_explicit
+                and any(site.get("server_expected_format") is None for site in config.values())
+            )
         ):
             raise ValueError(
                 'With framework="raw", set an explicit server_expected_format on the recipe and remove conflicting '
                 "site overrides. RAW scripts receive the initial weights unchanged and must return the same format."
             )
-        if isinstance(self.model_persistor, PTFileModelPersistor) and site_format != ExchangeFormat.RAW:
+        if site_format == ExchangeFormat.RAW:
+            return
+
+        initial_format = self.server_expected_format
+        if isinstance(self.model_persistor, PTFileModelPersistor):
             initial_format = (
                 ExchangeFormat.NUMPY if self.model_persistor.allow_numpy_conversion else ExchangeFormat.PYTORCH
             )
-            if site_format != initial_format:
-                raise ValueError(
-                    'With framework="raw", the supplied PTFileModelPersistor must match server_expected_format. '
-                    f"Check allow_numpy_conversion. The persistor loads {initial_format.value} weights."
-                )
+        if site_format == initial_format:
+            return
+        if raw:
+            raise ValueError(
+                'With framework="raw", the supplied PTFileModelPersistor must match server_expected_format. '
+                f"Check allow_numpy_conversion. The persistor loads {initial_format.value} weights."
+            )
+        # Neither NumPy pass-through nor the Keras layer adapter converts incoming tensors to arrays.
+        if site_format == ExchangeFormat.NUMPY and frameworks.intersection(
+            {FrameworkType.NUMPY, FrameworkType.TENSORFLOW}
+        ):
+            raise ValueError(
+                "NumPy exchange with a NumPy or TensorFlow trainer requires array weights. "
+                "Set server_expected_format=ExchangeFormat.NUMPY on the recipe and "
+                "allow_numpy_conversion=True on a supplied PTFileModelPersistor."
+            )
 
     def _create_client_runner(self, site_config):
         if self.enable_disk_aggregation:

@@ -1742,11 +1742,41 @@ def test_raw_trainer_can_inherit_an_explicit_recipe_format(tmp_path, server_form
         assert get_client_executor(recipe, site)._server_expected_format == server_format
 
 
-@pytest.mark.parametrize("server_format", [ExchangeFormat.RAW, ExchangeFormat.NUMPY])
-def test_sites_can_share_a_server_format_across_trainers(tmp_path, server_format):
+@pytest.mark.parametrize("framework", ["numpy", "tensorflow"])
+@pytest.mark.parametrize("supplied_persistor", [False, True])
+def test_array_trainer_rejects_numpy_declarations_with_tensor_weights(tmp_path, framework, supplied_persistor):
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
     script = tmp_path / "train.py"
     script.touch()
-    recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=2, train_script=str(script))
+    model = nn.Linear(2, 1)
+    if supplied_persistor:
+        recipe = FedAvgRecipe(
+            model_persistor=PTFileModelPersistor(model=model),
+            server_expected_format=ExchangeFormat.NUMPY,
+            min_clients=2,
+            train_script=str(script),
+        )
+    else:
+        recipe = FedAvgRecipe(model=model, min_clients=2, train_script=str(script))
+    config = {
+        "site-1": {"framework": framework, "server_expected_format": "numpy"},
+        "site-2": {"server_expected_format": ExchangeFormat.NUMPY},
+    }
+    with pytest.raises(ValueError, match="NumPy.*server_expected_format.*recipe"):
+        set_per_site_config(recipe, config)
+    assert recipe.configured_sites() == []
+
+
+@pytest.mark.parametrize("server_format", [ExchangeFormat.RAW, ExchangeFormat.NUMPY])
+def test_sites_can_share_a_server_format_across_trainers(tmp_path, server_format):
+    from nvflare.apis.fl_context import FLContext
+
+    script = tmp_path / "train.py"
+    script.touch()
+    recipe = FedAvgRecipe(
+        model=nn.Linear(2, 1), min_clients=2, train_script=str(script), server_expected_format=server_format
+    )
     set_per_site_config(
         recipe,
         {
@@ -1755,6 +1785,10 @@ def test_sites_can_share_a_server_format_across_trainers(tmp_path, server_format
         },
     )
     recipe._ensure_client_apps_prepared()
+    if server_format == ExchangeFormat.NUMPY:
+        persistor = get_server_component(recipe, recipe._job.comp_ids["persistor_id"])
+        weights = persistor.load_model(FLContext())["weights"]
+        assert isinstance(weights["weight"], np.ndarray)
     for site, native in [("site-1", ExchangeFormat.PYTORCH), ("site-2", ExchangeFormat.NUMPY)]:
         executor = get_client_executor(recipe, site)
         assert executor._params_exchange_format == native

@@ -477,6 +477,11 @@ For NVFlare 2.9, the public Recipe configuration surface also includes:
    configured site.
 
    PyTorch FedAvg and FedProx require one common ``server_expected_format``.
+   For NumPy exchange with NumPy or TensorFlow trainers, set
+   ``server_expected_format=ExchangeFormat.NUMPY`` on the recipe and enable
+   ``allow_numpy_conversion`` on a supplied ``PTFileModelPersistor``. Site
+   overrides cannot change the initial weights loaded by the server.
+
    If any site sets ``framework="raw"``, specify the format on the recipe.
    Explicit settings at every site are valid only when they match the recipe
    and its persistor. RAW scripts receive the initial weights unchanged and
