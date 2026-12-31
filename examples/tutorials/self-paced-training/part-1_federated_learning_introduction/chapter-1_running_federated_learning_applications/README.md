@@ -107,8 +107,6 @@ Most examples use distinct recipe names and workspaces under `/tmp/nvflare/simul
 
 Both tracking labs run 20 rounds to provide 20 points per metric per site. Each notebook starts its UI directly and provides a browser link; stop the UI with the notebook's Stop/Interrupt button when finished. By default, MLflow stores the latest run in `code/simulation/chapter1-mlflow/server/simulate_job/mlflow.db` under the MLflow lesson. If you set `NVFLARE_SIMULATOR_WORKSPACE_ROOT`, that path replaces `code/simulation`.
 
-## Completion and remaining edition work
+## Completion
 
 Complete the [recap exercise](01.8_recap/recap.ipynb): configure a site, inspect the exported recipe, run it, and explain the final model's evaluation in the run summary.
-
-Updates to other chapters, full-course validation, and learner review proceed separately and do not block review of this chapter.
