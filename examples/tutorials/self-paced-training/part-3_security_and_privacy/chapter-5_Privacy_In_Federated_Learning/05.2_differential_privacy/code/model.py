@@ -12,13 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import torch
 import torch.nn as nn
 
 
 class Classifier(nn.Module):
     def __init__(self):
         super().__init__()
-        self.layer = nn.Linear(4, 2)
+        # Give every comparison the same CPU weights without seeding the training or privacy noise.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(42)
+            self.layer = nn.Linear(4, 2)
 
     def forward(self, x):
         return self.layer(x)

@@ -28,18 +28,23 @@ def samples(site, size=128):
 
 def main():
     flare.init()
-    model = Classifier()
-    x, y = samples(flare.get_site_name())
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    while flare.is_running():
-        incoming = flare.receive()
-        model.load_state_dict(incoming.params)
-        optimizer.zero_grad()
-        loss = torch.nn.functional.cross_entropy(model(x), y)
-        loss.backward()
-        optimizer.step()
-        weights = {name: value.clone() for name, value in model.state_dict().items()}
-        flare.send(flare.FLModel(params=weights, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    try:
+        model = Classifier()
+        x, y = samples(flare.get_site_name())
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+        while flare.is_running():
+            incoming = flare.receive()
+            if incoming is None:
+                break
+            model.load_state_dict(incoming.params)
+            optimizer.zero_grad()
+            loss = torch.nn.functional.cross_entropy(model(x), y)
+            loss.backward()
+            optimizer.step()
+            weights = {name: value.clone() for name, value in model.state_dict().items()}
+            flare.send(flare.FLModel(params=weights, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    finally:
+        flare.shutdown()
 
 
 if __name__ == "__main__":

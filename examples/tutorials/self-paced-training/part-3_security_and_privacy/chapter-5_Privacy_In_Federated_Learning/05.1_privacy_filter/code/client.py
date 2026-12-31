@@ -20,11 +20,16 @@ from nvflare.app_common.np.constants import NPConstants
 
 def main():
     flare.init()
-    while flare.is_running():
-        incoming = flare.receive()
-        updated = incoming.params[NPConstants.NUMPY_KEY] + 1.0
-        # A synthetic marker makes the filter's effect visible. Never add real secrets.
-        flare.send(flare.FLModel(params={NPConstants.NUMPY_KEY: updated, "local_only": np.array([42.0])}))
+    try:
+        while flare.is_running():
+            incoming = flare.receive()
+            if incoming is None:
+                break
+            updated = incoming.params[NPConstants.NUMPY_KEY] + 1.0
+            # A synthetic marker makes the filter's effect visible. Never add real secrets.
+            flare.send(flare.FLModel(params={NPConstants.NUMPY_KEY: updated, "local_only": np.array([42.0])}))
+    finally:
+        flare.shutdown()
 
 
 if __name__ == "__main__":
