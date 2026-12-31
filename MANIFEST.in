@@ -15,7 +15,8 @@ include nvflare/lighter/cc/image_builder/cvmctl
 include nvflare/lighter/cc/image_builder/requirements.txt
 include nvflare/lighter/cc/image_builder/*.md
 include nvflare/lighter/cc/image_builder/*.yml
-recursive-include nvflare/lighter/cc/image_builder/cvm *.py *.patch
+# Python sources follow package discovery; include only the required patch input.
+include nvflare/lighter/cc/image_builder/cvm/build/kbs_client_policy_selector.patch
 include nvflare/lighter/cc/image_builder/config/*.yml
 include nvflare/lighter/cc/image_builder/config/*.json
 include nvflare/lighter/cc/image_builder/config/*.rego
@@ -29,3 +30,11 @@ include nvflare/lighter/cc/image_builder/initramfs/hooks/cvm_verity
 include nvflare/lighter/cc/image_builder/initramfs/finalrd/cvm_shutdown.finalrd
 include nvflare/lighter/cc/image_builder/initramfs/scripts/local-top/verity_root
 include nvflare/lighter/cc/image_builder/initramfs/scripts/local-bottom/overlay_root
+
+# Setuptools can reuse SOURCES.txt from an older build. Drop operator directories at any depth.
+prune nvflare/lighter/cc/image_builder/**/credentials
+prune nvflare/lighter/cc/image_builder/**/inputs
+prune nvflare/lighter/cc/image_builder/**/scratch
+prune nvflare/lighter/cc/image_builder/**/target
+prune nvflare/lighter/cc/image_builder/**/base_images
+prune nvflare/lighter/cc/image_builder/**/binaries
