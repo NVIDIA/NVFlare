@@ -90,7 +90,6 @@ def patch(
     load_state_dict_strict: bool = True,
     update_fit_loop: bool = True,
     sync_every_n_steps: Optional[int] = None,
-    handle_evaluation_tasks: bool = False,
 ): ...
 ```
 
@@ -114,7 +113,7 @@ In step mode:
   default `shutdown_timeout=0`, END_RUN terminates the trainer process group without waiting for an orderly exit, so
   DataLoader workers are killed and a traceback is logged. With `shutdown_timeout` set, the SHUTDOWN request makes the
   receive return no task, `fit()` returns and the script ends normally. In-process mode is not affected.
-- `train_with_evaluation=True` in the job config raises `ValueError` when `patch()` runs, pointing users to the FL
+- `train_with_evaluation=True` on the client executor raises `ValueError` when `patch()` runs, pointing users to the FL
   hooks (`on_fl_model_loaded` and `on_fl_before_send`) for evaluating the received global model.
 - A site that stops on its own (`EarlyStopping`, `max_time`, `trainer.should_stop`) sends its open round, which may be
   shorter than N steps, and leaves. A round with no optimizer step yet is not sent: it would carry the received model
@@ -205,8 +204,9 @@ Rules:
      Lightning runs no extra one after the stop: when the last sync falls between validation intervals, the job ends
      without a final validation.
    - A non-train task (evaluate, submit model): stop the same way, without loading it or clearing the Client API
-     cache. With `handle_evaluation_tasks=True`, the patched `fit()` answers consecutive evaluation tasks
-     after Lightning finishes training. See [Answering evaluation tasks after Lightning step sync](lightning_post_fit_evaluation.md).
+     cache. With `auto_validate=True` in the PyTorch recipe, the patched `fit()` answers pending validation
+     requests after training. Set `evaluate_final_model=True` separately to request a final score.
+     See [Final-model validation after Lightning step sync](lightning_post_fit_evaluation.md).
      By default the task stays pending for the application. A script can handle evaluation manually as follows.
 
      ```python
@@ -297,8 +297,8 @@ The hooks expose the same points that `_AlgorithmHandlerManager` already uses in
 
 ## `train_with_evaluation`
 
-With `train_with_evaluation`, the server expects each update to carry the metrics of the received global model on
-local data and uses them for model selection (`IntimeModelSelector` reads them as `INITIAL_METRICS`). In fit-per-round
+The internal executor setting `train_with_evaluation` requires a training reply to include metrics for the
+incoming global model. The server can use them for model selection (`IntimeModelSelector` reads them as `INITIAL_METRICS`). In fit-per-round
 mode they come from `trainer.validate()` before `fit()`. Step mode has no such call: in-fit validation evaluates the
 local model, and `FLCallback` already keeps in-fit metrics out of these metrics. Running Lightning's validation loop
 from inside `fit()` would rely on private Lightning internals and delay training by one validation pass per sync. Step

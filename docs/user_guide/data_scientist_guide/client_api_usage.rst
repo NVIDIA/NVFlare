@@ -280,19 +280,16 @@ fresh trainer and callback using the state from the last completed round, or the
 the first round failed. Lightning's ``ddp_spawn`` strategy requires a new trainer even after an
 empty fit because it permits only one ``fit()`` per trainer.
 
-The two kinds of validation differ:
+During training, the weights being scored depend on when validation runs.
 
-* **Per-round global-model evaluation**: ``trainer.validate()`` before ``fit()`` scores the global model
-  received for the round. Only fit-per-round mode does this, and only there can its metrics be sent with
-  ``train_with_evaluation``, which step mode does not support.
-* **Local validation**: validation that Lightning runs inside ``fit()`` (``val_check_interval``, epoch
-  end) scores the site's own weights, not the new global model, in both modes. In step mode it is the only
-  validation during training. Its metrics, and ``ModelCheckpoint`` or ``EarlyStopping`` callbacks that
-  monitor them, describe the local model.
+* **Before each fit**, fit-per-round scripts can call ``trainer.validate()`` to score the incoming
+  global model and include its metrics with the training update.
+* **Inside a fit**, Lightning's scheduled validation scores the site's local weights in both modes.
+  Its metrics and the ``ModelCheckpoint`` or ``EarlyStopping`` callbacks that monitor them describe
+  the local model.
 
-To score each received global model in step mode (for example, for server-side model selection such as
-``IntimeModelSelector``), disable ``train_with_evaluation`` and evaluate in a callback using
-``on_fl_model_loaded`` and ``on_fl_before_send``. For single-device and replicated DDP training, rank 0
+To score each incoming global model in step sync, use the ``on_fl_model_loaded`` and
+``on_fl_before_send`` callback hooks. For single-device and replicated DDP training, rank 0
 can run a full, unsharded evaluation loader with a forward pass free of distributed collectives:
 
 .. code-block:: python
@@ -358,11 +355,28 @@ This order changes when events are noticed: a shutdown or a pending evaluate tas
 the validation that follows a sync, and a validation that stops training (``EarlyStopping``) or raises
 does so before the next receive.
 
-**Final-model and cross-site evaluation**
+**Scoring the final model**
 
-The last global model is aggregated after clients send their last training updates. To score it,
-set ``evaluate_final_model=True`` in the server recipe and let the Lightning client answer the
-separate evaluation task. The same client handles consecutive cross-site evaluations.
+The server creates the last global model after clients send their last updates. To score those
+weights, set two options in the PyTorch recipe in ``job.py``. Both default to ``False``.
+
+.. code-block:: python
+
+    from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+
+    recipe = FedAvgRecipe(
+        model=model,
+        min_clients=2,
+        train_script="client.py",
+        evaluate_final_model=True,
+        auto_validate=True,
+    )
+
+* ``evaluate_final_model=True`` asks the server to send the final aggregate back for scoring.
+* ``auto_validate=True`` lets Lightning step sync answer that request. By itself it schedules
+  no validation and adds no evaluation before a training round.
+
+Keep the usual step-sync code in ``client.py``.
 
 .. code-block:: python
 
@@ -370,7 +384,7 @@ separate evaluation task. The same client handles consecutive cross-site evaluat
     import nvflare.client.lightning as flare
 
     trainer = Trainer()
-    flare.patch(trainer, sync_every_n_steps=10, handle_evaluation_tasks=True)
+    flare.patch(trainer, sync_every_n_steps=100)
     trainer.fit(model, datamodule=dm)
 
 After Lightning finishes training, the patched ``fit()`` runs ``trainer.validate()`` for each pending
@@ -381,13 +395,14 @@ On standard DDP, use ``sync_dist=True`` for scalar metrics that Lightning should
 The option supports a single device or ``strategy="ddp"`` with persistent ranks.
 
 Rank 0 sends metrics only. The client waits for the next task or shutdown. A different task stays
-pending for your script. The module retains the last evaluated weights, which may come from another
-site. Restore a local checkpoint if you need the previous weights. This option adds no evaluation
-before a training round. See the :doc:`post-fit evaluation design </design/lightning_post_fit_evaluation>`
-for a complete task sequence and failure handling.
+pending for your script. The module retains the last evaluated weights. Restore a local
+checkpoint if you need the previous weights. See the
+:doc:`post-fit evaluation design </design/lightning_post_fit_evaluation>` for the task sequence
+and failure handling.
 
-Both options default to ``False``. A train-only job needs no code after ``fit()``. If your script
-already handles evaluation, leave ``handle_evaluation_tasks`` off and keep your loop.
+Leave ``auto_validate`` off for fit-per-round clients, which call validation explicitly.
+It requires ``sync_every_n_steps`` in ``flare.patch()``. If your step-sync script already
+answers validation requests, keep the option off and keep your existing loop.
 
 .. code-block:: python
 
@@ -415,8 +430,8 @@ A scheduler sized from the trainer's run length, such as ``OneCycleLR`` or ``Cos
 example as a script argument. ``OneCycleLR`` raises once it is stepped past ``total_steps``, and the
 callback logs a warning when training passes the trainer's own limit.
 
-In this mode, ``restore_state`` and ``update_fit_loop`` have no effect, and ``train_with_evaluation``
-is not supported. Optimizer state carries over between rounds only with job lifetime. With task lifetime
+In this mode, ``restore_state`` and ``update_fit_loop`` have no effect. Optimizer state carries
+over between rounds only with job lifetime. With task lifetime
 (``launch_once=False``) each round starts a fresh optimizer, so step mode gives no benefit over
 ``max_steps=N`` there.
 

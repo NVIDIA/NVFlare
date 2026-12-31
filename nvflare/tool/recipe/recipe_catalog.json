@@ -412,6 +412,13 @@
             "required": false,
             "default": 1,
             "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -1312,6 +1319,13 @@
             "required": false,
             "default": 1,
             "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -1902,6 +1916,13 @@
             "type": "int",
             "required": false,
             "default": 1,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
             "kind": "keyword_only"
           }
         ],
@@ -2635,6 +2656,13 @@
             "required": false,
             "default": 1,
             "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -2991,6 +3019,13 @@
             "type": "int",
             "required": false,
             "default": 1,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
             "kind": "keyword_only"
           }
         ],
@@ -3502,6 +3537,13 @@
             "type": "int",
             "required": false,
             "default": 1,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
             "kind": "keyword_only"
           }
         ],
@@ -4140,6 +4182,13 @@
             "type": "int",
             "required": false,
             "default": 1,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "auto_validate",
+            "type": "bool",
+            "required": false,
+            "default": false,
             "kind": "keyword_only"
           }
         ],

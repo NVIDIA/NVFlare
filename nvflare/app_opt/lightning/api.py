@@ -55,7 +55,6 @@ def patch(
     load_state_dict_strict: bool = True,
     update_fit_loop: bool = True,
     sync_every_n_steps: Optional[int] = None,
-    handle_evaluation_tasks: bool = False,
 ):
     """Patches the PyTorch Lightning Trainer for usage with NVFlare.
 
@@ -86,8 +85,8 @@ def patch(
             and exchanges the model with the server every ``sync_every_n_steps`` optimizer steps. The
             receive, ``trainer.validate()``, ``trainer.fit()`` loop of fit-per-round mode becomes a single ``fit()``.
             In-fit validation then scores the site's local weights, not the new global model, and no per-round
-            global-model evaluation runs; evaluate tasks such as cross-site evaluation are answered by
-            ``trainer.validate()`` after ``fit()``. The model is sent at the end of the sync batch and the next
+            global-model evaluation runs. With ``auto_validate=True`` in the recipe, Lightning answers
+            validation requests after training. The model is sent at the end of the sync batch and the next
             one is received at the start of the next batch (or at epoch end), so validation and other callbacks
             in between run while the server aggregates. A shutdown or a pending evaluate task is therefore found
             only after that validation, and a validation that stops training or raises does so before the next
@@ -98,13 +97,14 @@ def patch(
             ends when the server stops sending training tasks. An LR scheduler sized from the trainer's limits
             (``OneCycleLR``, cosine with ``T_max`` from ``estimated_stepping_batches``) must be sized for
             ``num_rounds * sync_every_n_steps`` instead; step-counting schedulers work unchanged. ``restore_state``
-            and ``update_fit_loop`` have no effect in this mode, and ``train_with_evaluation`` is not supported.
+            and ``update_fit_loop`` have no effect in this mode.
             Defaults to `None` (one FL round per ``fit()``).
-        handle_evaluation_tasks: in step sync, answer consecutive evaluation tasks after Lightning
-            finishes training and before the patched ``fit()`` returns. Uses ``trainer.validate()``
-            with the same module and validation data. Each task requires logged scalar metrics.
-            The last evaluated weights stay loaded. Supports one device or standard ``"ddp"``.
-            Defaults to ``False``, leaving evaluation tasks for the script.
+
+    Automatic validation:
+        Set ``auto_validate=True`` in the PyTorch recipe to let step sync run ``trainer.validate()``
+        after training and before the patched ``fit()`` returns. The server must request validation,
+        for example with ``evaluate_final_model=True``. Use a single device or standard DDP and log
+        scalar metrics. The last evaluated weights stay loaded. By default the script handles validation.
 
     Hooks:
         Any callback in ``trainer.callbacks`` may define ``on_fl_receive(trainer, pl_module, fl_model)``
@@ -163,17 +163,6 @@ def patch(
         isinstance(sync_every_n_steps, bool) or not isinstance(sync_every_n_steps, int) or sync_every_n_steps < 1
     ):
         raise ValueError(f"sync_every_n_steps must be a positive int or None, got {sync_every_n_steps!r}")
-    if not isinstance(handle_evaluation_tasks, bool):
-        raise TypeError("handle_evaluation_tasks must be a bool")
-    if handle_evaluation_tasks:
-        if sync_every_n_steps is None:
-            raise ValueError("handle_evaluation_tasks=True requires sync_every_n_steps")
-        # Spawn/fork workers exit when fit returns, taking the pending Client API task with them.
-        strategy = trainer.strategy
-        if not isinstance(strategy, SingleDeviceStrategy) and not (
-            type(strategy) is DDPStrategy and getattr(strategy, "_start_method", None) == "popen"
-        ):
-            raise ValueError("handle_evaluation_tasks requires a single device or standard DDP (strategy='ddp')")
     fobs.register(TensorDecomposer)
     callbacks = trainer.callbacks
     if isinstance(callbacks, Callback):
@@ -200,6 +189,15 @@ def patch(
             "trainer; remove it or let patch() create the callback."
         )
     step_mode = isinstance(fl_callback, _StepSyncFLCallback)
+    if fl_callback.auto_validate:
+        if not step_mode:
+            raise ValueError("The recipe option auto_validate=True requires sync_every_n_steps in flare.patch()")
+        # Spawn/fork workers exit when fit returns, taking the pending Client API task with them.
+        strategy = trainer.strategy
+        if not isinstance(strategy, SingleDeviceStrategy) and not (
+            type(strategy) is DDPStrategy and getattr(strategy, "_start_method", None) == "popen"
+        ):
+            raise ValueError("auto_validate requires a single device or standard DDP (strategy='ddp')")
 
     # A caller can supply an existing callback without an active API context.
     # Patching remains valid before initialization; inspect only a live context.
@@ -221,7 +219,7 @@ def patch(
     if hasattr(trainer, "fit"):
         if not isinstance(trainer.fit, _CheckedFit):
             trainer.fit = _CheckedFit(trainer)
-        trainer.fit.after_fit = fl_callback.handle_evaluation_tasks if handle_evaluation_tasks else None
+        trainer.fit.after_fit = fl_callback._validate_after_fit if fl_callback.auto_validate else None
 
 
 class _CheckedFit:
@@ -255,6 +253,7 @@ class _FLCallbackBase(Callback):
         super().__init__()
         init(rank=str(rank))
         task_exchange = get_config().get(ConfigKey.TASK_EXCHANGE, {})
+        self.auto_validate = task_exchange.get(ConfigKey.AUTO_VALIDATE, False)
         self.train_with_evaluation = task_exchange.get(ConfigKey.TRAIN_WITH_EVAL, False)
         self._warned_ddp_fallback = False
         self._ddp_plan = None
@@ -811,7 +810,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
         if self._defer_evaluation_reply:
             self._validated_batch = True
 
-    def handle_evaluation_tasks(
+    def _validate_after_fit(
         self, trainer, model, train_dataloaders=None, val_dataloaders=None, datamodule=None, *args, **kwargs
     ):
         """Use the validation inputs from fit(), including Lightning's positional data module."""

@@ -98,6 +98,8 @@ class ClientAPIBackendContext:
     # memory management (all modes)
     memory_gc_rounds: int = 0
     cuda_empty_cache: bool = False
+    # Lightning step sync can answer validation requests after training.
+    auto_validate: bool = False
 
     def build_task_metadata(self, site_name, job_id, task_name) -> dict:
         """Build Client API metadata from this validated configuration."""
@@ -107,6 +109,7 @@ class ClientAPIBackendContext:
             ConfigKey.TASK_NAME: task_name,
             ConfigKey.TASK_EXCHANGE: {
                 ConfigKey.TRAIN_WITH_EVAL: self.train_with_evaluation,
+                ConfigKey.AUTO_VALIDATE: self.auto_validate,
                 ConfigKey.EXCHANGE_FORMAT: self.params_exchange_format,
                 ConfigKey.SERVER_EXPECTED_FORMAT: self.server_expected_format,
                 ConfigKey.TRANSFER_TYPE: self.params_transfer_type,

@@ -17,6 +17,7 @@ import json
 import pytest
 import torch
 
+from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.np.recipes.fedavg import NumpyFedAvgRecipe
 from nvflare.app_common.np.recipes.lr.fedavg import FedAvgLrRecipe
 from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
@@ -28,6 +29,7 @@ from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
 from nvflare.app_opt.sklearn.recipes.fedavg import SklearnFedAvgRecipe
 from nvflare.app_opt.sklearn.recipes.kmeans import KMeansFedAvgRecipe
 from nvflare.app_opt.sklearn.recipes.svm import SVMFedAvgRecipe
+from nvflare.client.config import ConfigKey
 
 
 @pytest.mark.parametrize(
@@ -103,6 +105,9 @@ def test_final_evaluation_recipe_options_reach_exported_controller(tmp_path, kin
         assert selectors[0]["args"]["key_metric"] == "accuracy"
     assert workflow["args"]["evaluate_final_model"] is True
     assert workflow["args"]["final_evaluation_timeout"] == 17
+    if kind == "pt":
+        client = json.loads(next(tmp_path.rglob("config_fed_client.json")).read_text())
+        assert not client["executors"][0]["executor"]["args"].get("auto_validate", False)
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, 1.5])
@@ -130,3 +135,40 @@ def test_numpy_final_evaluation_is_answered_by_the_client_script(tmp_path, enabl
     validators = [e for e in executors if "validate" in e["tasks"]]
     assert len(validators) == (0 if enabled else 1)
     assert any(e["tasks"] == ["*"] for e in executors)
+
+
+@pytest.mark.parametrize(
+    "recipe_cls", [FedAvgRecipe, FedProxRecipe, FedOptRecipe, FedCERecipe, ScaffoldRecipe, CyclicRecipe]
+)
+@pytest.mark.parametrize("external", [False, True])
+def test_auto_validate_reaches_client_api_without_requesting_final_evaluation(tmp_path, recipe_cls, external):
+    script = tmp_path / "train.py"
+    script.write_text("# Lightning client\n")
+    recipe = recipe_cls(
+        model=torch.nn.Linear(1, 1),
+        min_clients=2,
+        train_script=str(script),
+        launch_external_process=external,
+        auto_validate=True,
+    )
+    recipe.export(str(tmp_path / "export"))
+    client = json.loads(next(tmp_path.rglob("config_fed_client.json")).read_text())
+    server = json.loads(next(tmp_path.rglob("config_fed_server.json")).read_text())
+    args = client["executors"][0]["executor"]["args"]
+    assert args["execution_mode"] == ("external_process" if external else "in_process")
+    assert args["auto_validate"] is True
+    assert "auto_validate" not in server["workflows"][0]["args"]
+    assert not server["workflows"][0]["args"].get("evaluate_final_model", False)
+    context = ClientAPIExecutor(**args)._build_backend_context()
+    exchange = context.build_task_metadata("site-1", "job", "validate")[ConfigKey.TASK_EXCHANGE]
+    assert exchange[ConfigKey.AUTO_VALIDATE] is True
+    assert exchange[ConfigKey.TRAIN_WITH_EVAL] is False
+    assert exchange[ConfigKey.TRAIN_TASK_NAME] == "train"
+    assert exchange[ConfigKey.EVAL_TASK_NAME] == "validate"
+
+
+def test_auto_validate_rejects_a_string_at_recipe_construction(tmp_path):
+    script = tmp_path / "train.py"
+    script.write_text("# Lightning client\n")
+    with pytest.raises(TypeError, match="auto_validate"):
+        FedAvgRecipe(model=torch.nn.Linear(1, 1), min_clients=2, train_script=str(script), auto_validate="False")

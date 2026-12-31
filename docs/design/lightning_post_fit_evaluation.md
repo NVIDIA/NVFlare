@@ -1,36 +1,9 @@
-# Answering evaluation tasks after Lightning step sync
+# Final-model validation after Lightning step sync
 
-## Why a separate task is needed
+## What the job author sets
 
-In a two-round FedAvg job, the server sends the initial weights and then the first aggregate.
-Each client trains on both models. The second aggregate exists only after the clients have
-sent their last updates. Even a Lightning validation pass on the last training batch measures
-local weights. The server needs to send the final aggregate back to get a score for it.
-
-The server can already request that score with `evaluate_final_model=True`. Cross-site evaluation
-can also send several models to a client for scoring. A step-sync script has had to keep running
-after training, check the pending task on rank 0 and broadcast the decision to all ranks. Exiting
-too early loses the score. Entering validation on just one rank can leave its peers waiting.
-
-## Client contract
-
-The client author opts in once. The same script works for a training-only run, a final evaluation,
-or several consecutive validation tasks.
-
-```python
-from pytorch_lightning import Trainer
-import nvflare.client.lightning as flare
-
-trainer = Trainer()
-flare.patch(trainer, sync_every_n_steps=100, handle_evaluation_tasks=True)
-trainer.fit(model, datamodule=dm)
-```
-
-For standard DDP, change the constructor to `Trainer(devices=2, strategy="ddp")`.
-Keep the module's ordinary `validation_step()`. Log scalar metrics at epoch scope, using
-`sync_dist=True` for scalar values that Lightning should reduce across ranks. The server's
-`key_metric` must match a logged key. For example, a PyTorch FedAvg recipe can request the
-last score with these settings.
+In `job.py`, set both options on the PyTorch recipe to score the final aggregate with
+the Lightning module's existing validation code.
 
 ```python
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
@@ -42,13 +15,77 @@ recipe = FedAvgRecipe(
     train_script="client.py",
     key_metric="accuracy",
     evaluate_final_model=True,
+    auto_validate=True,
 )
 ```
 
-The two switches are independent. Both default to `False`. The recipe decides whether to send
-a final validation task. The client option decides who answers evaluation tasks. With the client
-option off, the application retains the existing manual loop. Fit-per-round scripts keep their
-existing validation and training calls.
+- `evaluate_final_model` controls **when the server asks for a score**. After the last
+  aggregation, the server sends the final model for evaluation. This option already exists.
+- `auto_validate` controls **who answers**. Lightning step sync can run validation for the
+  script after training. Enabling this option alone schedules no evaluation.
+
+Both default to `False`. For a FedAvg job with no other validation requests, the combinations are
+
+| `evaluate_final_model` | `auto_validate` | What happens after the last training update |
+| --- | --- | --- |
+| `False` | `False` | Training ends without a final score. |
+| `False` | `True` | No request arrives. Lightning skips standalone validation. |
+| `True` | `False` | The server requests a score. The client script must answer it. |
+| `True` | `True` | The server requests a score. Lightning runs validation and returns metrics. |
+
+The same option is available on the PyTorch FedProx, FedCE, FedOpt, SCAFFOLD, Cyclic and
+FedAvg with HE recipes. Only the Lightning step-sync client acts on it.
+
+## What the client author writes
+
+The step-sync training code in `client.py` stays the same.
+
+```python
+from pytorch_lightning import Trainer
+import nvflare.client.lightning as flare
+
+trainer = Trainer()
+flare.patch(trainer, sync_every_n_steps=100)
+trainer.fit(model, datamodule=dm)
+```
+
+For standard DDP, change the constructor to `Trainer(devices=2, strategy="ddp")`.
+Keep the module's ordinary `validation_step()`. Log scalar metrics at epoch scope, using
+`sync_dist=True` for scalar values that Lightning should reduce across ranks. The server's
+`key_metric` must match a logged key. For fit-per-round scripts, leave `auto_validate` off
+and keep the explicit validation and training calls. Enabling it without step sync raises
+an error at patch time.
+
+## Why a separate request is needed
+
+In this two-round job, the server sends the initial weights and then the first aggregate.
+Each client trains on both models. The second aggregate exists only after the clients have
+sent their last updates. Even a Lightning validation pass on the last training batch measures
+local weights. The server needs to send the final aggregate back to get a score for it.
+
+Previously a script had to stay alive after training, check for a request on rank 0 and
+broadcast the decision to all ranks. Exiting early loses the score. Entering validation on
+just one rank can leave its peers waiting.
+
+## From the recipe through the Client API
+
+The two settings take different paths and meet when a client receives the final model.
+
+1. **Client configuration.** The PyTorch recipe passes `auto_validate` through `ScriptRunner`
+   to `ClientAPIExecutor`. The executor copies the value to `ClientAPIBackendContext`.
+   In process, `build_task_metadata()` includes it in the task metadata. For an external
+   trainer, `CellBackendBase._task_exchange_config()` includes it in the launch configuration.
+2. **Client initialization.** During `flare.patch()`, `_FLCallbackBase` reads
+   `get_config()["TASK_EXCHANGE"].get("auto_validate", False)`. A missing key keeps the
+   existing manual behavior. When enabled, `_CheckedFit` calls
+   `_StepSyncFLCallback._validate_after_fit()` after a successful Lightning fit.
+3. **Server request.** With `evaluate_final_model=True`, the workflow calls
+   `ModelController.evaluate_final_global_model()` after aggregation.
+   `broadcast_final_model()` sends the existing `validate` task with the final weights.
+4. **Client reply.** On rank 0 the Client API recognizes that task through `is_evaluate()`.
+   Step sync shares the decision across ranks and retains the pending model. After training
+   finishes, all ranks call `trainer.validate()`. Rank 0 sends a single `FLModel(metrics=...)`.
+   The existing `train` task and its reply stay unchanged.
 
 ## One call from the application
 
@@ -64,8 +101,7 @@ For a site selected in both rounds, the sequence below assumes 100 optimizer ste
 | Train on initial model | Load and train | First update | 100 |
 | Train on first aggregate | Load and continue the same fit | Second update | 200 |
 | Validate final aggregate | End training, load aggregate, validate | Metrics only | 200 |
-| Validate another model | Load supplied weights and validate again | Metrics only | 200 |
-| Submit model or another train task | Return control to the script with the task pending | None from the wrapper | 200 |
+| Shutdown | Return control to the script | None | 200 |
 
 1. The normal step-sync receive already tells every rank which task stopped training. The
    Client API keeps that task cached on rank 0. A shutdown, a local stop before a receive, or
@@ -93,23 +129,16 @@ For a site selected in both rounds, the sequence below assumes 100 optimizer ste
   fails inside a Lightning or application collective, recovery still depends on the process
   group and its timeout. Standard DDP keeps the same workers alive between calls. Spawn and
   fork strategies lose the worker that holds the pending task and are rejected at patch time.
-- The module keeps the last evaluated weights, which can belong to another site. Restore a
+- The module keeps the last evaluated weights. Restore a
   training checkpoint before saving or testing the local model if those weights are needed.
   The client avoids retaining an extra full model to undo validation.
 
 ## Scope and verification
 
-This feature handles explicit evaluation requests. Scoring each global model **before** local
-training during a continuous fit is separate work. Step sync still rejects
-`train_with_evaluation=True`. Users can keep existing FL hooks for per-round scores and should
-use the same metric definition for comparable final scores. No extra method or annotation is
-required for standalone Lightning validation.
-
-For a future per-round scorer, the proposed lookup checks for a conventional
-`compute_metrics(batch)` method first. Only if that method is absent would FLARE look for a
-single method marked with a decorator such as `@flare.compute_metrics`. This would let a
-module share one calculation between its own `validation_step()` and per-round scoring
-without renaming an existing method. Neither lookup nor decorator is part of this change.
+This feature handles an explicit request after training. It leaves Lightning's scheduled local
+validation unchanged. Scoring the incoming global model **before** each training round is
+separate work. Existing FL hooks can supply those scores. Use the same metric definitions
+for comparable scores. Standalone Lightning validation needs no extra method or annotation.
 
 Single-device tests exercise data sources, missing metrics, shutdown and task ownership.
 Two-rank Gloo tests check distinct scores for consecutive models, a failure on rank 1,

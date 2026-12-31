@@ -18,7 +18,7 @@ from nvflare.app_opt.pt.job_config.model import PTModel
 from nvflare.client.config import ExchangeFormat, TransferType
 from nvflare.fuel.utils.constants import FrameworkType
 from nvflare.recipe.cyclic import CyclicRecipe as BaseCyclicRecipe
-from nvflare.recipe.utils import extract_persistor_id
+from nvflare.recipe.utils import extract_persistor_id, merge_config_overrides
 
 
 class CyclicRecipe(BaseCyclicRecipe):
@@ -44,8 +44,10 @@ class CyclicRecipe(BaseCyclicRecipe):
         num_rounds: Number of complete training rounds to execute. Defaults to 2.
         min_clients: Minimum number of clients required to participate. Must be >= 2.
         evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
-            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+            Clients must return metrics only, including ``accuracy``.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        auto_validate: Let Lightning step sync answer validation requests after training.
+            Defaults to False. Set evaluate_final_model separately to request a final score.
         train_script: Path to the client training script to execute.
         train_args: Additional command-line arguments to pass to the training script.
         launch_external_process: Whether to run training in a separate process. Defaults to False.
@@ -86,6 +88,7 @@ class CyclicRecipe(BaseCyclicRecipe):
         final_evaluation_timeout: int = 6000,
         keep_model_history: bool = False,
         model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         # Validate initial_ckpt early (base class won't see it since we pass None)
         from nvflare.recipe.utils import validate_ckpt
@@ -122,7 +125,9 @@ class CyclicRecipe(BaseCyclicRecipe):
             task_assignment_timeout=task_assignment_timeout,
             shutdown_timeout=shutdown_timeout,
             server_config_overrides=server_config_overrides,
-            client_config_overrides=client_config_overrides,
+            client_config_overrides=merge_config_overrides(
+                {"auto_validate": auto_validate}, client_config_overrides, "client_config_overrides"
+            ),
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
             keep_model_history=keep_model_history,

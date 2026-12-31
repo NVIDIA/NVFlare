@@ -105,7 +105,9 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
     from torchmetrics import Accuracy
 
     from nvflare.app_common.abstract.fl_model import FLModel
+    from nvflare.app_opt.lightning import api as lightning_api
     from nvflare.app_opt.lightning.api import patch as lightning_patch
+    from nvflare.client.config import ConfigKey
 
     class Net(pl.LightningModule):
         def __init__(self):
@@ -158,7 +160,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
         elif scenario != "manual":
             tasks.insert(2, ("evaluate", FLModel(params=weights[1])))
         fake = _FakeFlare(tasks if rank == 0 else [], rank)
-        api = "nvflare.app_opt.lightning.api"
+        api = lightning_api.__name__
         with ExitStack() as stack:
             stack.enter_context(patch(f"{api}.init"))
             context = stack.enter_context(patch("nvflare.client.api.get_context")).return_value
@@ -167,6 +169,8 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             cleanup = stack.enter_context(patch("nvflare.fuel.utils.memory_utils.cleanup_memory"))
             cleanup.side_effect = lambda cuda_empty_cache: cleanups.append((trainer.global_step, cuda_empty_cache))
             stack.enter_context(patch(f"{api}.get_config", return_value={}))
+            if scenario != "manual":
+                lightning_api.get_config.return_value[ConfigKey.TASK_EXCHANGE] = {ConfigKey.AUTO_VALIDATE: True}
             for name in ("receive", "is_train", "is_evaluate", "is_submit_model", "send", "clear"):
                 stack.enter_context(patch(f"{api}.{name}", new=getattr(fake, name)))
 
@@ -199,9 +203,6 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
 
             stack.enter_context(patch.object(torch.distributed, "broadcast_object_list", record_objects))
             lightning_patch(trainer, sync_every_n_steps=2)
-            if scenario != "manual":
-                # Enabling automatic evaluation on an already patched trainer must keep one FL callback.
-                lightning_patch(trainer, sync_every_n_steps=2, handle_evaluation_tasks=True)
             inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
             net = Net()

@@ -680,6 +680,7 @@ class TestInitializeAndFinalize:
             train_task_name="my_train",
             evaluate_task_name="my_eval",
             submit_model_task_name="my_submit",
+            auto_validate=True,
             memory_gc_rounds=3,
             cuda_empty_cache=True,
         )
@@ -704,6 +705,7 @@ class TestInitializeAndFinalize:
             assert exchange[ConfigKey.TRAIN_TASK_NAME] == "my_train"
             assert exchange[ConfigKey.EVAL_TASK_NAME] == "my_eval"
             assert exchange[ConfigKey.SUBMIT_MODEL_TASK_NAME] == "my_submit"
+            assert exchange[ConfigKey.AUTO_VALIDATE] is True
         finally:
             backend.finalize(FLContext())
 

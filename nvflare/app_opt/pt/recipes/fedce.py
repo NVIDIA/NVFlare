@@ -40,6 +40,10 @@ class FedCERecipe(FedAvgRecipe):
     participate in every round. If participation changes, the aggregator logs
     a warning. Only the default mode retains estimates for absent clients.
 
+    With Lightning step sync, set ``auto_validate=True`` to answer validation requests
+    after training. This defaults to False. Set ``evaluate_final_model=True`` separately
+    to request a score for the final aggregate.
+
     Client scripts using task lifetime must save and restore their previous local
     model, minus-model score history, and training state through the native task
     checkpoint contract. The shipped research client implements this contract
@@ -79,6 +83,7 @@ class FedCERecipe(FedAvgRecipe):
         final_evaluation_timeout: int = 6000,
         keep_model_history: bool = False,
         model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         if not isinstance(min_clients, int):
             raise TypeError(f"min_clients must be int, got {type(min_clients).__name__}")
@@ -143,4 +148,5 @@ class FedCERecipe(FedAvgRecipe):
             final_evaluation_timeout=final_evaluation_timeout,
             keep_model_history=keep_model_history,
             model_history_interval=model_history_interval,
+            auto_validate=auto_validate,
         )
