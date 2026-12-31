@@ -56,6 +56,7 @@ _IMPORTER_CREDENTIAL = re.compile(
 _CREDENTIAL_QUERY_KEYS = frozenset(
     {
         "password",
+        "sslpassword",  # libpq client private-key passphrase
         "passwd",
         "pwd",
         "secret",
