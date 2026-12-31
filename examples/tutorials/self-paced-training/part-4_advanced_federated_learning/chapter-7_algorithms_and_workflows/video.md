@@ -1,4 +1,8 @@
-# Videos: Advanced Federated Learning Algorithms and Workflows
+# Videos: Advanced federated learning algorithms and workflows
+
+> **Archived videos (NVFlare 2.6)**
+>
+> These videos accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use them to review concepts. The examples, APIs and commands may differ from the current lessons.
 
 These recordings use the earlier Job API. Follow the [current notebooks](../training.md) for the NVFlare 2.10 setup and recipe commands.
 

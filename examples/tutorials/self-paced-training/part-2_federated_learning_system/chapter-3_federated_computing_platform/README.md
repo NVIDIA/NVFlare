@@ -2,7 +2,7 @@
 
 Follow a training round from the server to two sites. Run the same job in a simulation and a local federation, then inspect its results and resource use.
 
-[Setup and requirements](../README.md) · [Videos](video.md)
+[Setup and requirements](../README.md) · [Archived videos (NVFlare 2.6)](video.md)
 
 ## Lessons
 

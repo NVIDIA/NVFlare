@@ -44,6 +44,4 @@ Open [the introduction](09.0_introduction/introduction.ipynb) and follow the lin
 
 ## Related material
 
-The [recordings](video.md) accompany the [earlier course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use the notebooks here for current commands.
-
-[Advanced topics](../README.md)
+[Archived videos (NVFlare 2.6)](video.md) · [Original course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) · [Advanced topics](../README.md)

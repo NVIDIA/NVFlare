@@ -77,11 +77,10 @@ Structured Training
 
 .. note::
 
-   The self-paced course is being updated one section at a time. The
-   :github_nvflare_link:`federated system lessons <examples/tutorials/self-paced-training/part-2_federated_learning_system/README.md>`
-   use the NVFlare 2.10 Recipe API. Check each section’s setup instructions
-   for its required version. For the original videos, follow the
-   `archived 2.6 course <https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training>`_.
+   Follow the **NVFlare 2.10 notebooks** for setup, commands and code.
+   The archived videos accompany the
+   `original NVFlare 2.6 course <https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training>`_.
+   Use them to review concepts. The examples and APIs may differ.
 
 - :ref:`self_paced_training` — a five-part, 12-chapter course with
   notebooks and videos covering federated learning with NVFLARE, from

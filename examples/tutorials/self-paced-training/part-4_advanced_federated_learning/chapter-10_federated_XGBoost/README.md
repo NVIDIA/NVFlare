@@ -44,6 +44,4 @@ Open [the introduction](10.0_introduction/introduction.ipynb) and follow the lin
 
 NVFlare 2.10 [deprecates the custom federated histogram and encryption integrations](https://github.com/NVIDIA/NVFlare/blob/main/docs/user_guide/data_scientist_guide/federated_xgboost/federated_xgboost.rst). The default exercises train supported horizontal tree models, export four histogram configurations and examine the original study results. Running the [custom histogram training jobs](https://github.com/NVIDIA/NVFlare/tree/main/examples/advanced/xgboost/fedxgb_secure) requires a separate compatible XGBoost build and, for encryption, plugins.
 
-The [recordings](video.md) accompany the [earlier course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use the notebooks here for current commands.
-
-[Advanced topics](../README.md)
+[Archived videos (NVFlare 2.6)](video.md) · [Original course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) · [Advanced topics](../README.md)

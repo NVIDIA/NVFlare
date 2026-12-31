@@ -65,6 +65,6 @@ Open a lesson in its own directory and run the cells in order. Allow a few minut
 | [HPC with Slurm](chapter-4_setup_federated_system/04.6_deployment_on_slurm/deployment_on_slurm.ipynb) | Follow one client across multiple compute nodes. |
 | [Recap](chapter-4_setup_federated_system/04.7_recap/recap.ipynb) | Plan a mixed deployment and verify completion. |
 
-The original [platform videos](chapter-3_federated_computing_platform/video.md) and [deployment videos](chapter-4_setup_federated_system/video.md) cover an earlier release. Use the notebooks for current commands.
+**Archived videos (NVFlare 2.6)** — [Federated computing platform](chapter-3_federated_computing_platform/video.md) · [System deployment](chapter-4_setup_federated_system/video.md)
 
 [All course topics](../README.md)

@@ -67,6 +67,6 @@ Begin with [Security in federated systems](chapter-6_Security_in_federated_compu
 
 ## Course resources
 
-The [privacy videos](chapter-5_Privacy_In_Federated_Learning/video.md) and [security videos](chapter-6_Security_in_federated_compute_system/video.md) follow the [archived course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use the current notebooks for code and setup.
+**Archived videos (NVFlare 2.6)** — [Privacy](chapter-5_Privacy_In_Federated_Learning/video.md) · [Security](chapter-6_Security_in_federated_compute_system/video.md)
 
 [Full course outline](../README.md) · [Security documentation](https://nvflare.readthedocs.io/en/main/system_architecture/security_overview.html) · [Recipe API](https://nvflare.readthedocs.io/en/main/user_guide/data_scientist_guide/recipe_api.html)

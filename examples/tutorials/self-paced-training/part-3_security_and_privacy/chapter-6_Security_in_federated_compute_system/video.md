@@ -1,6 +1,10 @@
 # Security in federated systems videos
 
-These recordings follow the [archived course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). The [NVFlare 2.10 lessons](../README.md) use different datasets, commands and APIs. Follow the current notebooks for the exercises.
+> **Archived videos (NVFlare 2.6)**
+>
+> These videos accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use them to review concepts. The examples, APIs and commands may differ from the current lessons.
+
+Follow the [NVFlare 2.10 notebooks](README.md) for the datasets, setup and code used in the hands-on exercises.
 
 - [Introduction](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter6/part3-chapter6-06.0-security.mp4)
 - [Identity Security](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter6/part3-chapter6-06.1-identity_security.mp4)
