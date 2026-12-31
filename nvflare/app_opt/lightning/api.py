@@ -15,8 +15,8 @@
 import copy
 import dataclasses
 import logging
-from contextlib import contextmanager, nullcontext
-from typing import Dict, Optional
+from contextlib import nullcontext
+from typing import Callable, Dict, Optional
 
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import Callback
@@ -25,6 +25,8 @@ from pytorch_lightning.trainer.states import TrainerFn
 from torch import Tensor
 
 from nvflare.app_common.abstract.fl_model import FLModel, MetaKey
+from nvflare.app_opt.lightning.evaluation import GlobalEvaluator
+from nvflare.app_opt.lightning.evaluation import evaluation_stage as _evaluation_stage
 from nvflare.app_opt.pt.decomposers import TensorDecomposer
 from nvflare.app_opt.pt.utils import inspect_model_params
 from nvflare.client.api import (
@@ -55,6 +57,9 @@ def patch(
     load_state_dict_strict: bool = True,
     update_fit_loop: bool = True,
     sync_every_n_steps: Optional[int] = None,
+    *,
+    evaluator: Optional[Callable] = None,
+    eval_dataloader=None,
 ):
     """Patches the PyTorch Lightning Trainer for usage with NVFlare.
 
@@ -84,9 +89,9 @@ def patch(
         sync_every_n_steps: when set, one ``trainer.fit()`` spans all FL rounds instead of one ``fit()`` per round,
             and exchanges the model with the server every ``sync_every_n_steps`` optimizer steps. The
             receive, ``trainer.validate()``, ``trainer.fit()`` loop of fit-per-round mode becomes a single ``fit()``.
-            In-fit validation then scores the site's local weights, not the new global model, and no per-round
-            global-model evaluation runs. With ``auto_validate=True`` in the recipe, Lightning answers
-            validation requests after training. The model is sent at the end of the sync batch and the next
+            Scheduled Lightning validation scores the site's local weights. With ``auto_validate=True``
+            in the recipe, a module with ``compute_metrics(batch)`` also scores incoming global weights
+            before each round. The model is sent at the end of the sync batch and the next
             one is received at the start of the next batch (or at epoch end), so validation and other callbacks
             in between run while the server aggregates. A shutdown or a pending evaluate task is therefore found
             only after that validation, and a validation that stops training or raises does so before the next
@@ -100,13 +105,19 @@ def patch(
             and ``update_fit_loop`` have no effect in this mode.
             Defaults to `None` (one FL round per ``fit()``).
 
+        evaluator: Optional full-dataset callable ``evaluator(model, dataloader)`` returning scalar metrics.
+            Takes precedence over batch scoring. Runs on rank zero with a full loader.
+        eval_dataloader: An independent validation DataLoader for global scoring. Otherwise uses the
+            validation loader supplied to fit or a loader from the data module or model.
+
     Automatic validation:
-        Set ``auto_validate=True`` in the PyTorch recipe to let step sync run ``trainer.validate()``
-        after training and before the patched ``fit()`` returns. The server must request validation,
-        for example with ``evaluate_final_model=True``. Use a single device or standard DDP. At fit
-        start every rank must have a ``validation_step()``, a validation data source and a positive
-        ``limit_val_batches``. Log scalar metrics during validation. The last evaluated weights stay
-        loaded. By default the script handles validation.
+        Set ``auto_validate=True`` in the PyTorch recipe to enable automatic step-sync evaluation.
+        FLARE uses ``compute_metrics(batch)`` or a method marked with ``@flare.compute_metrics``
+        before training on each global model and for standalone validation requests. Return a
+        dictionary of batch means. FLARE weights them by sample count. No ``validation_step()``
+        is required for this path. Without a scorer, only standalone requests are handled, using
+        Lightning's ``trainer.validate()``. The server must request any final evaluation separately.
+        Use a single device or standard DDP. The last evaluated weights stay loaded.
 
     Hooks:
         Any callback in ``trainer.callbacks`` may define ``on_fl_receive(trainer, pl_module, fl_model)``
@@ -191,6 +202,8 @@ def patch(
             "trainer; remove it or let patch() create the callback."
         )
     step_mode = isinstance(fl_callback, _StepSyncFLCallback)
+    fl_callback.evaluator = evaluator
+    fl_callback.eval_dataloader = eval_dataloader
     if fl_callback.auto_validate:
         if not step_mode:
             raise ValueError("The recipe option auto_validate=True requires sync_every_n_steps in flare.patch()")
@@ -221,7 +234,7 @@ def patch(
     if hasattr(trainer, "fit"):
         if not isinstance(trainer.fit, _CheckedFit):
             trainer.fit = _CheckedFit(trainer)
-        trainer.fit.after_fit = fl_callback._validate_after_fit if step_mode else None
+        trainer.fit.callback = fl_callback
 
 
 class _CheckedFit:
@@ -230,22 +243,27 @@ class _CheckedFit:
     def __init__(self, trainer):
         self.trainer = trainer
         self.__wrapped__ = trainer.fit
-        self.after_fit = None
+        self.callback = None
 
     def __call__(self, *args, **kwargs):
-        # Only this invocation has a caller waiting to report a deferred error.
-        self.trainer.state._nvflare_fit_error = None
+        # Capture explicit loaders before Lightning can replace their sampler in DDP.
+        self.callback.fit_val_loader = kwargs.get("val_dataloaders", args[2] if len(args) > 2 else None)
         try:
-            result = self.__wrapped__(*args, **kwargs)
+            self.trainer.state._nvflare_fit_error = None
+            try:
+                result = self.__wrapped__(*args, **kwargs)
+            finally:
+                error = vars(self.trainer.state).pop("_nvflare_fit_error", None)
+            if error:
+                raise RuntimeError(error)
+            if isinstance(self.callback, _StepSyncFLCallback) and self.trainer.state.finished:
+                self.callback._validate_after_fit(self.trainer, *args, **kwargs)
+            return result
         finally:
-            # Lightning returns TrainerState from spawned ranks. Consume the error even if
-            # another hook failed, so the original exception wins and a retry starts clean.
-            error = vars(self.trainer.state).pop("_nvflare_fit_error", None)
-        if error:
-            raise RuntimeError(error)
-        if self.after_fit and self.trainer.state.finished:
-            self.after_fit(self.trainer, *args, **kwargs)
-        return result
+            self.callback.fit_val_loader = None
+            if self.callback.scorer is not None:
+                self.callback.metrics = None
+                self.callback.scorer = None
 
 
 class _FLCallbackBase(Callback):
@@ -270,6 +288,10 @@ class _FLCallbackBase(Callback):
         self._is_submit_model = False
         self._load_state_dict_strict = load_state_dict_strict
         self._algorithm_handler_manager = _AlgorithmHandlerManager()
+        self.evaluator = None
+        self.eval_dataloader = None
+        self.fit_val_loader = None
+        self.scorer = None
         self._pending_train_model = None
         self._fit_error = None
         self._restart_error = None
@@ -361,7 +383,17 @@ class _FLCallbackBase(Callback):
         self._round_start_global_step = None
         clear()
 
+    def _configure_scorer(self, trainer, pl_module):
+        loader = self.eval_dataloader if self.eval_dataloader is not None else self.fit_val_loader
+        self.scorer = GlobalEvaluator.create(trainer, pl_module, self.evaluator, loader)
+
     def _start_round(self, trainer, pl_module, input_model):
+        if self.scorer is not None:
+            # A previous explicit Lightning validation may have populated metrics.
+            # Always associate this reply with the weights actually loaded for this round.
+            if not trainer.strategy.reduce_boolean_decision(trainer.global_rank != 0 or bool(input_model.params)):
+                raise ValueError("Global scoring requires incoming model parameters")
+            self.metrics = self.scorer(trainer, pl_module)
         self._round_start_global_step = trainer.global_step
         self._algorithm_handler_manager.start_round(trainer=trainer, pl_module=pl_module, input_model=input_model)
         self._training_round_started = True
@@ -501,7 +533,14 @@ class _FLCallbackBase(Callback):
             and not self._training_round_started
             and trainer.state.fn == TrainerFn.VALIDATING
         ):
-            self.metrics = _extract_metrics(trainer.callback_metrics)
+            if self._is_evaluation and self.evaluator is not None:
+                # An explicit validate() still logs the application's Lightning metrics.
+                # The optional full-dataset evaluator owns the score sent to the server.
+                loader = self.eval_dataloader if self.eval_dataloader is not None else trainer.val_dataloaders
+                scorer = GlobalEvaluator.create(trainer, pl_module, self.evaluator, loader)
+                self.metrics = scorer(trainer, pl_module)
+            else:
+                self.metrics = _extract_metrics(trainer.callback_metrics)
             if self._is_evaluation and not self._defer_evaluation_reply:
                 self._send_evaluation(trainer, pl_module)
 
@@ -524,7 +563,7 @@ class _FLCallbackBase(Callback):
         """
 
         model = self._receive_model(trainer)
-        if self._defer_evaluation_reply:
+        if self._defer_evaluation_reply or (self._is_evaluation and self.evaluator is not None):
             # A missing payload would silently score the previously loaded weights.
             has_weights = model is not None and (trainer.global_rank != 0 or bool(model.params))
             if not trainer.strategy.reduce_boolean_decision(self._is_evaluation and has_weights):
@@ -554,9 +593,16 @@ class _FLCallbackBase(Callback):
     def _send(self, trainer, pl_module, model: FLModel):
         outgoing = model if trainer.global_rank == 0 else None
         # A peer's hook may fail. Agree on success before rank zero publishes the evaluation.
-        with _evaluation_stage(trainer, "preparing metrics") if self._defer_evaluation_reply else nullcontext():
+        guarded = self._defer_evaluation_reply or self.scorer is not None or self.evaluator is not None
+        with _evaluation_stage(trainer, "preparing metrics") if guarded else nullcontext():
+            protected = dict(outgoing.metrics) if guarded and outgoing is not None and outgoing.metrics else {}
             _call_fl_hooks(trainer, pl_module, "on_fl_before_send", outgoing)
-            if self._defer_evaluation_reply and outgoing is not None:
+            if protected and (
+                not isinstance(outgoing.metrics, dict)
+                or any(outgoing.metrics.get(k) != v for k, v in protected.items())
+            ):
+                raise ValueError("on_fl_before_send must preserve automatically computed global metrics")
+            if guarded and self._is_evaluation and outgoing is not None:
                 if outgoing.params is not None or not isinstance(outgoing.metrics, dict) or not outgoing.metrics:
                     raise RuntimeError("on_fl_before_send must preserve a nonempty metrics-only evaluation reply")
         if outgoing is not None:
@@ -727,6 +773,8 @@ class FLCallback(_FLCallbackBase):
 
     def on_train_start(self, trainer, pl_module):
         super().on_train_start(trainer, pl_module)
+        if self.evaluator is not None:
+            self._configure_scorer(trainer, pl_module)
         input_model = self._pending_train_model
         self._pending_train_model = None
         if input_model is None:
@@ -762,12 +810,6 @@ class _StepSyncFLCallback(_FLCallbackBase):
 
     def __init__(self, sync_every_n_steps: int, rank: int = 0, load_state_dict_strict: bool = True):
         super().__init__(rank=rank, load_state_dict_strict=load_state_dict_strict)
-        if self.train_with_evaluation:
-            raise ValueError(
-                "sync_every_n_steps does not support train_with_evaluation: no global-model validation runs "
-                "between syncs. Disable train_with_evaluation and evaluate the received global model in a "
-                "callback using on_fl_model_loaded and on_fl_before_send, or sync once per fit()."
-            )
         self.sync_every_n_steps = sync_every_n_steps
         self._trainer_step_budget = None
         self._received_model = None
@@ -779,12 +821,32 @@ class _StepSyncFLCallback(_FLCallbackBase):
         self._evaluation_pending = False
         # Only rank 0 receives SESSION_OPEN in attach mode. Agree before sanity checks or the first receive.
         if isinstance(trainer.strategy, DDPStrategy):
-            self.auto_validate = trainer.strategy.broadcast(self.auto_validate, src=0)
-        if self.auto_validate and not trainer.strategy.reduce_boolean_decision(trainer.enable_validation):
+            self.auto_validate, self.train_with_evaluation = trainer.strategy.broadcast(
+                (self.auto_validate, self.train_with_evaluation), src=0
+            )
+        use_scorer = self.auto_validate or self.train_with_evaluation or self.evaluator is not None
+        if isinstance(trainer.strategy, DDPStrategy):
+            use_scorer = trainer.strategy.reduce_boolean_decision(use_scorer, all=False)
+        if use_scorer:
+            self._configure_scorer(trainer, pl_module)
+        if self.scorer is None and self.train_with_evaluation:
             raise ValueError(
-                "auto_validate=True requires validation_step(), a validation data loader and "
-                "limit_val_batches > 0 on every rank. Configure Lightning validation or set "
-                "auto_validate=False in the recipe."
+                "Scoring incoming models during step sync requires compute_metrics(batch), "
+                "@flare.compute_metrics or an evaluator."
+            )
+        if (
+            self.scorer is None
+            and self.auto_validate
+            and not trainer.strategy.reduce_boolean_decision(trainer.enable_validation)
+        ):
+            raise ValueError(
+                "auto_validate=True requires compute_metrics(batch) with validation data or "
+                "validation_step(), a validation data loader and limit_val_batches > 0 on every rank."
+            )
+        if self.auto_validate and self.scorer is None and trainer.global_rank == 0:
+            self.logger.info(
+                "Using Lightning validation for standalone requests only. Define compute_metrics(batch) "
+                "to score incoming global models before training."
             )
         # An empty epoch can exhaust max_epochs without taking a step. Lift exhausted limits
         # before Lightning skips training, keeping usable budgets for scheduler estimation.
@@ -821,6 +883,18 @@ class _StepSyncFLCallback(_FLCallbackBase):
         if self._defer_evaluation_reply:
             self._validated_batch = True
 
+    def _score_pending_model(self, trainer, model):
+        # Lightning moves the module to CPU on teardown. Reuse the same module,
+        # validation data and precision policy as the incoming training models.
+        original_device = model.device
+        try:
+            with _evaluation_stage(trainer, "restoring evaluation device"):
+                model.to(trainer.strategy.root_device)
+            self._receive_and_update_model(trainer, model)
+            self.metrics = self.scorer(trainer, model)
+        finally:
+            model.to(original_device)
+
     def _validate_after_fit(
         self, trainer, model, train_dataloaders=None, val_dataloaders=None, datamodule=None, *args, **kwargs
     ):
@@ -834,18 +908,21 @@ class _StepSyncFLCallback(_FLCallbackBase):
             self._validated_batch = False
             self._defer_evaluation_reply = True
             try:
-                with _evaluation_stage(trainer, "validation"):
-                    trainer.validate(model, dataloaders=val_dataloaders, datamodule=datamodule, verbose=False)
-                    # An empty IterableDataset can still run epoch hooks that log default values.
-                    if not self._validated_batch:
-                        raise RuntimeError(
-                            "NVFlare evaluation task ran no validation batches. Check the validation loader "
-                            "and limit_val_batches."
-                        )
-                    if not self.metrics:
-                        raise RuntimeError(
-                            "NVFlare evaluation task produced no metrics. Check self.log() in validation_step()."
-                        )
+                if self.scorer is not None:
+                    self._score_pending_model(trainer, model)
+                else:
+                    with _evaluation_stage(trainer, "validation"):
+                        trainer.validate(model, dataloaders=val_dataloaders, datamodule=datamodule, verbose=False)
+                        # An empty IterableDataset can still run epoch hooks that log default values.
+                        if not self._validated_batch:
+                            raise RuntimeError(
+                                "NVFlare evaluation task ran no validation batches. Check the validation loader "
+                                "and limit_val_batches."
+                            )
+                        if not self.metrics:
+                            raise RuntimeError(
+                                "NVFlare evaluation task produced no metrics. Check self.log() in validation_step()."
+                            )
                 # Wait for every rank to finish validation, including user teardown hooks.
                 with _evaluation_stage(trainer, "sending metrics"):
                     self._send_evaluation(trainer, trainer.lightning_module)
@@ -932,21 +1009,6 @@ class _StepSyncFLCallback(_FLCallbackBase):
             key: value.detach().to("cpu", copy=True) if isinstance(value, Tensor) else copy.deepcopy(value)
             for key, value in pl_module.state_dict().items()
         }
-
-
-@contextmanager
-def _evaluation_stage(trainer, name):
-    """Keep peers from advancing to the next collective when one rank reports an error."""
-    error = None
-    try:
-        yield
-    except Exception as exc:
-        error = exc
-    success = trainer.strategy.reduce_boolean_decision(error is None)
-    if error is not None:
-        raise error
-    if not success:
-        raise RuntimeError(f"NVFlare evaluation task failed on another rank during {name}")
 
 
 def _skip_rest_of_epoch(pl_module):

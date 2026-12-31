@@ -48,8 +48,9 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
         model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
-        auto_validate: Let Lightning step sync answer validation requests after training.
-            Defaults to False. Set evaluate_final_model separately to request a final score.
+        auto_validate: Enable automatic evaluation in Lightning step sync. With compute_metrics(batch),
+            score each incoming model and answer validation requests. With validation_step() alone,
+            answer standalone requests only. Defaults to False. Set evaluate_final_model separately.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance

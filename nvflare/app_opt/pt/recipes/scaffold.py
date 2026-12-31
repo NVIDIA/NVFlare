@@ -91,8 +91,9 @@ class ScaffoldRecipe(Recipe):
         evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
             Clients must return metrics only, including ``accuracy``.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
-        auto_validate: Let Lightning step sync answer validation requests after training.
-            Defaults to False. Set evaluate_final_model separately to request a final score.
+        auto_validate: Enable automatic evaluation in Lightning step sync. With compute_metrics(batch),
+            score each incoming model and answer validation requests. With validation_step() alone,
+            answer standalone requests only. Defaults to False. Set evaluate_final_model separately.
         train_script: Path to the training script that will be executed on each client. Defaults to "client.py".
         train_args: Command line arguments to pass to the training script. Defaults to "".
         server_memory_gc_rounds: Run memory cleanup (gc.collect + malloc_trim) every N rounds on server.

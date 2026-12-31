@@ -86,9 +86,10 @@ class _FakeFlare:
         from nvflare.app_common.abstract.fl_model import MetaKey
 
         if model.metrics is not None:
-            assert model.params is None
             self.scores.append(model.metrics["score"])
-        self.sent_steps.append(model.meta.get(MetaKey.NUM_STEPS_CURRENT_ROUND) if model.metrics is None else "metrics")
+        self.sent_steps.append(
+            model.meta.get(MetaKey.NUM_STEPS_CURRENT_ROUND) if model.params is not None else "metrics"
+        )
         self.events.append("send")
         if clear_cache:
             self.clear()
@@ -138,6 +139,16 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
 
         def configure_optimizers(self):
             return torch.optim.SGD(self.parameters(), lr=0.1)
+
+    class ScoreNet(Net):
+        validation_step = pl.LightningModule.validation_step
+
+        def compute_metrics(self, batch):
+            if scenario == "score_error" and rank == 1:
+                raise RuntimeError("peer metric failed")
+            inputs, _ = batch
+            assert not self.training and inputs.device == self.fc.weight.device
+            return {"score": self.fc.weight[0, 0] + inputs[:, 0].square().mean()}
 
     class FailBeforeSend(pl.Callback):
         def on_fl_before_send(self, trainer, pl_module, fl_model):
@@ -206,11 +217,16 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             lightning_patch(trainer, sync_every_n_steps=2)
             inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
+            validation = loader
             net = Net()
+            if scenario in ("score", "score_error", "missing_scorer"):
+                if scenario != "missing_scorer" or rank == 0:
+                    net = ScoreNet()
+                validation = DataLoader(TensorDataset(inputs[:5], torch.arange(5)), batch_size=2)
             if scenario == "no_data" and rank == 1:
                 # Only the peer lacks validation. Both ranks must stop before the first receive.
                 trainer.limit_val_batches = 0
-            trainer.fit(net, train_dataloaders=loader, val_dataloaders=loader)
+            trainer.fit(net, train_dataloaders=loader, val_dataloaders=validation)
             while scenario == "manual":
                 evaluate = trainer.global_rank == 0 and fake.is_running() and fake.is_evaluate()
                 if not trainer.strategy.broadcast(evaluate, src=0):
@@ -320,3 +336,26 @@ def test_post_fit_evaluation_under_ddp(accelerator, scenario):
         assert rank0["scores"] == [1.5, 2.5]  # Each model's weight plus the mean rank.
         assert rank0["validated"] == rank1["validated"] == 4
         assert rank0["pending_task"] == "submit_model"
+
+
+@pytest.mark.skipif(not gloo_available, reason="torch.distributed gloo is required")
+@pytest.mark.parametrize("scenario", ["score", "score_error", "missing_scorer"])
+def test_step_sync_global_scoring_on_uneven_shards(scenario):
+    rank0, rank1 = _run_ranks("cpu", 12, scenario)
+    assert rank1["events"] == []
+    if scenario == "score":
+        assert rank0["ok"] and rank1["ok"], (rank0, rank1)
+        # No padded sample. Both incoming and standalone scores use all five examples exactly once.
+        assert rank0["scores"] == [6.0, 7.0, 7.0, 8.0]
+        assert rank0["sent_steps"] == [2, 2, "metrics", "metrics"]
+        assert rank0["pending_task"] == "submit_model"
+        assert rank0["global_step"] == rank1["global_step"] == 4
+        assert rank0["validated"] == rank1["validated"] == 0
+    else:
+        assert not rank0["ok"] and not rank1["ok"], (rank0, rank1)
+        assert rank0["sent_steps"] == []
+        if scenario == "missing_scorer":
+            assert "same scorer" in rank0["error"] and "same scorer" in rank1["error"]
+            assert rank0["events"] == []
+        else:
+            assert "another rank" in rank0["error"] and "peer metric failed" in rank1["error"]

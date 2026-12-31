@@ -40,9 +40,10 @@ class FedCERecipe(FedAvgRecipe):
     participate in every round. If participation changes, the aggregator logs
     a warning. Only the default mode retains estimates for absent clients.
 
-    With Lightning step sync, set ``auto_validate=True`` to answer validation requests
-    after training. This defaults to False. Set ``evaluate_final_model=True`` separately
-    to request a score for the final aggregate.
+    With Lightning step sync, ``auto_validate=True`` scores each incoming model with
+    ``compute_metrics(batch)`` and answers validation requests. With ``validation_step()``
+    alone, it handles standalone requests only. This defaults to False. Set
+    ``evaluate_final_model=True`` separately to request a final score.
 
     Client scripts using task lifetime must save and restore their previous local
     model, minus-model score history, and training state through the native task

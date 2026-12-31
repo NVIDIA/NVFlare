@@ -73,7 +73,7 @@ Step-bounded rounds also hit a round-length bug (#5453), fixed in #5454.
 
 ## Non-Goals
 
-- `train_with_evaluation` in step mode (see [`train_with_evaluation`](#train_with_evaluation)).
+- Running a nested Lightning validation loop inside the training loop.
 - Step sync across several `fit()` calls.
 - Sharded strategies and strategies that keep a separate master copy of the weights (FSDP, DeepSpeed, Megatron). They
   are not supported by the patched path today either, and step mode adds a risk for them: it loads the global model
@@ -113,8 +113,8 @@ In step mode:
   default `shutdown_timeout=0`, END_RUN terminates the trainer process group without waiting for an orderly exit, so
   DataLoader workers are killed and a traceback is logged. With `shutdown_timeout` set, the SHUTDOWN request makes the
   receive return no task, `fit()` returns and the script ends normally. In-process mode is not affected.
-- `train_with_evaluation=True` on the client executor raises `ValueError` when `patch()` runs, pointing users to the FL
-  hooks (`on_fl_model_loaded` and `on_fl_before_send`) for evaluating the received global model.
+- Set `auto_validate=True` on a PyTorch recipe and implement `compute_metrics(batch)` to score
+  each incoming model before the first local step. The same scorer handles standalone requests.
 - A site that stops on its own (`EarlyStopping`, `max_time`, `trainer.should_stop`) sends its open round, which may be
   shorter than N steps, and leaves. A round with no optimizer step yet is not sent: it would carry the received model
   unchanged, which FedAvg would skip anyway, and SCAFFOLD cannot compute a control update from zero steps. The
@@ -206,7 +206,7 @@ Rules:
    - A non-train task (evaluate, submit model): stop the same way, without loading it or clearing the Client API
      cache. With `auto_validate=True` in the PyTorch recipe, the patched `fit()` answers pending validation
      requests after training. Set `evaluate_final_model=True` separately to request a final score.
-     See [Final-model validation after Lightning step sync](lightning_post_fit_evaluation.md).
+     See [Global model evaluation with Lightning step sync](lightning_post_fit_evaluation.md).
      By default the task stays pending for the application. A script can handle evaluation manually as follows.
 
      ```python
@@ -297,13 +297,15 @@ The hooks expose the same points that `_AlgorithmHandlerManager` already uses in
 
 ## `train_with_evaluation`
 
-The internal executor setting `train_with_evaluation` requires a training reply to include metrics for the
-incoming global model. The server can use them for model selection (`IntimeModelSelector` reads them as `INITIAL_METRICS`). In fit-per-round
-mode they come from `trainer.validate()` before `fit()`. Step mode has no such call: in-fit validation evaluates the
-local model, and `FLCallback` already keeps in-fit metrics out of these metrics. Running Lightning's validation loop
-from inside `fit()` would rely on private Lightning internals and delay training by one validation pass per sync. Step
-mode therefore raises `ValueError` for `train_with_evaluation=True`, directing users to evaluate the received global
-model via the existing FL hooks (`on_fl_model_loaded` and `on_fl_before_send`).
+The internal executor setting `train_with_evaluation` requires a training reply to include metrics for
+the incoming global model. Fit-per-round clients can use an explicit `trainer.validate()` before
+`fit()`. Step sync needs a scorer before the first local step. If the executor requires that score,
+a missing scorer fails at fit startup. Scheduled Lightning validation measures local weights.
+
+The public recipe switch `auto_validate` lets step sync use `compute_metrics(batch)`, a decorated
+alternative or an explicit evaluator. With only `validation_step()`, automatic handling applies to
+standalone requests. See [global model evaluation](lightning_post_fit_evaluation.md).
+Existing scripts can continue using the manual callback below.
 
 For single-device and replicated DDP training (using a full, unsharded evaluation loader and a forward pass free of
 distributed collectives), a `GlobalModelEval(pl.Callback)` can score the received global model on rank 0:
@@ -378,7 +380,7 @@ _StepSyncFLCallback  N steps: on_train_start lifts the trainer's limits, on_trai
 
 1. `FLCallback` keeps its name, export, constructor (`rank`, `load_state_dict_strict`, `update_fit_loop`) and
    fit-per-round behaviour; the shared code moved to the base unchanged. A test pins its constructor and methods.
-2. `_StepSyncFLCallback` takes `sync_every_n_steps` and rejects `train_with_evaluation` in its constructor.
+2. `_StepSyncFLCallback` takes `sync_every_n_steps` and checks scoring prerequisites at fit startup.
 3. `patch()` picks the class from `sync_every_n_steps`, finds an existing callback through the base class, and raises
    when `sync_every_n_steps` is given and the existing callback is not a step callback with the same N. It installs
    `RestoreState` only for `FLCallback`.
@@ -481,7 +483,8 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
 | A non-train task mid-fit stops training and is handled by a later `trainer.validate()` | evaluate task after a sync |
 | SCAFFOLD and FedProx produce per-sync metadata | existing algorithm fixtures in step mode |
 | Hooks are called in order, once per received model, in both modes; edits take effect | recording callback; a hook that adds to `meta` and one that edits the received params |
-| Invalid `sync_every_n_steps`, `train_with_evaluation` in step mode, and a conflicting existing callback are rejected | `ValueError` from `patch()` |
+| Invalid `sync_every_n_steps` or conflicting callback | `ValueError` from `patch()` |
+| Missing required global scorer or validation data | Failed fit before training |
 | `GlobalModelEval` hook pattern scores the received global weights before training and attaches `fl_model.metrics` | `on_fl_model_loaded` + `on_fl_before_send` unit test |
 | Fit-per-round mode is unchanged | the existing tests; a test pins `FLCallback`'s constructor and methods |
 | Under DDP, all ranks pause at the same step, hold identical weights after each sync, only rank 0 sends, no hang | 2-rank test in `tests/integration_test/fast/lightning_step_sync_ddp_test.py`: CPU with gloo, and GPU with NCCL when two GPUs are available |

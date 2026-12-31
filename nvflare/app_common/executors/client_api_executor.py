@@ -173,7 +173,7 @@ class ClientAPIExecutor(Executor):
             allow_insecure_attach (bool): attach only. Deprecated compatibility argument with
                 no effect. Network Attach uses the site's existing CP trust model; a CJ-owned
                 shared-file route must always satisfy its filesystem protection checks.
-            auto_validate (bool): Let Lightning step sync answer validation requests after training.
+            auto_validate (bool): Enable automatic global model scoring in Lightning step sync.
         """
         super().__init__()
 

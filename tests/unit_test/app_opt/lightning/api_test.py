@@ -3230,6 +3230,21 @@ def test_post_fit_evaluation_rejects_epoch_metrics_from_an_empty_iterable():
     assert fake.is_evaluate()
 
 
+def test_post_fit_native_score_cannot_be_replaced_by_a_send_hook():
+    class Replace(pl.Callback):
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            if fl_model.params is None:
+                fl_model.metrics["accuracy"] = -1.0
+
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(9))])
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer(callbacks=[Replace()])
+        lightning_patch(trainer, sync_every_n_steps=2)
+        with pytest.raises(ValueError, match="on_fl_before_send"):
+            trainer.fit(RecordingNet(), datamodule=_DataModule())
+    assert fake.steps() == [2] and fake.is_evaluate()
+
+
 def test_post_fit_evaluation_rejects_a_hook_that_adds_weights():
     class AddWeights(pl.Callback):
         def on_fl_before_send(self, trainer, pl_module, fl_model):
@@ -3431,15 +3446,263 @@ def test_patch_rejects_invalid_sync_every_n_steps(invalid):
             lightning_patch(trainer, sync_every_n_steps=invalid)
 
 
-def test_patch_rejects_step_sync_with_train_with_evaluation():
-    config = {ConfigKey.TASK_EXCHANGE: {ConfigKey.TRAIN_WITH_EVAL: True}}
-    with _flare(_FakeFlare([]), config=config):
-        trainer = _pl_trainer(max_epochs=1)
-        with pytest.raises(ValueError, match="train_with_evaluation") as exc_info:
+def _round_scoring_config(auto=False):
+    return {ConfigKey.TASK_EXCHANGE: {ConfigKey.TRAIN_WITH_EVAL: True, ConfigKey.AUTO_VALIDATE: auto}}
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_step_sync_scores_incoming_weights_without_lightning_validation(auto):
+    class Net(_TrainOnlyNet):
+        def compute_metrics(self, batch):
+            x, y = batch
+            assert not self.training and not torch.is_grad_enabled()
+            calls.append((self.global_step, x[:, 0].tolist()))
+            return {"accuracy": (self.fc(x).argmax(1) == y).float().mean()}
+
+    calls = []
+    module = Net()
+    tasks = _train_tasks(2) + [("evaluate", _round_model(2)), ("evaluate", _round_model(3))]
+    for idx in (1, 3):
+        tasks[idx][1].params["fc.weight"] = torch.tensor([[0.0, 0.0], [1.0, 1.0]])
+    fake = _FakeFlare(tasks)
+    with _flare(fake, config=_auto_validate_config() if auto else _round_scoring_config()):
+        trainer = _pl_trainer(limit_val_batches=0)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        validation = TensorDataset(
+            torch.arange(3, dtype=torch.float32).unsqueeze(1).repeat(1, 2), torch.tensor([0, 1, 1])
+        )
+        trainer.fit(module, _loader(6), DataLoader(validation, batch_size=2))
+
+    assert [s.sample for s in module.seen] == list(range(4))
+    assert [m.params is not None for m in fake.sent] == [True, True] + ([False, False] if auto else [])
+    assert [m.metrics["accuracy"] for m in fake.sent] == pytest.approx([1 / 3, 1.0] * (2 if auto else 1))
+    assert [m.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] for m in fake.sent[:2]] == [2, 2]
+    assert calls == [(step, batch) for step in ([0, 2, 4, 4] if auto else [0, 2]) for batch in ([0.0, 1.0], [2.0])]
+    assert fake.is_evaluate() == (not auto)
+    assert trainer.global_step == 4
+
+
+def test_step_sync_requires_scorer_and_validation_data_before_receiving():
+    class Model(_TrainOnlyNet):
+        def compute_metrics(self, batch):
+            return {"accuracy": 1.0}
+
+    for model, loader, error in [(RecordingNet(), _loader(2), "compute_metrics"), (Model(), None, "validation data")]:
+        fake = _FakeFlare(_train_tasks(1))
+        with _flare(fake, config=_round_scoring_config()):
+            trainer = _pl_trainer()
             lightning_patch(trainer, sync_every_n_steps=2)
-        msg = str(exc_info.value)
-        assert "on_fl_model_loaded" in msg
-        assert "on_fl_before_send" in msg
+            with pytest.raises(ValueError, match=error):
+                trainer.fit(model, _loader(4), loader)
+        assert not fake.received and not fake.sent and trainer.global_step == 0
+
+
+def test_decorated_scorer_for_datamodule_leaves_local_metrics_and_rng_alone():
+    import nvflare.client.lightning as flare
+
+    class Net(RecordingNet):
+        @flare.compute_metrics
+        def score_batch(self, batch):
+            torch.rand(5)
+            return {"score": self.fc.weight[0, 0]}
+
+        def validation_step(self, batch, batch_idx):
+            self.log("score", -5.0, batch_size=1)
+
+    results = []
+    for enabled in [False, True]:
+        torch.manual_seed(7)
+        model = Net()
+        fake = _FakeFlare(_train_tasks(2) + [("evaluate", _round_model(9))])
+        with _flare(fake, config=_auto_validate_config() if enabled else {}):
+            trainer = _pl_trainer(val_check_interval=2)
+            lightning_patch(trainer, sync_every_n_steps=2)
+            trainer.fit(model, _DataModule())
+        assert trainer.callback_metrics["score"].item() == -5
+        results.append((torch.rand(3), fake.sent_snapshots[:2]))
+    assert torch.equal(results[0][0], results[1][0])
+    for a, b in zip(results[0][1], results[1][1]):
+        assert all(torch.equal(a[k], b[k]) for k in a)
+    assert [m.metrics for m in fake.sent] == [{"score": 0.0}, {"score": 1.0}, {"score": 9.0}]
+
+
+@pytest.mark.parametrize("sync", [None, 2])
+@pytest.mark.parametrize("prefetch", [True, False])
+def test_explicit_evaluator_owns_federated_scores_in_both_modes(sync, prefetch):
+    class Model(RecordingNet):
+        def compute_metrics(self, batch):
+            raise AssertionError("explicit evaluator takes precedence")
+
+        def validation_step(self, batch, batch_idx):
+            self.log("score", -99.0, batch_size=1)
+
+    calls = []
+
+    def evaluate(model, loader):
+        assert not model.training and not torch.is_grad_enabled()
+        count = 0
+        for x, y in loader:
+            assert x.dtype == model.fc.weight.dtype == torch.float64
+            count += len(model.fc(x))
+        calls.append(count)
+        return {"score": model.fc.weight[0, 0]}
+
+    module = Model()
+    fake = _FakeFlare(_train_tasks(2) + [("evaluate", _round_model(9))])
+    with _flare(fake, config=_auto_validate_config() if sync else {}):
+        trainer = _pl_trainer(precision="64-true", max_epochs=1)
+        lightning_patch(trainer, sync_every_n_steps=sync, evaluator=evaluate, eval_dataloader=_loader(3))
+        for _ in range(1 if sync else 2):
+            if prefetch:
+                trainer.validate(module, dataloaders=_loader(2), verbose=False)
+            trainer.fit(module, _loader(6 if sync else 2), _loader(2))
+        if sync is None:
+            trainer.validate(module, dataloaders=_loader(2), verbose=False)
+    assert [m.metrics for m in fake.sent] == [{"score": 0.0}, {"score": 1.0}, {"score": 9.0}]
+    assert calls == [3, 3, 3]
+
+
+@pytest.mark.parametrize("bad_model", [False, True])
+def test_explicit_validation_rejects_missing_weights_and_conflicting_hooks(bad_model):
+    class Replace(pl.Callback):
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            fl_model.metrics["score"] = -1.0
+
+    def evaluate(model, loader):
+        return {"score": sum(len(y) for _, y in loader)}
+
+    fake = _FakeFlare([("evaluate", FLModel(params={}) if bad_model else _round_model(9))])
+    with _flare(fake):
+        trainer = _pl_trainer(callbacks=[Replace()])
+        lightning_patch(trainer, evaluator=evaluate)
+        with pytest.raises((ValueError, RuntimeError), match="model parameters" if bad_model else "on_fl_before_send"):
+            trainer.validate(RecordingNet(), dataloaders=_loader(2), verbose=False)
+    assert not fake.sent
+
+
+@pytest.mark.parametrize("case", ["empty_input", "empty_data", "bad_metrics", "hook_conflict"])
+def test_global_scores_cannot_be_stale_or_overwritten(case):
+    class Net(_TrainOnlyNet):
+        def compute_metrics(self, batch):
+            if case == "bad_metrics":
+                return {"score": float("nan")}
+            return {"score": self.fc.weight[0, 0]}
+
+    class Replace(pl.Callback):
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            if case == "hook_conflict":
+                fl_model.metrics["score"] = -1.0
+
+    errors = {
+        "empty_input": "incoming model parameters",
+        "empty_data": "no validation samples",
+        "bad_metrics": "finite scalar",
+        "hook_conflict": "on_fl_before_send",
+    }
+    fake = _FakeFlare(_train_tasks(1) + [("train", FLModel(params={}))])
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer(callbacks=[Replace()])
+        lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=_loader(0 if case == "empty_data" else 2))
+        with pytest.raises(ValueError, match=errors[case]):
+            trainer.fit(Net(), _loader(6))
+    assert len(fake.sent) == int(case == "empty_input")
+    assert trainer.global_step == (2 if case in ("empty_input", "hook_conflict") else 0)
+
+
+def test_no_score_from_a_cancelled_round_survives_the_next_fit():
+    class Net(_TrainOnlyNet):
+        def compute_metrics(self, batch):
+            return {"score": self.fc.weight[0, 0]}
+
+    fake = _FakeFlare([("train", _round_model(7)), ("train", _round_model(9))])
+    stop = StopAtBatch(0)
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer(callbacks=[stop], accumulate_grad_batches=2)
+        lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=_loader(2))
+        module = Net()
+        trainer.fit(module, _loader(4))
+        assert not fake.sent and trainer.global_step == 0
+        assert trainer.fit.callback.metrics is None
+        fake.clear()
+        trainer.callbacks.remove(stop)
+        trainer.fit(module, _loader(4))
+    assert [m.metrics for m in fake.sent] == [{"score": 9.0}]
+
+
+def test_step_sync_uses_dedicated_data_without_consuming_local_validation():
+    class Dataset(torch.utils.data.Dataset):
+        def __init__(self):
+            self.calls = 0
+
+        def __len__(self):
+            return 2
+
+        def __getitem__(self, i):
+            self.calls += 1
+            return torch.tensor([float(self.calls), 0.0]), i
+
+    class Net(RecordingNet):
+        def compute_metrics(self, batch):
+            return {"global": batch[0][:, 0].mean()}
+
+        def validation_step(self, batch, batch_idx):
+            self.log("local", batch[0][:, 0].mean(), batch_size=1)
+
+    local = Dataset()
+    global_data = Dataset()
+    fake = _FakeFlare(_train_tasks(2))
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=DataLoader(global_data))
+        trainer.fit(Net(), _loader(4), DataLoader(local))
+    assert trainer.callback_metrics["local"].item() == 1.5 and local.calls == 2
+    assert [m.metrics for m in fake.sent] == [{"global": 1.5}, {"global": 3.5}]
+    assert global_data.calls == 4
+
+
+def test_identical_global_scores_with_explicit_lightning_validation_and_step_sync():
+    from torchmetrics import MetricCollection
+    from torchmetrics.classification import BinaryAccuracy
+
+    class Net(RecordingNet):
+        def __init__(self):
+            super().__init__()
+            self.local = MetricCollection({"accuracy": BinaryAccuracy()})
+
+        def compute_metrics(self, batch):
+            x, y = batch
+            logits = self.fc(x)
+            return {"accuracy": (logits.argmax(1) == y).float().mean(), "val_loss": F.cross_entropy(logits, y)}
+
+        def validation_step(self, batch, batch_idx):
+            x, y = batch
+            logits = self.fc(x)
+            self.local.update(logits.argmax(1), y)
+            self.log_dict(self.local, on_step=False, on_epoch=True)
+            self.log("val_loss", F.cross_entropy(logits, y), batch_size=len(y))
+
+    results = []
+    for sync in [None, 2]:
+        model = Net()
+        tasks = _train_tasks(2) + [("evaluate", _round_model(2))]
+        tasks[1][1].params["fc.weight"] = torch.tensor([[0.0, 0.0], [1.0, 1.0]])
+        fake = _FakeFlare(tasks)
+        validation = DataLoader(
+            TensorDataset(torch.tensor([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]), torch.tensor([0, 1, 1])), batch_size=2
+        )
+        with _flare(fake, config=_auto_validate_config() if sync else {}):
+            trainer = _pl_trainer(max_epochs=1)
+            lightning_patch(trainer, sync_every_n_steps=sync)
+            if sync:
+                trainer.fit(model, _loader(4), validation)
+            else:
+                for _ in range(2):
+                    trainer.validate(model, dataloaders=validation, verbose=False)
+                    trainer.fit(model, _loader(2), validation)
+                trainer.validate(model, dataloaders=validation, verbose=False)
+        assert [m.metrics["accuracy"] for m in fake.sent] == pytest.approx([1 / 3, 1.0, 1 / 3])
+        results.append([m.metrics["val_loss"] for m in fake.sent])
+    assert results[0] == pytest.approx(results[1])
 
 
 _ROUND_HOOKS = ["on_fl_receive", "on_fl_model_loaded", "on_fl_before_send"]

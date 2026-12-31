@@ -288,8 +288,50 @@ During training, the weights being scored depend on when validation runs.
   Its metrics and the ``ModelCheckpoint`` or ``EarlyStopping`` callbacks that monitor them describe
   the local model.
 
-To score each incoming global model in step sync, use the ``on_fl_model_loaded`` and
-``on_fl_before_send`` callback hooks. For single-device and replicated DDP training, rank 0
+**Automatic global model evaluation**
+
+A federated round can start halfway through a local epoch. To measure the weights the server sent
+before the site trains on them, set ``auto_validate=True`` on the PyTorch recipe in ``job.py``.
+It defaults to ``False``. In the Lightning module, define one method that returns scalar batch means.
+
+.. code-block:: python
+
+    # Inside your LightningModule
+    def compute_metrics(self, batch):
+        x, y = batch
+        logits = self(x)
+        return {"accuracy": (logits.argmax(1) == y).float().mean()}
+
+In ``client.py``, keep the same call to ``flare.patch(trainer, sync_every_n_steps=100)`` and
+``trainer.fit(model, datamodule=dm)``. FLARE calls the method on the validation data before each
+round's first optimizer step and attaches the score to the training update. If the server later
+sends a separate model to evaluate, FLARE uses the same method and returns metrics only.
+You do not need ``validation_step()`` for these scores. Lightning may log that it skips its own
+validation loop when you supply validation data without that method. FLARE still runs its scorer.
+
+* FLARE looks for ``compute_metrics(batch)`` first. To keep a different method name, mark one
+  method with ``@flare.compute_metrics``. Keep it independent of ``self.log()``, training counters
+  and local TorchMetrics state. For local Lightning validation, you can also call this method
+  from ``validation_step()`` and log its results there.
+* Use a single validation DataLoader supplied to ``fit()``, the data module or the model. The
+  global scorer uses the full loader, independently of Lightning's local validation schedule
+  and ``limit_val_batches``. For mutable datasets, persistent workers or different local transforms,
+  pass ``eval_dataloader=separate_loader`` to ``flare.patch()`` with an independent dataset instance.
+  Supply batches ready for evaluation. FLARE applies device and precision conversion directly.
+* FLARE weights batch means by sample count. For stateful metrics like AUROC, supply
+  ``evaluator=my_evaluator`` to ``flare.patch()``. This overrides method discovery.
+  Define ``my_evaluator(model, dataloader)`` to iterate over device-ready batches and return
+  a dictionary of finite scalar scores for the full dataset. Use fresh state for each model.
+* For standard DDP, supply a sequential, unsharded loader with ``drop_last=False``. FLARE
+  divides examples among ranks without padding for batch scoring. Full-dataset evaluators
+  run on rank zero. Avoid distributed collectives in either scoring function.
+* If you keep your own evaluation callback, leave automatic scoring off or remove the duplicate
+  calculation. Send hooks may add metrics but cannot overwrite an automatic score.
+
+**Manual per-round evaluation**
+
+You can also score incoming models with ``on_fl_model_loaded`` and ``on_fl_before_send``.
+For single-device and replicated DDP training, rank 0
 can run a full, unsharded evaluation loader with a forward pass free of distributed collectives:
 
 .. code-block:: python
@@ -373,8 +415,8 @@ weights, set two options in the PyTorch recipe in ``job.py``. Both default to ``
     )
 
 * ``evaluate_final_model=True`` asks the server to send the final aggregate back for scoring.
-* ``auto_validate=True`` lets Lightning step sync answer that request. By itself it schedules
-  no validation and adds no evaluation before a training round.
+* ``auto_validate=True`` lets Lightning step sync answer that request. If a global scorer is
+  configured, it also scores the model that starts each training round.
 
 Keep the usual step-sync code in ``client.py``.
 
@@ -387,17 +429,17 @@ Keep the usual step-sync code in ``client.py``.
     flare.patch(trainer, sync_every_n_steps=100)
     trainer.fit(model, datamodule=dm)
 
-With ``auto_validate=True``, Lightning must have a ``validation_step()``, a validation data
-source and ``limit_val_batches > 0`` on every rank. FLARE checks these at the start of
-``fit()``, before the first training update, even if the server requests no score.
-For a training-only module without validation, leave ``auto_validate`` off.
+If your module already uses ``validation_step()`` and has no global scorer, FLARE answers
+standalone requests through Lightning's ``trainer.validate()`` after training. Incoming
+models are left to your existing callbacks. This path needs validation data, a positive
+``limit_val_batches`` and a data module that supports ``setup("validate")`` if one is used.
+Log epoch metrics with names matching the server's ``key_metric``. Use ``sync_dist=True``
+for scalar values that Lightning should reduce across ranks.
 
-After Lightning finishes training, the patched ``fit()`` runs ``trainer.validate()`` for each pending
-evaluation task. It uses the same data module, validation loaders or module-defined validation
-data. A data module must support ``setup("validate")``. Log epoch metrics in ``validation_step()``
-with a key that matches the recipe's ``key_metric``. Empty or skipped validation raises an error.
-On standard DDP, use ``sync_dist=True`` for scalar metrics that Lightning should reduce across ranks.
-The option supports a single device or ``strategy="ddp"`` with persistent ranks.
+FLARE checks the selected evaluation path at fit startup. Without a usable scorer or
+native validation setup, training stops before the first optimizer step. Missing metrics
+or empty validation runs also cause an error. Automatic handling supports a single device
+and standard DDP with persistent ranks.
 
 Rank 0 sends metrics only. The client waits for the next task or shutdown. A different task stays
 pending for your script. The module retains the last evaluated weights. Restore a local

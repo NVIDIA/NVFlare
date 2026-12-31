@@ -117,7 +117,7 @@ class ScriptRunner:
             execution_mode: Optional explicit ``in_process`` or ``external_process`` mode.
                 Use ``ClientAPIExecutor`` directly for an independently managed trainer
                 in ``attach`` mode.
-            auto_validate: Enable automatic validation after Lightning step-sync training.
+            auto_validate: Enable automatic global model scoring in Lightning step sync.
         """
         if not isinstance(auto_validate, bool):
             raise TypeError("auto_validate must be a bool")
