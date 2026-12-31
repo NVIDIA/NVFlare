@@ -80,6 +80,22 @@ def test_existing_job_imports_as_fedavg_with_its_client(case_project, case_id):
 
 
 @pytest.mark.parametrize(
+    ("case_id", "source", "names"),
+    [
+        ("pytorch-convert-scaffold", "eval-pt", {"train.py", "model.py"}),
+        ("pytorch-iterative-rerun", "hello-pt", {"train.py", "model.py", "job.py", "client.py"}),
+        ("pytorch-convert-custom-aggregation", "hello-pt", {"train.py", "model.py"}),
+    ],
+)
+def test_pytorch_starting_files_match_the_requested_workflow(case_project, case_id, source, names):
+    project = case_project(case_id)
+    fixture = SKILLS / "nvflare-convert-pytorch/evals/files" / source
+    assert {path.name for path in project.iterdir()} == names
+    for name in names:
+        assert (project / name).read_bytes() == (fixture / name).read_bytes()
+
+
+@pytest.mark.parametrize(
     ("case_id", "next_action"),
     [
         ("autofl-literature-batch-before-tuning", "develop_literature_batch"),

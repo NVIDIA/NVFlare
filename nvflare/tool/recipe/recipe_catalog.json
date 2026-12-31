@@ -177,6 +177,34 @@
             "required": false,
             "default": null,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -298,7 +326,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -355,6 +383,34 @@
             "type": "Optional[Dict[str, Any]]",
             "required": false,
             "default": null,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -530,6 +586,34 @@
             "type": "Optional[Dict[str, Any]]",
             "required": false,
             "default": null,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -993,6 +1077,34 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -1171,6 +1283,34 @@
             "type": "bool",
             "required": false,
             "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -1422,6 +1562,34 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -1707,6 +1875,34 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -1881,6 +2077,34 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -2113,6 +2337,34 @@
             "required": false,
             "default": 0,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -2137,7 +2389,8 @@
           "contribution_fairness"
         ],
         "notes": [
-          "Client scripts must return fedce_minus_val metadata; FedCE is not a passive FedAvg flag."
+          "Client scripts must return fedce_minus_val and use the applied weight for leave-one-out validation.",
+          "Set estimate_only=True to report contributions while using standard FedAvg aggregation."
         ]
       },
       "detail": {
@@ -2169,7 +2422,8 @@
         ],
         "privacy_compatible": [],
         "notes": [
-          "Client scripts must return fedce_minus_val metadata; FedCE is not a passive FedAvg flag."
+          "Client scripts must return fedce_minus_val and use the applied weight for leave-one-out validation.",
+          "Set estimate_only=True to report contributions while using standard FedAvg aggregation."
         ],
         "parameters": [
           {
@@ -2226,6 +2480,13 @@
             "type": "str",
             "required": false,
             "default": "plus",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "estimate_only",
+            "type": "bool",
+            "required": false,
+            "default": false,
             "kind": "keyword_only"
           },
           {
@@ -2346,6 +2607,34 @@
             "required": false,
             "default": false,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -2456,7 +2745,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -2610,7 +2899,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -2674,6 +2963,34 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -2828,6 +3145,34 @@
             "type": "int",
             "required": false,
             "default": 0,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -3130,6 +3475,34 @@
             "required": false,
             "default": "job",
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3247,6 +3620,13 @@
             "type": "float",
             "required": false,
             "default": 10,
+            "kind": "positional_or_keyword"
+          },
+          {
+            "name": "precision",
+            "type": "int",
+            "required": false,
+            "default": 4,
             "kind": "positional_or_keyword"
           }
         ],
@@ -3384,6 +3764,34 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -3523,6 +3931,34 @@
             "required": false,
             "default": false,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [],
@@ -3640,7 +4076,7 @@
             "name": "server_expected_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "keyword_only"
           },
           {
@@ -3676,6 +4112,34 @@
             "type": "bool",
             "required": false,
             "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -3820,6 +4284,34 @@
             "required": false,
             "default": 0,
             "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
+            "kind": "keyword_only"
           }
         ],
         "optional_dependencies": [
@@ -3951,6 +4443,34 @@
             "type": "str",
             "required": false,
             "default": "job",
+            "kind": "keyword_only"
+          },
+          {
+            "name": "evaluate_final_model",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "final_evaluation_timeout",
+            "type": "int",
+            "required": false,
+            "default": 6000,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "keyword_only"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "keyword_only"
           }
         ],
@@ -4188,7 +4708,7 @@
             "name": "aggregation_format",
             "type": "ExchangeFormat",
             "required": false,
-            "default": "numpy",
+            "default": "pytorch",
             "kind": "positional_or_keyword"
           },
           {
@@ -4210,6 +4730,20 @@
             "type": "Literal['min', 'max']",
             "required": false,
             "default": "max",
+            "kind": "positional_or_keyword"
+          },
+          {
+            "name": "keep_model_history",
+            "type": "bool",
+            "required": false,
+            "default": false,
+            "kind": "positional_or_keyword"
+          },
+          {
+            "name": "model_history_interval",
+            "type": "int",
+            "required": false,
+            "default": 1,
             "kind": "positional_or_keyword"
           }
         ],

@@ -29,6 +29,8 @@ class CyclicRecipe(BaseCyclicRecipe):
     mounted files; references are supported only where documented in :mod:`nvflare.recipe.secrets`.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name identifier for the federated learning job. Defaults to "cyclic".
         model: Starting model object to begin training. Can be:
             - nn.Module instance
@@ -41,12 +43,15 @@ class CyclicRecipe(BaseCyclicRecipe):
             Note: PyTorch requires model when using initial_ckpt (for architecture).
         num_rounds: Number of complete training rounds to execute. Defaults to 2.
         min_clients: Minimum number of clients required to participate. Must be >= 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the client training script to execute.
         train_args: Additional command-line arguments to pass to the training script.
         launch_external_process: Whether to run training in a separate process. Defaults to False.
         command: Shell command to execute the training script. Defaults to "python3 -u".
         framework: ML framework type for compatibility. Defaults to FrameworkType.PYTORCH.
-        server_expected_format: Data exchange format between server and clients.
+        server_expected_format: Data exchange format between server and clients. Defaults to PyTorch.
         params_transfer_type: Method for transferring model parameters.
         server_memory_gc_rounds: Run memory cleanup every N rounds on server. Defaults to 1.
         task_assignment_timeout: Seconds to wait for the assigned client to request its task.
@@ -68,7 +73,7 @@ class CyclicRecipe(BaseCyclicRecipe):
         launch_external_process: bool = False,
         command: str = "python3 -u",
         framework: FrameworkType = FrameworkType.PYTORCH,
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         params_transfer_type: TransferType = TransferType.FULL,
         server_memory_gc_rounds: int = 1,
         client_memory_gc_rounds: int = 0,
@@ -77,6 +82,10 @@ class CyclicRecipe(BaseCyclicRecipe):
         shutdown_timeout: float = 0.0,
         server_config_overrides: Optional[Dict[str, Any]] = None,
         client_config_overrides: Optional[Dict[str, Any]] = None,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate initial_ckpt early (base class won't see it since we pass None)
         from nvflare.recipe.utils import validate_ckpt
@@ -114,6 +123,10 @@ class CyclicRecipe(BaseCyclicRecipe):
             shutdown_timeout=shutdown_timeout,
             server_config_overrides=server_config_overrides,
             client_config_overrides=client_config_overrides,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
 
     def _setup_model_and_persistor(self, job) -> str:

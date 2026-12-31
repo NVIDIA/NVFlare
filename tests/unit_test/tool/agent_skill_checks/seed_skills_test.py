@@ -1036,13 +1036,59 @@ def test_conversion_hello_world_prompts_authorize_required_public_model_artifact
     examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
 
     for example_name in ("pytorch-conversion", "lightning-conversion", "huggingface-conversion"):
-        readme = examples_root / example_name / "README.md"
-        normalized = " ".join(readme.read_text(encoding="utf-8").split())
+        prompt = examples_root / example_name / "prompt.md"
+        normalized = " ".join(prompt.read_text(encoding="utf-8").split())
 
-        assert "You may download any required public model artifacts" in normalized
-        assert "including tokenizer and configuration files" in normalized
-        assert "if they are not already cached" in normalized
-        assert "Proceed without asking for additional confirmation" in normalized
+        assert "You may download any required public model artifacts" in normalized, prompt
+        assert "including tokenizer and configuration files" in normalized, prompt
+        assert "if they are not already cached" in normalized, prompt
+        assert "Proceed without asking for additional confirmation" in normalized, prompt
+
+
+def test_hello_world_readmes_link_to_standalone_prompts():
+    repo_root = Path(__file__).resolve().parents[4]
+    examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
+
+    for example_name in (
+        "pytorch-conversion",
+        "lightning-conversion",
+        "huggingface-conversion",
+        "fedstats-tabular",
+        "fedstats-image",
+    ):
+        example = examples_root / example_name
+        prompt = (example / "prompt.md").read_text(encoding="utf-8")
+        readme = (example / "README.md").read_text(encoding="utf-8")
+
+        assert prompt.strip(), example_name
+        assert "[prompt.md](prompt.md)" in readme, example_name
+        assert " ".join(prompt.split()) not in " ".join(readme.split()), example_name
+
+
+def test_hello_world_readmes_distinguish_runtime_and_download_requirements():
+    examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
+    for readme in (examples_root / "README.md", *examples_root.glob("*/README.md")):
+        text = " ".join(readme.read_text(encoding="utf-8").split())
+        assert "Node.js 22.20.0 or later" in text and "`npx`" in text, readme
+        if readme.parent == examples_root:
+            assert "Git checkout or source ZIP" in text, readme
+            assert "training examples require NVFLARE 2.9.0 or later" in text, readme
+            assert "FedStats examples require NVFLARE 2.10.x" in text, readme
+        else:
+            version = "2.10.x" if readme.parent.name.startswith("fedstats-") else "2.9.0 or later"
+            assert f"Git checkout or source ZIP requires NVFLARE {version}" in text, readme
+        assert "standalone download requires NVFLARE 2.10.0 or later" in text, readme
+        assert "`nvflare examples get`" in text and "`nvflare examples revision`" in text, readme
+
+
+def test_hello_world_huggingface_prompt_preserves_local_epochs_and_site_splits():
+    examples_root = Path(__file__).resolve().parents[4] / "examples" / "hello-world" / "agent-skills"
+    prompt = " ".join((examples_root / "huggingface-conversion" / "prompt.md").read_text(encoding="utf-8").split())
+
+    assert "2 clients and 2 rounds" in prompt
+    assert "one local epoch per client per round" in prompt
+    assert "deterministically" in prompt and "without overlap" in prompt
+    assert "two training records and one validation record per client" in prompt
 
 
 def test_skills_readme_frontmatter_example_includes_required_author():

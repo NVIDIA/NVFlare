@@ -21,6 +21,7 @@ import torch
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationShapeError,
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     _is_aggregatable_metric_value,
     filter_aggregatable_metrics,
@@ -227,6 +228,18 @@ class TestWeightedAggregationHelper:
         expected = torch.tensor([8.0 / 3, 16.0 / 3, 24.0 / 3])
         assert torch.allclose(result["w"], expected)
 
+    def test_bfloat16_parameter_mean_keeps_contributions_beyond_256(self):
+        helper = WeightedAggregationHelper(widen_fp16_params=True)
+        update = torch.ones(1, dtype=torch.bfloat16)
+        # In BF16, adding 1 to a running sum of 256 rounds back to 256.
+        for i in range(512):
+            helper.add({"w": update}, 1.0, f"site-{i}", 0)
+
+        result = helper.get_result()["w"]
+        assert result.dtype == torch.bfloat16
+        assert result.item() == 1.0
+        assert update.item() == 1.0
+
     def test_pytorch_int_tensor_weighting(self):
         """Test PyTorch integer tensors are weighted the same as float tensors."""
         helper = WeightedAggregationHelper()
@@ -243,6 +256,68 @@ class TestWeightedAggregationHelper:
 
         expected = torch.tensor([7.0, 14.0, 21.0])
         assert torch.allclose(result["count"], expected)
+
+    @pytest.mark.parametrize("dtype", [torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64, torch.bool])
+    @pytest.mark.parametrize("weights", [(2, 3), (2, 3.0)])
+    @pytest.mark.parametrize("weigh_by_local_iter", [True, False])
+    def test_pytorch_integral_accumulator(self, dtype, weights, weigh_by_local_iter):
+        helper = WeightedAggregationHelper(weigh_by_local_iter=weigh_by_local_iter)
+        values = ([True, False], [False, True]) if dtype == torch.bool else ([100, 120], [80, 60])
+        inputs = [torch.tensor(value, dtype=dtype) for value in values]
+        originals = [value.clone() for value in inputs]
+        expected = torch.zeros(2)
+        for i, (value, weight) in enumerate(zip(inputs, weights)):
+            helper.add({"count": value}, weight=weight, contributor_name=f"site-{i}", contribution_round=0)
+            expected += originals[i].float() * (weight if weigh_by_local_iter else 1)
+        expected /= sum(weights)
+
+        result = helper.get_result()
+
+        torch.testing.assert_close(result["count"], expected)
+        for value, original in zip(inputs, originals):
+            assert torch.equal(value, original)
+        assert helper.get_len() == 0
+
+    @pytest.mark.parametrize("default_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+    @pytest.mark.parametrize("weigh_by_local_iter", [True, False])
+    def test_integral_accumulator_ignores_low_precision_default(self, default_dtype, weigh_by_local_iter):
+        original_dtype = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(default_dtype)
+            first = torch.nn.BatchNorm1d(2).state_dict()["num_batches_tracked"]
+            first.fill_(40000)
+            second = first.clone()
+            helper = WeightedAggregationHelper(weigh_by_local_iter=weigh_by_local_iter)
+            weight = 2 if weigh_by_local_iter else 1
+            helper.add({"num_batches_tracked": first}, weight, "site-1", 0)
+            helper.add({"num_batches_tracked": second}, weight, "site-2", 0)
+            result = helper.get_result()["num_batches_tracked"]
+            assert result.dtype == (torch.float64 if default_dtype == torch.float64 else torch.float32)
+            assert result.item() == 40000
+            model = torch.nn.BatchNorm1d(2)
+            model.load_state_dict({"num_batches_tracked": result}, strict=False)
+            assert model.num_batches_tracked.item() == 40000
+            assert first.item() == second.item() == 40000
+            assert first.dtype == second.dtype == torch.int64
+            assert torch.get_default_dtype() == default_dtype
+        finally:
+            torch.set_default_dtype(original_dtype)
+
+    def test_pytorch_batchnorm_state_with_integer_weights(self):
+        first = torch.nn.BatchNorm1d(2).state_dict()
+        second = torch.nn.BatchNorm1d(2).state_dict()
+        first["num_batches_tracked"].fill_(2)
+        second["num_batches_tracked"].fill_(4)
+        helper = WeightedAggregationHelper()
+        helper.add(first, weight=2, contributor_name="site-1", contribution_round=0)
+        helper.add(second, weight=3, contributor_name="site-2", contribution_round=0)
+
+        result = helper.get_result()
+
+        for key in first:
+            torch.testing.assert_close(result[key], (first[key] * 2.0 + second[key] * 3.0) / 5)
+        assert first["num_batches_tracked"].item() == 2
+        assert second["num_batches_tracked"].item() == 4
 
     def test_pytorch_mixed_float_int_tensors(self):
         """Test mixed float and integer tensors."""
@@ -560,6 +635,206 @@ class TestShapeValidation:
         helper.add({"weight": ListShapeValue()}, 1.0, "site-2", 0)
 
         np.testing.assert_array_equal(helper.get_result()["weight"], np.array([2.0, 3.0]))
+
+
+class TestNumericValidation:
+    @pytest.mark.parametrize(
+        ("key", "value", "message"),
+        [
+            ("w", None, "unsupported value type"),
+            ("w", "x", "unsupported value type"),
+            ("w", b"x", "unsupported value type"),
+            ("w", [1.0], "unsupported value type"),
+            ("w", {"nested": 1.0}, "unsupported value type"),
+            ("w", 10**400, "exceeds the float range"),
+            (3, 1.0, "must be a string"),
+        ],
+    )
+    def test_invalid_plaintext_input_preserves_the_running_total(self, key, value, message):
+        helper = WeightedAggregationHelper(exclude_vars="excluded")
+        helper.add({"w": np.ones(1)}, 1.0, "first", 0)
+        with pytest.raises(AggregationValidationError, match=message):
+            helper.add({"early": np.ones(1), key: value}, 1.0, "bad", 0)
+        assert helper.get_len() == 1
+        assert helper.counts == {"w": 1.0}
+        np.testing.assert_array_equal(helper.get_result()["w"], [1.0])
+
+    @pytest.mark.parametrize(
+        ("dtype", "value", "weight"),
+        [(torch.float16, 65504.0, 1e-8), (torch.bfloat16, 3e38, 1e-41)],
+    )
+    @pytest.mark.parametrize("small_first", [False, True])
+    def test_narrow_tensor_keeps_tiny_weight_in_either_order(self, dtype, value, weight, small_first):
+        sample = torch.tensor([value], dtype=dtype)
+        inputs = [(torch.zeros_like(sample), 1.0), (sample, weight)]
+        if small_first:
+            inputs.reverse()
+        helper = WeightedAggregationHelper()
+        for index, (tensor, scale) in enumerate(inputs):
+            helper.add({"w": tensor}, scale, f"site-{index}", 0)
+        expected = sample.mul(weight).div(1.0 + weight)
+        assert expected.item() > 0
+        assert helper.get_len() == 2
+        torch.testing.assert_close(helper.get_result()["w"], expected, rtol=0, atol=0)
+
+    @pytest.mark.parametrize("array", [np.array, torch.tensor], ids=["numpy", "torch"])
+    @pytest.mark.parametrize(
+        "bad_value", [float("nan"), float("inf"), -float("inf")], ids=["nan", "inf", "negative-inf"]
+    )
+    def test_late_nonfinite_value_rejects_entire_contribution(self, array, bad_value):
+        helper = WeightedAggregationHelper(exclude_vars="excluded")
+        helper.add({"early": array([1.0]), "late": array([2.0])}, 2.0, "first", 0)
+        before = helper.get_aggregation_stats()
+
+        class LazyValue:
+            def materialize(self):
+                return array([bad_value])
+
+        with pytest.raises(AggregationValidationError, match="late.*nonfinite"):
+            helper.add(
+                {"excluded": None, "new": array([8.0]), "early": array([90.0]), "late": LazyValue()}, 3.0, "bad", 0
+            )
+        assert helper.get_aggregation_stats() == before
+        assert helper.counts == {"early": 2.0, "late": 2.0}
+        np.testing.assert_array_equal(helper.total["early"], [2.0])
+        np.testing.assert_array_equal(helper.total["late"], [4.0])
+
+        helper.add({"early": array([3.0]), "late": array([4.0])}, 2.0, "good", 0)
+        result = helper.get_result()
+        np.testing.assert_array_equal(result["early"], [2.0])
+        np.testing.assert_array_equal(result["late"], [3.0])
+        assert helper.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "good"]
+
+    @pytest.mark.parametrize(
+        ("value", "weight", "error"),
+        [
+            pytest.param(np.float64(0), 1e308, "sum of weights", id="denominator-overflow"),
+            pytest.param(np.array([1e308]), 2.0, "weighted sum", id="weighted-numerator-overflow"),
+            pytest.param(torch.tensor([3e38]), 2.0, "weighted sum", id="torch-weighted-numerator-overflow"),
+            pytest.param(1e308, 1.0, "weighted sum", id="running-sum-overflow"),
+        ],
+    )
+    def test_rejects_nonfinite_accumulation_of_finite_values(self, value, weight, error):
+        helper = WeightedAggregationHelper()
+        initial = value if weight != 2.0 else value * 0
+        helper.add({"w": initial}, weight, "first", 0)
+        with pytest.raises(AggregationValidationError, match=error):
+            helper.add({"w": value}, weight, "bad", 0)
+
+        assert helper.get_len() == 1
+        assert helper.counts == {"w": weight}
+        np.testing.assert_array_equal(helper.get_result()["w"], initial)
+
+    def test_all_masked_numpy_values_remain_masked(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": np.ma.array([1.0, 2.0], mask=True)}, 1.0, "site-1", 0)
+        assert np.ma.getmaskarray(helper.get_result()["w"]).all()
+
+    def test_numeric_numpy_object_arrays_are_aggregated_and_checked(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": np.array([1.0, 2.0], dtype=object)}, 1.0, "first", 0)
+        with pytest.raises(AggregationValidationError, match="nonfinite"):
+            helper.add({"w": np.array([1.0, float("inf")], dtype=object)}, 1.0, "bad", 0)
+        helper.add({"w": np.array([3.0, 4.0], dtype=object)}, 1.0, "second", 0)
+        np.testing.assert_array_equal(helper.get_result()["w"], [2.0, 3.0])
+
+    def test_rejects_finite_unweighted_total_that_would_normalize_to_infinity(self):
+        helper = WeightedAggregationHelper(weigh_by_local_iter=False)
+        with pytest.raises(AggregationValidationError, match="normalized value"):
+            helper.add({"w": torch.ones(1, dtype=torch.float32)}, 1e-39, "bad", 0)
+        assert helper.get_len() == 0
+        assert helper.get_result() == {}
+
+    def test_filter_keeps_finite_keys_and_omits_nonfinite_scalars_and_arrays(self):
+        metrics = {
+            "valid": np.array([0.1, 0.2]),
+            "scalar": float("nan"),
+            "array": np.array([1.0, np.nan]),
+            "tensor": torch.tensor([1.0, float("inf")]),
+        }
+        skipped = []
+        filtered = filter_aggregatable_metrics(metrics, warn_skipped=lambda key, _: skipped.append(key))
+        assert set(filtered) == {"valid"}
+        np.testing.assert_array_equal(filtered["valid"], metrics["valid"])
+        assert skipped == ["scalar", "array", "tensor"]
+
+    @pytest.mark.parametrize(
+        ("value", "weight", "error"),
+        [
+            pytest.param(torch.ones(1), 1e40, "division dtype", id="torch-denominator-cast-overflow"),
+            pytest.param(torch.empty(0), 1e-50, "division dtype", id="torch-denominator-cast-underflow"),
+            pytest.param(np.ones(1, dtype=np.float32), 1e46, "reciprocal", id="numpy-reciprocal-cast-underflow"),
+        ],
+    )
+    def test_denominator_must_work_in_tensor_dtype(self, value, weight, error):
+        helper = WeightedAggregationHelper(weigh_by_local_iter=False)
+        with pytest.raises(AggregationValidationError, match=error):
+            helper.add({"w": value}, weight, "bad", 0)
+        assert helper.get_len() == 0
+        assert helper.get_result() == {}
+
+    @pytest.mark.parametrize(
+        ("value", "weight"),
+        [
+            pytest.param(np.ones(1, dtype=np.float16), 1e-5, id="float16-large-reciprocal"),
+            pytest.param(np.empty(0, dtype=np.float32), 1e-50, id="float32-empty-large-reciprocal"),
+        ],
+    )
+    def test_numpy_normalization_uses_the_backends_promoted_dtype(self, value, weight):
+        helper = WeightedAggregationHelper()
+        with np.errstate(over="ignore", invalid="ignore"):
+            expected = (value * weight) * (1.0 / weight)
+            scale_fits = np.isfinite(expected.dtype.type(1.0 / weight))
+
+        if scale_fits:
+            helper.add({"w": value}, weight, "site", 0)
+            result = helper.get_result()["w"]
+            assert result.dtype == expected.dtype
+            np.testing.assert_array_equal(result, expected)
+        else:
+            with pytest.raises(AggregationValidationError, match="reciprocal"):
+                helper.add({"w": value}, weight, "site", 0)
+            assert helper.get_result() == {}
+
+    def test_numpy_reciprocal_can_round_to_a_finite_scalar(self):
+        value = np.ones(1, dtype=np.float16)
+        # This reciprocal is above the float16 maximum, but rounds back to a finite
+        # value on a backend that keeps the multiplication in float16.
+        helper = WeightedAggregationHelper()
+        helper.add({"w": value}, 1.0 / 65510, "site", 0)
+        np.testing.assert_allclose(helper.get_result()["w"], value, rtol=0.002)
+
+    def test_weighted_torch_contribution_overflow_does_not_change_the_running_total(self):
+        helper = WeightedAggregationHelper()
+        value = torch.tensor([1.0], dtype=torch.float16)
+        helper.add({"w": value}, 1.0, "first", 0)
+
+        # Even when multiplication can use a wider scalar, the resulting
+        # product must fit in the accumulator dtype.
+        with pytest.raises(AggregationValidationError, match="weighted sum"):
+            helper.add({"w": value}, 1e6, "bad", 0)
+
+        assert helper.counts == {"w": 1.0}
+        assert helper.get_len() == 1
+        torch.testing.assert_close(helper.get_result()["w"], value)
+
+    def test_mixed_torch_dtypes_preserve_accumulator_dtype(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": torch.ones(1, dtype=torch.float16)}, 100.0, "first", 0)
+        helper.add({"w": torch.tensor([1e-4], dtype=torch.float64)}, 1e6, "second", 0)
+
+        assert helper.total["w"].dtype == torch.float16
+        torch.testing.assert_close(helper.total["w"], torch.tensor([200.0], dtype=torch.float16))
+        torch.testing.assert_close(helper.get_result()["w"], torch.tensor([2e-4], dtype=torch.float16))
+
+    @pytest.mark.parametrize("weight", [0.0, -1.0, float("inf"), 5e-324])
+    def test_helper_rejects_weights_that_cannot_normalize_the_result(self, weight):
+        helper = WeightedAggregationHelper()
+        with pytest.raises(AggregationValidationError, match="weight"):
+            helper.add({"w": 1.0}, weight, "bad", 0)
+        assert helper.get_len() == 0
+        assert helper.counts == {}
+        assert helper.get_result() == {}
 
 
 class TestAggregationStats:

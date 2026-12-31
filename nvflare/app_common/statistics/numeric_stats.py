@@ -12,11 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from math import isfinite, sqrt
+from math import isfinite, isnan, sqrt
 from typing import Dict, List, Optional, Set, TypeVar
 
 from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType, Feature, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
+from nvflare.app_common.statistics.statistics_config_utils import (
+    get_feature_bin_range,
+    get_feature_num_bins,
+    get_histogram_edges,
+    native_scalar,
+)
 from nvflare.app_opt.statistics.quantile_stats import get_quantiles
 from nvflare.fuel.utils.log_utils import get_module_logger
 
@@ -48,7 +54,7 @@ def get_global_stats(
     client_metrics: dict,
     metric_task: str,
     statistic_configs: Dict[str, dict],
-    precision: int = 4,
+    precision: int = StC.DEFAULT_PRECISION,
     withheld_features: Optional[Dict[str, Dict[str, Set[str]]]] = None,
 ) -> dict:
     """Combine the client statistics into global statistics.
@@ -56,6 +62,9 @@ def get_global_stats(
     ``withheld_features`` maps a client name to the features ``{dataset: {feature, ...}}`` whose statistics the
     client's privacy filter withheld. Such a client keeps only its count for the feature, which must not enter the
     global count: it would no longer match the global sum, mean and variance of the same feature.
+
+    Values are not rounded here, because the second round uses the first round's mean, min and max. The controller
+    rounds them when it writes the report.
     """
     withheld_features = withheld_features or {}
     # we need to calculate the metrics in specified order
@@ -70,30 +79,37 @@ def get_global_stats(
         if metric == StC.STATS_COUNT or metric == StC.STATS_FAILURE_COUNT:
             for client_name in stats:
                 client_counts = exclude_withheld_features(stats[client_name], withheld_features.get(client_name))
-                global_metrics[metric] = accumulate_metrics(client_counts, global_metrics[metric], precision)
+                global_metrics[metric] = accumulate_metrics(client_counts, global_metrics[metric])
         elif metric == StC.STATS_SUM:
             for client_name in stats:
-                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric], precision)
+                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric])
         elif metric == StC.STATS_MEAN:
-            global_metrics[metric] = get_means(
-                global_metrics[StC.STATS_SUM], global_metrics[StC.STATS_COUNT], precision
-            )
-        elif metric == StC.STATS_MAX:
-            for client_name in stats:
-                global_metrics[metric] = get_min_or_max_values(
-                    stats[client_name], global_metrics[metric], max, precision
-                )
-        elif metric == StC.STATS_MIN:
-            for client_name in stats:
-                global_metrics[metric] = get_min_or_max_values(
-                    stats[client_name], global_metrics[metric], min, precision
-                )
+            global_metrics[metric] = get_means(global_metrics[StC.STATS_SUM], global_metrics[StC.STATS_COUNT])
+        elif metric in (StC.STATS_MIN, StC.STATS_MAX):
+            op = min if metric == StC.STATS_MIN else max
+            bounds = global_metrics[metric]
+            for values in stats.values():
+                get_min_or_max_values(values, bounds, op)
+            # Standard statistics share a feature's range across datasets. A dataset with only
+            # infinities still needs that range, but withheld features have no eligible count.
+            shared = {name: value for dataset in bounds.values() for name, value in dataset.items()}
+            for ds_name, counts in global_metrics.get(StC.STATS_COUNT, {}).items():
+                for name, count in counts.items():
+                    if count and name in shared:
+                        bounds.setdefault(ds_name, {})[name] = shared[name]
         elif metric == StC.STATS_HISTOGRAM:
-            for client_name in stats:
-                global_metrics[metric] = accumulate_hists(stats[client_name], global_metrics[metric])
+            hist_config = statistic_configs.get(StC.STATS_HISTOGRAM, {})
+            # the estimated min/max the controller sent to the sites come from the
+            # metrics calculated before the histograms, so they are already global here
+            global_metrics[metric] = accumulate_hists_by_position(
+                stats,
+                hist_config,
+                global_metrics.get(StC.STATS_MIN),
+                global_metrics.get(StC.STATS_MAX),
+            )
         elif metric == StC.STATS_VAR:
             for client_name in stats:
-                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric], precision)
+                global_metrics[metric] = accumulate_metrics(stats[client_name], global_metrics[metric])
         elif metric == StC.STATS_STDDEV:
             ds_vars = global_metrics[StC.STATS_VAR]
             ds_stddev = {}
@@ -101,7 +117,7 @@ def get_global_stats(
                 ds_stddev[ds_name] = {}
                 feature_vars = ds_vars[ds_name]
                 for feature in feature_vars:
-                    ds_stddev[ds_name][feature] = round(sqrt(feature_vars[feature]), precision)
+                    ds_stddev[ds_name][feature] = sqrt(feature_vars[feature])
 
                 global_metrics[StC.STATS_STDDEV] = ds_stddev
         elif metric == StC.STATS_QUANTILE:
@@ -110,7 +126,127 @@ def get_global_stats(
     return global_metrics
 
 
-def accumulate_metrics(metrics: dict, global_metrics: dict, precision: int) -> dict:
+def accumulate_hists_by_position(
+    stats: Dict[str, Dict[str, Dict[str, Histogram]]],
+    hist_config: dict,
+    global_min: Optional[dict] = None,
+    global_max: Optional[dict] = None,
+) -> Dict[str, Dict[str, Histogram]]:
+    """Sum each feature on the grid derived from the bin count and range sent to the sites.
+
+    When no grid can be derived, delegate to the range-based accumulator.
+    """
+    site_hists: Dict[tuple, List[tuple]] = {}
+    for client_name in stats:
+        for ds_name, features in stats[client_name].items():
+            for feature_name, hist in features.items():
+                site_hists.setdefault((ds_name, feature_name), []).append((client_name, hist))
+
+    result: Dict[str, Dict[str, Histogram]] = {}
+    for (ds_name, feature_name), hists in site_hists.items():
+        edges = _requested_edges(ds_name, feature_name, hist_config, global_min, global_max)
+        if edges is None:
+            for _, hist in hists:
+                accumulate_hists({ds_name: {feature_name: hist}}, result)
+        else:
+            result.setdefault(ds_name, {})[feature_name] = _sum_by_position(ds_name, feature_name, hists, edges)
+    return result
+
+
+def _sum_by_position(ds_name: str, feature_name: str, site_hists: List[tuple], edges: List[float]) -> Histogram:
+    """Validate against the original grid even when a previous site extended an outer edge."""
+    counts = [0] * (len(edges) - 1)
+    output_edges = edges.copy()
+    for client_name, hist in site_hists:
+        if not hist.bins:  # A site with only NaNs has no bins to contribute.
+            continue
+        _check_site_histogram(f"{client_name} / {ds_name} / {feature_name}", hist.bins, edges)
+        output_edges[0] = min(output_edges[0], hist.bins[0].low_value)
+        output_edges[-1] = max(output_edges[-1], hist.bins[-1].high_value)
+        for i, bucket in enumerate(hist.bins):
+            counts[i] += bucket.sample_count
+
+    bins = [Bin(output_edges[i], output_edges[i + 1], count) for i, count in enumerate(counts)]
+    return Histogram(HistogramType.STANDARD, bins)
+
+
+def native_bin_edges(bucket: Bin) -> tuple[float, float]:
+    """Use Python scalar comparisons and rounding for both endpoints."""
+    return native_scalar(bucket.low_value), native_scalar(bucket.high_value)
+
+
+def _check_site_histogram(where: str, bins: List[Bin], edges: List[float]) -> None:
+    """Match both ends of each bin exactly. Only the outer edges may extend to infinity."""
+    expected = len(edges) - 1
+    if len(bins) == expected and all(
+        low < high
+        and (low == edges[i] or (i == 0 and low == float("-inf")))
+        and (high == edges[i + 1] or (i == expected - 1 and high == float("inf")))
+        for i, (low, high) in enumerate(map(native_bin_edges, bins))
+    ):
+        return
+
+    # Include both sides of a gap or overlap in the diagnostic.
+    boundaries = []
+    for low, high in map(native_bin_edges, bins):
+        if not boundaries or boundaries[-1] != low:
+            boundaries.append(low)
+        boundaries.append(high)
+    raise ValueError(
+        f"{where}: expected {expected} bin{'' if expected == 1 else 's'} with boundaries {edges}, "
+        f"received {len(bins)} bin{'' if len(bins) == 1 else 's'} with boundaries {boundaries}"
+    )
+
+
+def _requested_edges(
+    ds_name: str, feature_name: str, hist_config: dict, global_min: Optional[dict], global_max: Optional[dict]
+) -> Optional[List[float]]:
+    """Use the configured range or the estimated bounds sent to the sites in round two."""
+    num_bins = get_feature_num_bins(feature_name, hist_config)
+    if num_bins is None:
+        return None
+    bounds = get_feature_bin_range(feature_name, hist_config)
+    if bounds is None:
+        bounds = [(metric or {}).get(ds_name, {}).get(feature_name) for metric in (global_min, global_max)]
+    if any(end is None or not isfinite(float(end)) for end in bounds):
+        return None
+    return get_histogram_edges(num_bins, bounds).tolist()
+
+
+def _same_bin_grid(left: List[Bin], right: List[Bin]) -> bool:
+    """Return True when two histograms hold the same bins, in the same order.
+
+    The tolerance is capped by the width of the bin: a relative tolerance alone takes two
+    neighbouring bins of a large range, [1000000, 1000001] and [1000001, 1000002], for the
+    same bin and sums their counts into a range twice as wide.
+    """
+    if not left or not right or len(left) != len(right):
+        return False
+    last = len(left) - 1
+    for index, (left_bin, right_bin) in enumerate(zip(left, right)):
+        width = left_bin.high_value - left_bin.low_value
+        if not _same_edge(left_bin.low_value, right_bin.low_value, width, outer=index == 0):
+            return False
+        if not _same_edge(left_bin.high_value, right_bin.high_value, width, outer=index == last):
+            return False
+    return True
+
+
+def _same_edge(want: float, got: float, width: float, outer: bool = False) -> bool:
+    """Compare two bin boundaries within a tolerance that never reaches the bin width.
+
+    ``outer`` marks the first and the last boundary: a site that saw an infinity extends
+    it, while the sites that did not keep the finite edge the controller sent. Both pass
+    the boundary check, so they describe the same bin and have to be summed, not kept
+    apart as two ranges.
+    """
+    if not isfinite(want) or not isfinite(got):
+        return outer or want == got
+    tolerance = min(1e-6 * max(abs(want), abs(got)), abs(width) / 2)
+    return abs(want - got) <= tolerance
+
+
+def accumulate_metrics(metrics: dict, global_metrics: dict) -> dict:
     for ds_name in metrics:
         if ds_name not in global_metrics:
             global_metrics[ds_name] = {}
@@ -119,11 +255,9 @@ def accumulate_metrics(metrics: dict, global_metrics: dict, precision: int) -> d
         for feature_name in feature_metrics:
             if feature_metrics[feature_name] is not None:
                 if feature_name not in global_metrics[ds_name]:
-                    global_metrics[ds_name][feature_name] = round(feature_metrics[feature_name], precision)
+                    global_metrics[ds_name][feature_name] = feature_metrics[feature_name]
                 else:
-                    global_metrics[ds_name][feature_name] = round(
-                        global_metrics[ds_name][feature_name] + feature_metrics[feature_name], precision
-                    )
+                    global_metrics[ds_name][feature_name] += feature_metrics[feature_name]
 
     return global_metrics
 
@@ -147,7 +281,16 @@ def exclude_withheld_features(metrics: dict, withheld: Optional[Dict[str, Set[st
     }
 
 
-def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2, precision: int = 4) -> dict:
+def _merge_extrema(current, incoming, op):
+    """An empty feature reports NaN. Keep it only until a site or dataset supplies a value."""
+    if current is None or isnan(current):
+        return incoming
+    if isnan(incoming):
+        return current
+    return op(current, incoming)
+
+
+def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2) -> dict:
     """Use 2 argument function to calculate fn2(global, client), for example, min or max.
 
     .. note::
@@ -158,37 +301,23 @@ def get_min_or_max_values(metrics: dict, global_metrics: dict, fn2, precision: i
         metrics: client's metric
         global_metrics: global metrics
         fn2: two-argument function such as min or max
-        precision: decimal number precision
 
     Returns: Dict[dataset, Dict[feature, int]]
 
     """
-    for ds_name in metrics:
-        if ds_name not in global_metrics:
-            global_metrics[ds_name] = {}
-
-        feature_metrics = metrics[ds_name]
-        for feature_name in feature_metrics:
-            if feature_name not in global_metrics[ds_name]:
-                global_metrics[ds_name][feature_name] = round(feature_metrics[feature_name], precision)
-            else:
-                global_metrics[ds_name][feature_name] = round(
-                    fn2(global_metrics[ds_name][feature_name], feature_metrics[feature_name]), precision
-                )
+    for ds_name, features in metrics.items():
+        dataset = global_metrics.setdefault(ds_name, {})
+        for feature, value in features.items():
+            dataset[feature] = _merge_extrema(dataset.get(feature), value, fn2)
 
     results = {}
-    for ds_name in global_metrics:
-        for feature_name in global_metrics[ds_name]:
-            if feature_name not in results:
-                results[feature_name] = round(global_metrics[ds_name][feature_name], precision)
-            else:
-                results[feature_name] = round(
-                    fn2(results[feature_name], global_metrics[ds_name][feature_name]), precision
-                )
+    for dataset in global_metrics.values():
+        for feature, value in dataset.items():
+            results[feature] = _merge_extrema(results.get(feature), value, fn2)
 
-    for ds_name in global_metrics:
-        for feature_name in global_metrics[ds_name]:
-            global_metrics[ds_name][feature_name] = results[feature_name]
+    for dataset in global_metrics.values():
+        for feature in dataset:
+            dataset[feature] = results[feature]
 
     return global_metrics
 
@@ -201,17 +330,15 @@ def bins_to_dict(bins: List[Bin]) -> Dict[BinRange, float]:
     return buckets
 
 
-def _merge_matching_histogram_infinity_edges(
-    existing: Histogram, incoming: Histogram, precision: Optional[int]
-) -> Optional[Histogram]:
+def _merge_matching_histogram_infinity_edges(existing: Histogram, incoming: Histogram) -> Optional[Histogram]:
     """Align standard histograms differing only by infinite outer edges.
 
     A client with an infinity extends the first/last bucket, while a client
     without it retains the configured finite edge. Their counts belong to
     the same bin grid; matching solely by the resulting edge pair drops the
     second client's counts. Do not align different interior grids or any
-    finite-to-finite endpoint differences. ``precision=None`` keeps the exact
-    source boundaries, as required for hierarchical histograms.
+    finite-to-finite endpoint differences. The edges are compared as reported,
+    because rounding them can make two distinct bins look like one.
     """
     if (
         existing.hist_type != HistogramType.STANDARD
@@ -225,12 +352,8 @@ def _merge_matching_histogram_infinity_edges(
     extended = False
     last_index = len(existing.bins) - 1
     for index, (old, new) in enumerate(zip(existing.bins, incoming.bins)):
-        if precision is None:
-            old_low, old_high = old.low_value, old.high_value
-            new_low, new_high = new.low_value, new.high_value
-        else:
-            old_low, old_high = round(old.low_value, precision), round(old.high_value, precision)
-            new_low, new_high = round(new.low_value, precision), round(new.high_value, precision)
+        old_low, old_high = native_bin_edges(old)
+        new_low, new_high = native_bin_edges(new)
         low, high = min(old_low, new_low), max(old_high, new_high)
 
         if old_low != new_low:
@@ -247,8 +370,17 @@ def _merge_matching_histogram_infinity_edges(
 
 
 def accumulate_hists(
-    metrics: Dict[str, Dict[str, Histogram]], global_hists: Dict[str, Dict[str, Histogram]], precision: int = 4
+    metrics: Dict[str, Dict[str, Histogram]],
+    global_hists: Dict[str, Dict[str, Histogram]],
+    precision: Optional[int] = None,
 ) -> Dict[str, Dict[str, Histogram]]:
+    """Merge the site histograms into the global ones.
+
+    The boundaries are kept as reported: rounding them here folds the narrow bins of
+    whichever site is combined first into one range, and the site that follows can no
+    longer tell the two bins apart. ``precision`` stays in the signature for the callers
+    that still pass it; the report applies it when it formats the histograms.
+    """
     for ds_name in metrics:
         feature_hists = metrics[ds_name]
         if ds_name not in global_hists:
@@ -257,50 +389,56 @@ def accumulate_hists(
         for feature in feature_hists:
             hist: Histogram = feature_hists[feature]
             if feature not in global_hists[ds_name]:
-                g_bins = []
-                for bucket in hist.bins:
-                    g_bins.append(
-                        Bin(
-                            round(bucket.low_value, precision), round(bucket.high_value, precision), bucket.sample_count
-                        )
-                    )
-                g_hist = Histogram(HistogramType.STANDARD, g_bins)
-                global_hists[ds_name][feature] = g_hist
+                # keep the boundaries as reported. rounding them here folds the narrow
+                # bins of a site that happens to be combined first into one range, and
+                # the site that follows can no longer tell the two bins apart
+                g_bins = [Bin(bucket.low_value, bucket.high_value, bucket.sample_count) for bucket in hist.bins]
+                global_hists[ds_name][feature] = Histogram(HistogramType.STANDARD, g_bins)
             else:
                 g_hist = global_hists[ds_name][feature]
-                reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision)
+                if _same_bin_grid(g_hist.bins, hist.bins):
+                    # the sites answer the grid the server asked for, so the counts are
+                    # summed by position; an unbounded outer edge on either side is kept,
+                    # because the samples of both outer bins belong to that same bin
+                    global_hists[ds_name][feature] = Histogram(
+                        g_hist.hist_type,
+                        [
+                            Bin(
+                                min(global_bin.low_value, site_bin.low_value),
+                                max(global_bin.high_value, site_bin.high_value),
+                                global_bin.sample_count + site_bin.sample_count,
+                            )
+                            for global_bin, site_bin in zip(g_hist.bins, hist.bins)
+                        ],
+                    )
+                    continue
+                reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist)
                 if reconciled is not None:
                     global_hists[ds_name][feature] = reconciled
                     continue
                 g_buckets = bins_to_dict(g_hist.bins)
                 for bucket in hist.bins:
-                    bin_range = BinRange(round(bucket.low_value, precision), round(bucket.high_value, precision))
-                    if bin_range in g_buckets:
-                        g_buckets[bin_range] += bucket.sample_count
-                    else:
-                        g_buckets[bin_range] = bucket.sample_count
+                    bin_range = BinRange(bucket.low_value, bucket.high_value)
+                    g_buckets[bin_range] = g_buckets.get(bin_range, 0) + bucket.sample_count
 
-                # update ordered bins
-                updated_bins = []
-                for gb in g_hist.bins:
-                    bin_range = BinRange(round(gb.low_value, precision), round(gb.high_value, precision))
-                    updated_bins.append(
-                        Bin(round(gb.low_value, precision), round(gb.high_value, precision), g_buckets[bin_range])
-                    )
+                # rebuild from the merged buckets: a client whose bins do not line up
+                # with the ones seen so far contributes new ranges, and those ranges
+                # have to stay in the result or their samples are lost
+                updated_bins = [Bin(rng.min_value, rng.max_value, count) for rng, count in sorted(g_buckets.items())]
 
                 global_hists[ds_name][feature] = Histogram(g_hist.hist_type, updated_bins)
 
     return global_hists
 
 
-def get_means(sums: dict, counts: dict, precision: int = 4) -> dict:
+def get_means(sums: dict, counts: dict) -> dict:
     means = {}
     for ds_name in sums:
         means[ds_name] = {}
         feature_sums = sums[ds_name]
         feature_counts = counts[ds_name]
         for feature in feature_sums:
-            means[ds_name][feature] = round(feature_sums[feature] / feature_counts[feature], precision)
+            means[ds_name][feature] = feature_sums[feature] / feature_counts[feature]
     return means
 
 

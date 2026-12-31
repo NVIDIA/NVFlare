@@ -22,6 +22,10 @@ from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.app_common.aggregators.weighted_aggregation_helper import (
+    AggregationValidationError,
+    validate_aggregation_weight,
+)
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.security.logging import secure_format_exception
@@ -104,6 +108,8 @@ class IntimeModelSelector(Widget):
             self._before_accept(fl_ctx)
         elif event_type == AppEventType.BEFORE_AGGREGATION:
             self._before_aggregate(fl_ctx)
+        elif event_type == AppEventType.FINAL_MODEL_EVALUATION_COMPLETED:
+            self._consider_final_model(fl_ctx)
 
     def _startup(self):
         self._reset_stats()
@@ -153,6 +159,10 @@ class IntimeModelSelector(Widget):
             self.log_warning(fl_ctx, f"validation metric not existing in {client_name}")
             return False
 
+        n_iter = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0) if self.weigh_by_local_iter else 1.0
+        return self._accumulate_metric(validation_metric, client_name, n_iter, fl_ctx)
+
+    def _accumulate_metric(self, validation_metric, client_name, n_iter, fl_ctx):
         # select key metric if dictionary of metrics is provided
         if isinstance(validation_metric, dict):
             if self.key_metric in validation_metric:
@@ -183,11 +193,6 @@ class IntimeModelSelector(Widget):
 
         self.log_info(fl_ctx, f"validation metric {validation_metric} from client {client_name}")
 
-        if self.weigh_by_local_iter:
-            n_iter = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0)
-        else:
-            n_iter = 1.0
-
         aggregation_weights = self.aggregation_weights.get(client_name, 1.0)
         self.log_debug(fl_ctx, f"aggregation weight: {aggregation_weights}")
 
@@ -197,24 +202,55 @@ class IntimeModelSelector(Widget):
         self.validation_metric_sum_of_weights += weight
         return True
 
-    def _before_aggregate(self, fl_ctx):
+    def _consider_final_model(self, fl_ctx):
+        evaluation = fl_ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION)
+        if not isinstance(evaluation, dict) or not evaluation.get("sites"):
+            return False
+        self._reset_stats()
+        for site in evaluation["sites"]:
+            weight = 1.0
+            steps = site.get("meta", {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND)
+            if self.weigh_by_local_iter and steps is not None:
+                try:
+                    weight = validate_aggregation_weight(steps, "Step count", allow_zero=True)
+                except AggregationValidationError as error:
+                    self._reset_stats()
+                    self.log_warning(fl_ctx, f"Final model selection skipped because of client {site['name']}: {error}")
+                    return False
+            if not self._accumulate_metric(site.get("metrics"), site["name"], weight, fl_ctx):
+                self._reset_stats()
+                self.log_warning(fl_ctx, "Final model selection skipped because a client did not report the key metric")
+                return False
+        return self._before_aggregate(
+            fl_ctx, model_round=evaluation["model_round"], metric_source="final_model_evaluation"
+        )
+
+    def _before_aggregate(self, fl_ctx, model_round=None, metric_source=None):
         if self.validation_metric_sum_of_weights == 0:
             self.log_debug(fl_ctx, "nothing accumulated")
             return False
-        self.val_metric = self.validation_metric_weighted_sum / self.validation_metric_sum_of_weights
+        val_metric = self.validation_metric_weighted_sum / self.validation_metric_sum_of_weights
+        # Finite metrics and weights can still overflow when multiplied or summed.
+        totals = (self.validation_metric_weighted_sum, self.validation_metric_sum_of_weights, val_metric)
+        if not all(math.isfinite(value) for value in totals):
+            self.log_warning(fl_ctx, "Model selection skipped because the weighted validation metric is not finite")
+            self._reset_stats()
+            return False
+        self.val_metric = val_metric
         self.raw_val_metric = self.raw_validation_metric_weighted_sum / self.validation_metric_sum_of_weights
         self.logger.debug(f"weighted validation metric {self.val_metric}")
         if self.val_metric > self.best_val_metric:
             self.best_val_metric = self.val_metric
             self.best_raw_val_metric = self.raw_val_metric
-            current_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
-            self.log_info(fl_ctx, f"new best validation metric at round {current_round}: {self.best_val_metric}")
+            if model_round is None:
+                model_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
+            self.log_info(fl_ctx, f"new best validation metric at round {model_round}: {self.best_val_metric}")
 
             # Fire event to notify that the current global model is a new best
             fl_ctx.set_prop(AppConstants.VALIDATION_RESULT, self.best_val_metric, private=True, sticky=False)
             fl_ctx.set_prop(
                 AppConstants.METRICS_SELECTION_INFO,
-                self._make_metrics_selection_info(current_round),
+                self._make_metrics_selection_info(model_round, metric_source),
                 private=True,
                 sticky=False,
             )
@@ -223,11 +259,11 @@ class IntimeModelSelector(Widget):
         self._reset_stats()
         return True
 
-    def _make_metrics_selection_info(self, current_round):
+    def _make_metrics_selection_info(self, current_round, metric_source=None):
         mode = "min" if self.negate_key_metric else "max"
         return {
             "source": self.__class__.__name__,
-            "metric_source": self.validation_metric_name,
+            "metric_source": metric_source or self.validation_metric_name,
             "key_metric": {
                 "name": self.key_metric,
                 "mode": mode,

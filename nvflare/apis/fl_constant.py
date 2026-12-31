@@ -508,6 +508,20 @@ class SecureTrainConst:
     PRIVATE_KEY = "ssl_private_key"
 
 
+class FLModelConst:
+    PARAMS_TYPE = "params_type"
+    PARAMS = "params"
+    OPTIMIZER_PARAMS = "optimizer_params"
+    METRICS = "metrics"
+    CURRENT_ROUND = "current_round"
+    START_ROUND = "start_round"
+    TOTAL_ROUNDS = "total_rounds"
+    META = "meta"
+    PARAMS_TYPE_FULL = "FULL"
+    PARAMS_TYPE_DIFF = "DIFF"
+    DATA_FIELDS = (PARAMS_TYPE, PARAMS, METRICS, OPTIMIZER_PARAMS, START_ROUND, CURRENT_ROUND, TOTAL_ROUNDS, META)
+
+
 class FLMetaKey:
     NUM_STEPS_CURRENT_ROUND = "NUM_STEPS_CURRENT_ROUND"
     PROCESSED_ALGORITHM = "PROCESSED_ALGORITHM"

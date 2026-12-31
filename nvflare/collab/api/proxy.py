@@ -86,18 +86,23 @@ class Proxy:
         *,
         enable_tensor_disk_offload: bool = False,
     ):
-        """This is called when the proxy is used with call options.
+        """Set options for the next published call to this target.
+
+        Calls normally queue per receiving object. When a delivery waits
+        for a result from the same object in the same job cell, it can run
+        the nested call on the waiting thread.
 
         Args:
-            expect_result:
-            timeout:
-            optional:
-            secure:
-            target:
+            expect_result: Whether to wait for a result. False sends a fire-and-forget call.
+            timeout: Result timeout in seconds. A finite timeout also limits time in the receiver's
+                queue for a result-producing CellNet call. A timed-out call can still execute or finish.
+            optional: Whether to log a call failure and return None.
+            secure: Whether to use point-to-point secure messaging.
+            target: Name of the Collab object to call at the site.
             enable_tensor_disk_offload: receive supported streamed reply tensors on local disk.
 
         Returns:
-
+            A callable proxy with the given options.
         """
         return _ProxyCall(
             proxy=self,

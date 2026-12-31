@@ -59,6 +59,213 @@ intentionally separate. Use recipes for supported high-level workflows. Use
 component placement or custom job construction, and keep that assembly behind
 a dedicated recipe when exposing a reusable high-level entrypoint.
 
+Final model evaluation
+----------------------
+
+Clients commonly evaluate the incoming global model before local training.
+In N FedAvg rounds, clients score the initial model and the first N-1 aggregates.
+The last aggregate can be the best model, but no training round sends it back to
+clients for scoring. In Cyclic training, clients see different weights within
+each relay. Comparing their training scores cannot tell you how the last model
+performs across sites.
+
+Set ``evaluate_final_model=True`` to add one evaluation-only broadcast after
+training. For example, with FedAvg::
+
+   recipe = FedAvgRecipe(
+       name="training",
+       model=model,
+       min_clients=2,
+       num_rounds=3,
+       train_script="client.py",
+       evaluate_final_model=True,
+       final_evaluation_timeout=600,
+   )
+
+The server sends the final in-memory weights in a single ``validate`` task to
+the clients targeted in the last training round. There is no additional training
+or weight aggregation. If FedAvg stops early, the task uses the last update
+even if the latest checkpoint holds an earlier model. If all updates were
+skipped, there is no final evaluation.
+
+The following recipes support the option.
+
+* PyTorch, TensorFlow, NumPy and scikit-learn FedAvg, including PyTorch FedProx
+  and FedCE and NumPy logistic regression (``FedAvgLrRecipe``).
+* PyTorch and TensorFlow FedOpt, which evaluate the weights after the server optimizer step.
+* PyTorch FedAvg with homomorphic encryption (``FedAvgRecipeWithHE``). Clients use
+  the same decryption filter for training and validation. The recipe's encryption
+  filter for training updates does not encrypt validation metrics.
+* PyTorch and TensorFlow SCAFFOLD, which send only model weights for validation.
+  Handle evaluation before reading training controls or updating control variates.
+* Cyclic, including PyTorch and TensorFlow. After a successful last relay, every
+  distinct site in its target list scores the same final weights once. A timed-out
+  or cancelled last relay skips evaluation. Only the final broadcast supplies a
+  comparable global score for selection.
+
+PyTorch FedOpt and FedAvg with homomorphic encryption use ``ScatterAndGather``.
+You can also enable the option directly on that controller. Training can finish
+a round after reaching ``min_clients``, but final selection requires valid metrics
+from every client targeted in the last round. Swarm Learning uses a separate
+workflow and does not support this option.
+
+This option defaults to ``False`` for compatibility with train-only scripts.
+Clients must handle ``flare.is_evaluate()`` and return an ``FLModel`` containing
+metrics only. Use a loop such as ``while flare.is_running()`` so the script
+stays available after the last training request. Guard training code
+with ``flare.is_train()`` and keep evaluation free of training-state updates.
+For example, after applying the received global weights::
+
+   if flare.is_evaluate():
+       accuracy = evaluate(model, validation_loader)
+       flare.send(flare.FLModel(metrics={"accuracy": accuracy}))
+       continue
+
+Each client must report the selector's configured ``key_metric``. The SCAFFOLD,
+FedOpt, FedAvg with HE, Cyclic and logistic regression recipes use ``accuracy``.
+``IntimeModelSelector`` applies its client weighting and min/max policy to those
+metrics and selects the final model as best only when it improves the selected
+score. A persistor supporting best-model events, such as the default PyTorch
+persistor, then saves the best checkpoint. This allows a one-training-round run
+to produce a best checkpoint with a compatible persistor. TensorFlow and NumPy
+default persistors save the latest weights. The metrics summary records the
+selection without a separate best checkpoint.
+The final evaluation does not overwrite the final model with client weights.
+
+``final_evaluation_timeout`` is a positive integer in seconds (default 6000).
+Aborted, missing, failed, stale, or weight-bearing validation replies cannot
+promote the final model. A reply that sets ``current_round`` must use the round of
+the received model. The client API fills it in when omitted. If any targeted client does not
+return valid metrics, the server logs a warning that names those clients and skips
+best-model selection for the final model. The checkpoints saved during training
+are unchanged, and the missing metrics do not by themselves fail the job.
+
+The usual runtime checks still apply during final evaluation and can abort the job.
+Examples are a disconnect that leaves fewer clients than the job's required minimum
+(with ``min_clients`` equal to the number of enrolled clients, any disconnect), and
+a client that has no executor for the ``validate`` task.
+
+The job still has N training rounds. The evaluation request uses
+``current_round=N`` for a run starting at zero, while ``total_rounds`` remains N.
+Use the task type to distinguish evaluation from training. Best-selection
+metadata uses that final model round, and ``metrics_summary.json`` reports
+per-client final metrics separately under ``final_model_evaluation``. Its
+``final_aggregated_metrics`` field continues to describe the training-round
+metrics, which may evaluate an earlier incoming model.
+
+Explicit cross-site evaluation helpers remain separate workflows and may
+perform additional evaluations. With ``NumpyFedAvgRecipe``, enabling
+``evaluate_final_model`` makes the client script answer cross-site validation
+tasks too. The recipe omits the synthetic ``NPValidator``.
+
+Best and final checkpoints
+--------------------------
+
+Standard FedAvg recipes configure ``IntimeModelSelector`` by default, using
+``key_metric="accuracy"`` and maximizing it unless another direction is configured.
+Clients must report the corresponding validation metric. With the default
+PyTorch persistor and ``stop_cond=None``, the checkpoints have different purposes:
+
+* ``FL_global_model.pt`` holds the latest saved global model and, after normal
+  completion, the final aggregate.
+* ``best_FL_global_model.pt`` holds the global model selected using the reported
+  validation metrics. A best checkpoint is written only when selection succeeds.
+
+In the usual evaluate-before-training client loop, the reported metrics describe
+the global model received at the start of a round. They do not describe the new
+aggregate produced after that round. The selector skips round zero because its
+metrics describe the initial model, before any federated aggregation.
+
+By default, a one-round run can produce ``FL_global_model.pt`` without producing
+``best_FL_global_model.pt``. In longer runs, the last round's metrics still
+describe the preceding global model. Set ``evaluate_final_model=True`` to let
+the selector consider the final aggregate as well. A separate cross-site
+evaluation reports performance without updating the training-time selector.
+
+With ``stop_cond`` configured, FedAvg saves only models that improve its stopping
+metric, so ``FL_global_model.pt`` can retain an earlier aggregate rather than the
+last aggregate produced.
+
+Model checkpoint history
+------------------------
+
+Model-saving recipes accept ``keep_model_history=False`` and
+``model_history_interval=1``. Enable history to keep native round checkpoints
+without writing a callback or a custom persistor::
+
+   recipe = FedAvgRecipe(
+       name="training",
+       model=model,
+       min_clients=2,
+       train_script="client.py",
+       keep_model_history=True,
+       model_history_interval=5,
+   )
+
+This retains history at rounds 5, 10, 15, and so on, when the workflow calls its
+persistor. The interval must be a positive integer. With history disabled, the
+interval has no effect. The latest and best checkpoint behavior is unchanged.
+FLARE's internal round indices start at zero; history filenames start at one.
+For the default PyTorch persistor, files are placed beside the latest model::
+
+   FL_global_model.pt
+   best_FL_global_model.pt
+   model_history/
+       round_000005_FL_global_model.pt
+       round_000010_FL_global_model.pt
+
+The same options are exposed by the model-saving FedAvg family, Cyclic,
+FedOpt, SCAFFOLD, Swarm Learning, and NumPy logistic-regression recipes. Built-in
+persistors write their native formats: PyTorch checkpoints, safetensors, TensorFlow
+weights, NumPy arrays, or joblib parameters.
+Swarm history is retained at the sites that persist models.
+
+History follows the workflow's persistence calls. A workflow that saves only at
+selected rounds or only on improvement does not create history for other rounds.
+For the scikit-learn persistor, enabling history can write intermediate round
+snapshots even when its latest-file policy writes only the final model.
+History files are not automatically added to cross-site evaluation inventories.
+All selected checkpoints are retained; account for the additional storage use.
+Enabling history requires a persistor that implements ``save_model_history``.
+The recipe checks for a compatible persistor at export or run time.
+Evaluation-only and external-executor recipes without a shared model persistor
+do not expose these options.
+
+History adds the ``nvflare.app_common.widgets.model_history.ModelHistory``
+component to the job. It is in the default component allow list. Sites with an
+explicit ``class_allow_list``, including startup kits provisioned by an earlier
+release, must add it before running non-BYOC jobs with history enabled.
+
+PyTorch model exchange
+----------------------
+
+PyTorch recipes exchange PyTorch tensors by default and preserve their dtype. No
+format setting is needed, including with a supplied persistor::
+
+   from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+   from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+
+   persistor = PTFileModelPersistor(
+       source_ckpt_file_full_name="/models/initial.pt",
+   )
+   recipe = FedAvgRecipe(
+       name="training",
+       min_clients=2,
+       train_script="client.py",
+       model_persistor=persistor,
+   )
+
+To use NumPy exchange instead, pass
+``server_expected_format=ExchangeFormat.NUMPY``, or supply a persistor with
+``allow_numpy_conversion=True``. The training script still receives tensors. The
+recipe does not change a supplied persistor's settings. All sites must use the
+same exchange format.
+
+Custom aggregators receive tensors and can return tensors or NumPy arrays.
+Other custom persistor types use NumPy exchange unless a format is supplied.
+Disk aggregation requires PyTorch exchange and uses its own persistor. See the
+:ref:`migration guide <migration_guide>` for details about the changed default.
+
 Recipe Execution
 ----------------
 
@@ -132,14 +339,28 @@ not use them to replace generated ``components``, ``workflows``, or
 
 File packaging helpers:
 
-``recipe.add_client_file(file_path, clients=None)``
+``recipe.add_client_file(file_path, clients=None, *, dest_dir=None)``
    Bundle a file or directory into generated client app packages.
 
-``recipe.add_server_file(file_path)``
+``recipe.add_server_file(file_path, *, dest_dir=None)``
    Bundle a file or directory into the generated server app package.
 
-For Python files, job export performs best-effort discovery of locally
-resolvable imports and includes discovered modules in the same target app.
+By default, adding a directory copies its contents directly into ``custom``.
+To preserve an importable package root, set ``dest_dir`` to its package name::
+
+   recipe.add_client_file("src/my_package", dest_dir="my_package")
+   recipe.add_server_file("src/my_package", dest_dir="my_package")
+
+Both calls produce ``custom/my_package/`` with nested source files and resources
+intact. ``dest_dir`` must be relative and must not contain ``..`` path segments.
+Directory copies into ``custom`` exclude ``__pycache__``, ``*.pyc``, and ``*.pyo``;
+this also applies when ``dest_dir`` is omitted. Explicitly added individual files
+are copied as requested.
+
+With ``dest_dir`` omitted, Python file export performs best-effort discovery of
+locally resolvable imports and includes discovered modules in the same target
+app. An explicit ``dest_dir`` copies the supplied file or directory as a resource
+without scanning imports; include all required dependencies yourself.
 
 For a registered Python entry script, discovery follows the module names used
 by its imports:
@@ -254,6 +475,17 @@ For NVFlare 2.9, the public Recipe configuration surface also includes:
    ``data_loader`` for every site; bagging also accepts ``lr_scale``. They add
    their required data loader and executor components directly to each
    configured site.
+
+   PyTorch FedAvg and FedProx require one common ``server_expected_format``.
+   For NumPy exchange with NumPy or TensorFlow trainers, set
+   ``server_expected_format=ExchangeFormat.NUMPY`` on the recipe and enable
+   ``allow_numpy_conversion`` on a supplied ``PTFileModelPersistor``. Site
+   overrides cannot change the initial weights loaded by the server.
+
+   If any site sets ``framework="raw"``, specify the format on the recipe.
+   Explicit settings at every site are valid only when they match the recipe
+   and its persistor. RAW scripts receive the initial weights unchanged and
+   must return updates in the same format.
 
    Where present, the deprecated ``per_site_config=...`` constructor argument
    delegates to this helper and emits ``FutureWarning``. New code should call

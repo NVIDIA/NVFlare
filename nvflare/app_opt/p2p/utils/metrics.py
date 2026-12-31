@@ -11,7 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
 import torch
+
+from nvflare.app_opt.pt.utils import evaluation_mode
 
 
 def compute_loss_over_dataset(
@@ -21,7 +24,7 @@ def compute_loss_over_dataset(
     device: torch.device | None = None,
 ) -> float:
     """
-    Compute the average loss over a dataset.
+    Compute the average loss over a dataset, leaving the training mode of the model unchanged.
 
     Args:
         model: The model to use for predictions.
@@ -36,9 +39,8 @@ def compute_loss_over_dataset(
     if model is None or loss is None or dataloader is None:
         raise ValueError("All arguments (model, loss, dataloader) must be provided.")
 
-    model.eval()
     epoch_loss = 0
-    with torch.no_grad():
+    with evaluation_mode(model), torch.no_grad():
         # Iterate over the dataloader
         for x, y in dataloader:
             # Move data to the specified device

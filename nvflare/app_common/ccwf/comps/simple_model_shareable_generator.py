@@ -18,6 +18,7 @@ from nvflare.apis.shareable import Shareable
 from nvflare.app_common.abstract.model import ModelLearnable, ModelLearnableKey, model_learnable_to_dxo
 from nvflare.app_common.abstract.shareable_generator import ShareableGenerator
 from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.utils.fl_model_utils import add_weight_diff, restore_batch_counts
 
 
 class SimpleModelShareableGenerator(ShareableGenerator):
@@ -67,13 +68,15 @@ class SimpleModelShareableGenerator(ShareableGenerator):
             if dxo.data is not None:
                 model_diff = dxo.data
                 for v_name, v_value in model_diff.items():
-                    weights[v_name] = weights[v_name] + v_value
+                    weights[v_name] = add_weight_diff(v_name, weights[v_name], v_value)
         elif dxo.data_kind == DataKind.WEIGHTS:
             weights = dxo.data
             if not weights:
                 self.log_info(fl_ctx, "No model weights found. Model will not be updated.")
             else:
-                base_model[ModelLearnableKey.WEIGHTS] = weights
+                old_model = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL) or {}
+                old_weights = old_model.get(ModelLearnableKey.WEIGHTS)
+                base_model[ModelLearnableKey.WEIGHTS] = restore_batch_counts(old_weights, weights)
         else:
             raise ValueError(
                 "data_kind should be either DataKind.WEIGHTS or DataKind.WEIGHT_DIFF, but got {}".format(dxo.data_kind)

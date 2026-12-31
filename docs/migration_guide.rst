@@ -6,6 +6,61 @@ Migration Guide
 
 This guide covers API and configuration changes when upgrading between FLARE releases.
 
+Unreleased changes
+==================
+
+PyTorch-native model exchange
+-----------------------------
+
+PyTorch jobs now exchange PyTorch tensors by default, on both the server and
+the client. Other frameworks continue to exchange NumPy arrays. The new default
+applies to:
+
+* ``PTFileModelPersistor`` and ``PTModel``: ``allow_numpy_conversion=False``.
+* ``ScriptRunner`` and ``ClientAPIExecutor``: ``server_expected_format`` follows
+  the training framework when it is omitted.
+* PyTorch ``FedAvgRecipe``, ``FedProxRecipe``, ``FedOptRecipe``,
+  ``ScaffoldRecipe``, ``CyclicRecipe`` and ``FedEvalRecipe``:
+  ``server_expected_format=ExchangeFormat.PYTORCH``.
+* ``SwarmLearningRecipe``: ``aggregation_format=ExchangeFormat.PYTORCH``.
+
+Weights keep their dtype, such as ``bfloat16``, and are held on the CPU after a
+checkpoint is loaded. The default FedAvg, FedOpt, Swarm and SCAFFOLD aggregators
+accumulate and normalize FP16 and BF16 model updates in FP32, then return the
+mean in the original dtype. This also applies to SCAFFOLD control updates.
+``FedAvgRecipeWithHE`` still uses NumPy because its encryption filters require arrays.
+
+Existing job files that omit these settings use the new defaults. Job files that
+explicitly select NumPy on a PyTorch client continue to work.
+
+Custom aggregators and filters now receive tensors. Aggregators can still return
+NumPy arrays; PyTorch clients receive them as tensors. To keep NumPy exchange for
+a recipe, pass ``server_expected_format=ExchangeFormat.NUMPY`` (or
+``aggregation_format`` for Swarm). For a job built from components, set
+``allow_numpy_conversion=True`` on the persistor and
+``server_expected_format=ExchangeFormat.NUMPY`` on each ``ScriptRunner``. Use
+these settings for custom executors or homomorphic encryption filters that
+require NumPy, or when a client's job process does not have PyTorch installed.
+
+PyTorch ``FedAvgRecipe`` and ``FedProxRecipe`` require all sites to use the same
+``server_expected_format``. Per-site overrides configure the clients after
+the server has already chosen how to load its initial weights.
+
+For NumPy exchange with a NumPy or TensorFlow trainer, set
+``server_expected_format=ExchangeFormat.NUMPY`` on the recipe. This tells the
+built-in persistor to load arrays and PyTorch clients to send arrays.
+If you supply a ``PTFileModelPersistor``, also set ``allow_numpy_conversion=True``
+on it. Setting NumPy only at the sites while the server loads tensors raises
+an error before export.
+
+If any site uses ``framework="raw"``, set the format on the recipe.
+RAW scripts bypass conversion on both receive and send. Explicit settings
+at every site are valid only when they match the recipe and its persistor.
+
+Setting ``server_expected_format=ExchangeFormat.RAW`` disables conversion for
+all sites. In that case, every script must produce compatible updates. Mixing
+this server setting with a concrete format raises an error.
+
 Upgrading from 2.9 to 2.10
 ==========================
 

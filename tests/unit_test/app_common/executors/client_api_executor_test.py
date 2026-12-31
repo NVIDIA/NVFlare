@@ -20,6 +20,7 @@ ownership hook, and the surface-freeze contract on the frozen constructor parame
 """
 
 import inspect
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -917,7 +918,7 @@ class TestSurfaceFreeze:
             "submit_model_task_name": AppConstants.TASK_SUBMIT_MODEL,
             "train_with_evaluation": False,
             "params_exchange_format": ExchangeFormat.RAW,
-            "server_expected_format": ExchangeFormat.NUMPY,
+            "server_expected_format": None,
             "params_transfer_type": TransferType.FULL,
             "memory_gc_rounds": 0,
             "cuda_empty_cache": False,
@@ -936,3 +937,45 @@ class TestSurfaceFreeze:
 
     def test_execution_mode_values_are_frozen(self):
         assert ALL_EXECUTION_MODES == ("in_process", "external_process", "attach")
+
+
+@pytest.mark.parametrize(
+    "task_name,returned,expected",
+    [("validate", None, 2), ("validate", 1, 1), ("validate", 2, 2), ("train", None, 2), ("train", 1, 2)],
+)
+def test_result_round_preserves_only_explicit_evaluation_rounds(task_name, returned, expected):
+    from nvflare.apis.shareable import Shareable
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
+
+    request, result = Shareable(), Shareable()
+    request.set_header(AppConstants.CURRENT_ROUND, 2)
+    if returned is not None:
+        result.set_header(AppConstants.CURRENT_ROUND, returned)
+    context = SimpleNamespace(evaluate_task_name="validate")
+    ClientAPIBackendContext.set_result_round(context, task_name, request, result)
+    assert result.get_header(AppConstants.CURRENT_ROUND) == expected
+
+
+@pytest.mark.parametrize("evaluate,returned,expected", [(True, None, 2), (True, 1, 1), (False, 1, 2)])
+def test_task_lifetime_adapter_preserves_only_explicit_evaluation_rounds(evaluate, returned, expected):
+    from nvflare.apis.shareable import Shareable
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.client.in_process.adapters import TaskInProcessAdapter
+
+    published = []
+
+    def publish(shareable):
+        published.append(shareable)
+        return "reference"
+
+    adapter = TaskInProcessAdapter(on_result=publish)
+    api = SimpleNamespace(is_evaluate=lambda: evaluate, _set_received_shareable=lambda shareable: None)
+    adapter.bind(api, None, None)
+    request, result = Shareable(), Shareable()
+    request.set_header(AppConstants.CURRENT_ROUND, 2)
+    if returned is not None:
+        result.set_header(AppConstants.CURRENT_ROUND, returned)
+    adapter.stage_input(request)
+    adapter.publish_result(result)
+    assert published[0].get_header(AppConstants.CURRENT_ROUND) == expected

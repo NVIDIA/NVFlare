@@ -40,18 +40,24 @@ class CollectAndAssembleModelAggregator(ModelAggregator):
 
     Args:
         assembler_id: ID of the Assembler component to use for aggregation.
+        record_site_metrics: Allow server artifacts to retain client-reported metrics
+            without computing a global score. Disabled by default.
     """
 
-    def __init__(self, assembler_id: str):
+    def __init__(self, assembler_id: str, record_site_metrics: bool = False):
         super().__init__()
         self.assembler_id = assembler_id
+        self.record_site_metrics = record_site_metrics
         self.assembler: Optional[Assembler] = None
 
-    def accept_model(self, model: FLModel) -> None:
+    def accept_model(self, model: FLModel) -> bool:
         """Accept one FLModel from a client.
 
         Args:
             model: FLModel received from a client
+
+        Returns:
+            True if the update was added to the assembler, False if it was rejected.
         """
         if not self.assembler:
             self.assembler = self.fl_ctx.get_engine().get_component(self.assembler_id)
@@ -66,20 +72,20 @@ class CollectAndAssembleModelAggregator(ModelAggregator):
         rc = shareable.get_return_code()
         if rc and rc != ReturnCode.OK:
             self.warning(f"Contributor {contributor_name} returned rc: {rc}. Disregarding contribution.")
-            return
+            return False
 
         # Get DXO from shareable
         try:
             dxo = from_shareable(shareable)
         except Exception:
             self.exception(f"Failed to convert shareable to DXO for {contributor_name}")
-            return
+            return False
 
         # Validate data kind
         expected_data_kind = self.assembler.get_expected_data_kind()
         if dxo.data_kind != expected_data_kind:
             self.error(f"Expected {expected_data_kind} but got {dxo.data_kind} from {contributor_name}")
-            return
+            return False
 
         # Check contribution round - get from FLModel, not shareable cookie
         current_round = self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
@@ -89,15 +95,17 @@ class CollectAndAssembleModelAggregator(ModelAggregator):
                 f"Discarding DXO from {contributor_name} at round {contribution_round}. "
                 f"Current round is: {current_round}"
             )
-            return
+            return False
 
         # Add to assembler's collection
         collection = self.assembler.collection
-        if contributor_name not in collection:
-            collection[contributor_name] = self.assembler.get_model_params(dxo)
-            self.info(f"Accepted contribution from {contributor_name}")
-        else:
+        if contributor_name in collection:
             self.info(f"Discarded: contributions already include client {contributor_name} at round {current_round}")
+            return False
+
+        collection[contributor_name] = self.assembler.get_model_params(dxo)
+        self.info(f"Accepted contribution from {contributor_name}")
+        return True
 
     def aggregate_model(self) -> FLModel:
         """Aggregate all accepted models using the Assembler.
@@ -124,6 +132,11 @@ class CollectAndAssembleModelAggregator(ModelAggregator):
             meta={"nr_aggregated": site_num, "current_round": current_round},
         )
 
+        if self.record_site_metrics is True:
+            aggregated_model.meta[AppConstants.METRICS_AGGREGATION_INFO] = {
+                "metric_source": "client_reported_flmodel_metrics",
+                "use_contribution_sites": True,
+            }
         return aggregated_model
 
     def reset_stats(self) -> None:

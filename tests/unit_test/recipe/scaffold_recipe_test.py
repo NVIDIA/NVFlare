@@ -109,10 +109,12 @@ class TestPTScaffoldRecipe:
     ):
         """Tensor disk offload only applies to PyTorch tensor payloads."""
         from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
+        from nvflare.client.config import ExchangeFormat
 
         with pytest.warns(UserWarning, match="only applies to streamed PyTorch tensors"):
             ScaffoldRecipe(
                 name="test_scaffold_tensor_disk_offload_warning",
+                server_expected_format=ExchangeFormat.NUMPY,
                 model=simple_model,
                 enable_tensor_disk_offload=True,
                 **base_recipe_params,

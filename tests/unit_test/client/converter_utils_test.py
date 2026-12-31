@@ -55,6 +55,7 @@ def test_pytorch_round_trip_preserves_tensor_shape_and_local_non_tensor_state():
     native = {
         "w": torch.arange(6, dtype=torch.float32, requires_grad=True).reshape(2, 3),
         "local_metadata": "not aggregated",
+        "local_array": np.array([7.0]),
     }
 
     server = convert_params(native, ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY, state, logger)
@@ -70,6 +71,7 @@ def test_pytorch_round_trip_preserves_tensor_shape_and_local_non_tensor_state():
     assert tuple(restored["w"].shape) == (2, 3)
     assert torch.equal(restored["w"], native["w"])
     assert restored["local_metadata"] == "not aggregated"
+    assert restored["local_array"] is native["local_array"]
 
 
 @pytest.mark.parametrize("second_round_has_metadata", [False, True])
@@ -118,3 +120,53 @@ def test_keras_layer_weight_round_trip():
     assert list(restored) == ["dense"]
     np.testing.assert_array_equal(restored["dense"][0], native["dense"][0])
     np.testing.assert_array_equal(restored["dense"][1], native["dense"][1])
+
+
+def test_pytorch_exchange_converts_numpy_values_from_custom_aggregators():
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+    tensor = torch.tensor([1.0], dtype=torch.bfloat16)
+
+    params = convert_params(
+        {"array": np.array([2.0], dtype=np.float32), "scalar": np.median([1, 3]), "tensor": tensor},
+        ExchangeFormat.PYTORCH,
+        ExchangeFormat.PYTORCH,
+        {},
+    )
+
+    torch.testing.assert_close(params["array"], torch.tensor([2.0]))
+    assert isinstance(params["scalar"], torch.Tensor) and params["scalar"].item() == 2
+    assert params["tensor"] is tensor
+
+
+def test_numpy_trainer_updates_array_and_scalar_weights_from_a_pytorch_aggregate():
+    torch = pytest.importorskip("torch")
+    state = {}
+    aggregate = {"w": np.array([[2.0]], dtype=np.float32), "count": np.int64(3), "bias": torch.tensor([1.0])}
+    received = convert_params(aggregate, ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY, state, from_server=True)
+
+    assert received.keys() == aggregate.keys()
+    assert received["w"] is aggregate["w"]
+    assert received["count"].shape == () and received["count"].dtype == np.int64
+    np.testing.assert_array_equal(received["bias"], [1.0])
+    updated = {k: v + 1 for k, v in received.items()}
+    wire = convert_params(updated, ExchangeFormat.NUMPY, ExchangeFormat.PYTORCH, state)
+    torch.testing.assert_close(wire["w"], torch.tensor([[3.0]]))
+    torch.testing.assert_close(wire["count"], torch.tensor(4))
+    torch.testing.assert_close(wire["bias"], torch.tensor([2.0]))
+
+
+def test_pytorch_exchange_normalizes_batchnorm_scalar_from_numpy_aggregation():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.BatchNorm1d(2)
+    aggregated = {
+        key: np.median(np.stack([value.numpy(), value.numpy()]), axis=0) for key, value in model.state_dict().items()
+    }
+    assert isinstance(aggregated["num_batches_tracked"], np.generic)
+    params = convert_params(aggregated, ExchangeFormat.PYTORCH, ExchangeFormat.PYTORCH, {})
+    model.load_state_dict(params)
+    assert isinstance(params["num_batches_tracked"], torch.Tensor)
+    assert params["weight"].data_ptr() == aggregated["weight"].ctypes.data
+    scalar_only = convert_params({"count": np.int64(2)}, ExchangeFormat.PYTORCH, ExchangeFormat.PYTORCH, {})
+    assert isinstance(scalar_only["count"], torch.Tensor)
+    assert scalar_only["count"].item() == 2

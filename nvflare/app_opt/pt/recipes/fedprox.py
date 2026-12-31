@@ -36,6 +36,11 @@ class FedProxRecipe(FedAvgRecipe):
     :class:`FedAvgRecipe`.
 
     Args:
+        evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
+            Clients must handle evaluation-only tasks and return metrics only.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedprox".
         model: Initial PyTorch model, model configuration dictionary, or None.
         initial_ckpt: Absolute path to a pre-trained checkpoint.
@@ -47,8 +52,8 @@ class FedProxRecipe(FedAvgRecipe):
         aggregator_data_kind: Data kind accepted by the aggregator.
         launch_external_process: Whether to launch the client script externally.
         command: Command prepended to the script for external launches as a string or pre-tokenized argv.
-        server_expected_format: Parameter exchange format. Defaults to NumPy for in-memory
-            aggregation and PyTorch for disk aggregation. Disk aggregation rejects other formats.
+        server_expected_format: Defaults to PyTorch with built-in persistence. For a supplied
+            persistor, follows FedAvgRecipe's format selection. Disk aggregation requires PyTorch.
         params_transfer_type: Full-model or model-difference transfer.
         model_persistor: Optional custom model persistor.
         model_locator: Optional custom model locator.
@@ -116,6 +121,10 @@ class FedProxRecipe(FedAvgRecipe):
         fedprox_mu: float = 0.01,
         enable_disk_aggregation: bool = False,
         execution_lifetime: str = "job",
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # FedAvgRecipe builds the controller through _get_controller_kwargs(), so this must precede super().__init__.
         self.fedprox_mu = validate_fedprox_mu(fedprox_mu)
@@ -154,6 +163,10 @@ class FedProxRecipe(FedAvgRecipe):
             cuda_empty_cache=cuda_empty_cache,
             enable_disk_aggregation=enable_disk_aggregation,
             execution_lifetime=execution_lifetime,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
 
     def _get_controller_kwargs(self) -> dict[str, Any]:

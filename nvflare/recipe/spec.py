@@ -166,7 +166,7 @@ class Recipe(ABC):
 
     _SUPPORTED_PER_SITE_SECRET_REF_KEYS = None
 
-    def __init__(self, job: FedJob):
+    def __init__(self, job: FedJob, *, keep_model_history: bool = False, model_history_interval: int = 1):
         """This is base class of a recipe. Recipes are implemented by jobs.
         A concrete recipe must provide the job for recipe implementation.
 
@@ -189,7 +189,15 @@ class Recipe(ABC):
 
         Args:
             job: the job that implements the recipe.
+            keep_model_history: Retain round-numbered native checkpoints. Defaults to False.
+            model_history_interval: Positive history interval in rounds. Defaults to 1.
         """
+        from nvflare.app_common.widgets.model_history import validate_model_history
+
+        validate_model_history(keep_model_history, model_history_interval)
+        self.keep_model_history = keep_model_history
+        self.model_history_interval = model_history_interval
+        self._model_history_configured = False
         self._job = job
         self.name = job.name
         self._configured_site_names = None
@@ -412,7 +420,29 @@ class Recipe(ABC):
         Returns:
 
         """
-        pass
+        if self.keep_model_history and not self._model_history_configured:
+            from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
+            from nvflare.app_common.abstract.model_persistor import ModelPersistor
+            from nvflare.app_common.widgets.model_history import ModelHistory
+
+            persistors = [
+                component
+                for app in self._job._deploy_map.values()
+                for component in app.app_config.components.values()
+                if isinstance(component, LearnablePersistor)
+            ]
+            if not persistors:
+                # Without a persistor the controller writes its own file and never calls the history hook.
+                raise ValueError("keep_model_history=True requires a model persistor, but this recipe has none")
+            for component in persistors:
+                if (
+                    not isinstance(component, ModelPersistor)
+                    or type(component).save_model_history is ModelPersistor.save_model_history
+                ):
+                    raise ValueError(f"{type(component).__name__} does not support model history")
+            self._job.to_server(ModelHistory(self.model_history_interval), id="model_history_policy")
+            self._add_to_client_apps(ModelHistory(self.model_history_interval), id="model_history_policy")
+            self._model_history_configured = True
 
     def add_client_input_filter(
         self, filter: Filter, tasks: str | list[str] | None = None, clients: Optional[List[str]] = None
@@ -466,7 +496,7 @@ class Recipe(ABC):
         warn_on_unsupported_secret_ref_keys(config, context="add_client_config config")
         self._add_to_client_apps(config, clients=clients)
 
-    def add_client_file(self, file_path: str, clients: Optional[List[str]] = None):
+    def add_client_file(self, file_path: str, clients: Optional[List[str]] = None, *, dest_dir: Optional[str] = None):
         """Add a file or directory to client apps.
 
         The file will be added to the client's custom directory and bundled with the job.
@@ -475,6 +505,10 @@ class Recipe(ABC):
         Args:
             file_path: Path to the file or directory to add to clients.
             clients: Optional list of specific client names. If None, applies to all clients.
+            dest_dir: Relative destination within custom. Directory contents are copied into it;
+                use the package name to preserve its root (e.g. dest_dir="my_package"). If omitted,
+                existing placement and Python import scanning are preserved. Directory copies exclude
+                __pycache__, *.pyc, and *.pyo. Explicit destinations copy resources without import scanning.
 
         Raises:
             TypeError: If file_path is not a string.
@@ -489,7 +523,7 @@ class Recipe(ABC):
         if not isinstance(file_path, str):
             raise TypeError(f"file_path must be a str, got {type(file_path).__name__}")
 
-        self._add_to_client_apps(file_path, clients=clients)
+        self._add_to_client_apps(self._prepare_file_source(file_path, dest_dir), clients=clients)
 
     def add_server_output_filter(self, filter: Filter, tasks: str | list[str] | None = None):
         """Add a filter to the server for outgoing tasks to clients.
@@ -536,7 +570,7 @@ class Recipe(ABC):
         warn_on_unsupported_secret_ref_keys(config, context="add_server_config config")
         self._job.to_server(config)
 
-    def add_server_file(self, file_path: str):
+    def add_server_file(self, file_path: str, *, dest_dir: Optional[str] = None):
         """Add a file or directory to server app.
 
         The file will be added to the server's custom directory and bundled with the job.
@@ -544,6 +578,10 @@ class Recipe(ABC):
 
         Args:
             file_path: Path to the file or directory to add to server.
+            dest_dir: Relative destination within custom. Directory contents are copied into it;
+                use the package name to preserve its root (e.g. dest_dir="my_package"). If omitted,
+                existing placement and Python import scanning are preserved. Directory copies exclude
+                __pycache__, *.pyc, and *.pyo. Explicit destinations copy resources without import scanning.
 
         Raises:
             TypeError: If file_path is not a string.
@@ -555,7 +593,19 @@ class Recipe(ABC):
         if not isinstance(file_path, str):
             raise TypeError(f"file_path must be a str, got {type(file_path).__name__}")
 
-        self._job.to_server(file_path)
+        self._job.to_server(self._prepare_file_source(file_path, dest_dir))
+
+    @staticmethod
+    def _prepare_file_source(file_path: str, dest_dir: Optional[str]):
+        if dest_dir is None:
+            return file_path
+        if not isinstance(dest_dir, str):
+            raise TypeError(f"dest_dir must be a str, got {type(dest_dir).__name__}")
+        if ".." in dest_dir.replace("\\", "/").split("/"):
+            raise ValueError("dest_dir must not contain parent directory traversal")
+        from nvflare.job_config.file_source import FileSource
+
+        return FileSource(file_path, dest_dir=dest_dir)
 
     @staticmethod
     def _get_full_class_name(obj):

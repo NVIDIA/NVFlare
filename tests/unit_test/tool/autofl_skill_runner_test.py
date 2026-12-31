@@ -1106,6 +1106,40 @@ def test_socket_failure_marker_only_requests_human_runner_approval(tmp_path, mon
     assert "Never request broader permission" in state["agent_instruction"]
 
 
+def test_run_job_warns_before_executing_job_without_printing_arguments(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job = tmp_path / "job.py"
+    job.write_text("print('job')\n", encoding="utf-8")
+    before_launch = []
+
+    def fake_run(python, arguments, **kwargs):
+        before_launch.append(capsys.readouterr())
+        return _fake_python_result(python, arguments)
+
+    monkeypatch.setattr(runner, "run_python", fake_run)
+    runner.run_job(
+        runner.JobRun("candidate", ["--data", "private-value"], "candidate"),
+        python=sys.executable,
+        job=job,
+        cwd=tmp_path,
+        help_text="",
+        fixed_args=[],
+        base_args=[],
+        output_root=tmp_path / "runs",
+        timeout=10,
+        simulator_no_progress_timeout=0,
+        metrics=["accuracy"],
+        config={"job": {}},
+    )
+
+    (output,) = before_launch
+    assert not output.out
+    assert repr(str(job)) in output.err
+    assert repr(sys.executable) in output.err
+    assert "host privileges" in output.err
+    assert "private-value" not in output.err
+
+
 def test_run_job_argv_contains_each_budget_flag_exactly_once(tmp_path, monkeypatch):
     runner = _load_runner()
     job = tmp_path / "job.py"

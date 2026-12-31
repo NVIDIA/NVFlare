@@ -14,9 +14,39 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+import re
+from typing import Iterable, Sequence
 
 import torch
+
+SUPPORTED_MODULES_TO_SAVE: tuple[str, ...] = ("lm_head", "embed_tokens")
+_SUPPORTED_MODULES_TO_SAVE_SET: frozenset[str] = frozenset(SUPPORTED_MODULES_TO_SAVE)
+
+
+def normalize_modules_to_save(modules_to_save: Sequence[str] | str | None) -> list[str] | None:
+    """Normalize and validate ``modules_to_save`` entries.
+
+    Only empty (LoRA-only default, returning ``None``) or the tied pair
+    ``("lm_head", "embed_tokens")`` (in any order, returned canonically as
+    ``["lm_head", "embed_tokens"]``) is supported.
+    """
+    if modules_to_save is None:
+        return None
+    raw_items = [modules_to_save] if isinstance(modules_to_save, str) else list(modules_to_save)
+    normalized: list[str] = []
+    for item in raw_items:
+        for part in re.split(r"[\s,]+", str(item)):
+            name = part.strip()
+            if name and name not in normalized:
+                normalized.append(name)
+    if not normalized:
+        return None
+    if set(normalized) != _SUPPORTED_MODULES_TO_SAVE_SET:
+        raise ValueError(
+            f"Unsupported --modules_to_save selection: {normalized}. "
+            "Only the LoRA-only default (empty) or the tied pair 'lm_head embed_tokens' is supported."
+        )
+    return list(SUPPORTED_MODULES_TO_SAVE)
 
 
 def is_lora_a_key(key: str) -> bool:

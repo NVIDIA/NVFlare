@@ -18,9 +18,13 @@
 Initializes or resumes campaign configuration/state, snapshots and prepares
 candidates, evaluates them, and records results and artifacts. Simulation may
 execute a baseline or a single prepared candidate; POC/production evaluation
-validates and materializes a job for separately authorized submission. Individual
-actions are operations within an agent-assisted optimization campaign, not a
-standalone optimizer or deployment-provisioning workflow.
+validates and materializes a job for separately authorized submission.
+
+Warning: Simulation executes arbitrary job.py code with the runner's host
+privileges. Use a disposable container or dedicated VM without host secrets.
+The runner can replace or restore managed source files and remove staging
+directories in the job workspace. --confirm-isolation records confirmation
+but does not create a sandbox.
 
 Usage:
     ``python run_job_campaign.py ACTION JOB [options]``
@@ -2950,6 +2954,12 @@ def run_job(
         )
         run_env = simulator_child_env(simulator_base, simulator_env_passthrough_names(config))
         unnamed_root_snapshot = simulator_root_snapshot(simulator_base) if not simulator_roots else {}
+        print(
+            f"Warning: Auto-FL will execute {str(job)!r} with {python!r} and the runner's host privileges. "
+            "The job can access files and credentials available to this process.",
+            file=sys.stderr,
+            flush=True,
+        )
         rc, stdout, runtime, command = run_python(
             python,
             arguments,

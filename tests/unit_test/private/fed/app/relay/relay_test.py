@@ -31,7 +31,7 @@ from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_c
 from nvflare.private.defs import CellMessageHeaderKeys
 from nvflare.private.fed.app.relay.relay import _RelayAuth, _validate_auth_headers
 from nvflare.private.fed.authenticator import Authenticator
-from nvflare.private.fed.utils.identity_utils import TokenVerifier
+from nvflare.private.fed.utils.identity_utils import TokenVerifier, encode_auth_token
 
 
 def _relay_core_cell(fqcn="relay-1"):
@@ -93,7 +93,7 @@ def relay_auth():
     key, public_key = generate_keys()
     cert = generate_cert(Identity("server", "org"), Identity("server", "org"), key, public_key)
     verifier = TokenVerifier(cert)
-    signature = sign_content("relay-1token", key)
+    signature = sign_content(encode_auth_token("relay-1", "token"), key)
     authenticator = MagicMock(client_name="relay-1")
     authenticator.challenge_server.return_value = ("nonce", verifier)
     return _RelayAuth(
@@ -121,7 +121,8 @@ def test_relay_new_server_key_recovery_and_repeated_replacement(relay_auth):
         old = relay_auth.auth_result
         key, public_key = generate_keys()
         cert = generate_cert(Identity("server", "org"), Identity("server", "org"), key, public_key)
-        new = ("new-token", sign_content("relay-1new-token", key), "new-ssid", TokenVerifier(cert))
+        signature = sign_content(encode_auth_token("relay-1", "new-token"), key)
+        new = ("new-token", signature, "new-ssid", TokenVerifier(cert))
         message = _signed_message(new)
         assert relay_auth.validate(message).get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.UNAUTHENTICATED
         relay_auth.authenticator.challenge_server.return_value = ("nonce", new[3])

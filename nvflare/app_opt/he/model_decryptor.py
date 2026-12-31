@@ -37,6 +37,9 @@ class HEModelDecryptor(DXOFilter):
         """Filter to decrypt Shareable object using homomorphic encryption (HE) with TenSEAL
         https://github.com/OpenMined/TenSEAL.
 
+        HE workflows require WEIGHTS or WEIGHT_DIFF DXOs for model parameters.
+        Native FL_MODEL parameter payloads are blocked.
+
         Args:
             tenseal_context_file: tenseal context files containing decryption keys and parameters
             data_kinds: kinds of DXOs to filter

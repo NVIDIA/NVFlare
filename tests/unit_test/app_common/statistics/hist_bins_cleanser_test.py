@@ -14,6 +14,7 @@
 
 import pytest
 
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType
 from nvflare.app_common.statistics.histogram_bins_cleanser import HistogramBinsCleanser
 
@@ -85,6 +86,15 @@ HIST_BINS_APPLY_TEST_CASES = [
 
 
 class TestHistBinsCleanser:
+    def test_rejects_nonfinite_limit(self):
+        with pytest.raises(ValueError, match="max_bins_percent"):
+            HistogramBinsCleanser(float("nan"))
+
+    def test_missing_failure_count_blocks_histogram(self):
+        stats = {"count": {"train": {"age": 200}}, "histogram": {"train": {"age": age_hist}}}
+        with pytest.raises(ContentBlockedException, match="failure_count"):
+            HistogramBinsCleanser(10).apply(stats, "site-1")
+
     @pytest.mark.parametrize("statistics, max_bins_percent, expected_result", HIST_BINS_VALIDATION_TEST_CASES)
     def test_hist_bins_validate(self, statistics, max_bins_percent, expected_result):
         checker = HistogramBinsCleanser(max_bins_percent=max_bins_percent)

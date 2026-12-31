@@ -472,6 +472,7 @@ def add_final_global_evaluation(
     return metrics only. File locators can also report other checkpoints under
     separate names. Disk-backed FedAvg and FedProx stream the last aggregate
     directly, even when early stopping retained an earlier best checkpoint.
+    If every round was skipped, they stream the unchanged starting checkpoint.
 
     Args:
         recipe: PyTorch recipe to augment with final global model evaluation.
@@ -665,7 +666,8 @@ def add_cross_site_evaluation(
         - Currently supports PyTorch, NumPy, and TensorFlow frameworks.
         - **NumPy recipes using `NumpyFedAvgRecipe`**: Validators (NPValidator) are automatically
           added to clients to handle validation tasks. The idempotency check prevents duplicate
-          CSE augmentation and validator registration.
+          CSE augmentation and validator registration. With `evaluate_final_model=True`, no validator
+          is added and the client script handles all validation tasks through `flare.is_evaluate()`.
         - **Unified `FedAvgRecipe` with `framework=FrameworkType.NUMPY`**: Uses the same Client API
           validation pattern as PyTorch and TensorFlow. Your client script should handle
           `flare.is_evaluate()` and return metrics for validation tasks.

@@ -39,6 +39,11 @@ class SklearnFedAvgRecipe(UnifiedFedAvgRecipe):
     - Script runners for client-side training execution
 
     Args:
+        evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
+            Clients must handle evaluation-only tasks and return metrics only.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "sklearn_fedavg".
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
@@ -153,6 +158,10 @@ class SklearnFedAvgRecipe(UnifiedFedAvgRecipe):
         launch_timeout: Optional[float] = 300.0,
         shutdown_timeout: float = 0.0,
         execution_lifetime: str = "job",
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         validate_model_path(model_path)
 
@@ -184,4 +193,8 @@ class SklearnFedAvgRecipe(UnifiedFedAvgRecipe):
             launch_timeout=launch_timeout,
             shutdown_timeout=shutdown_timeout,
             execution_lifetime=execution_lifetime,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )

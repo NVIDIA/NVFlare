@@ -15,6 +15,8 @@ from abc import ABC, abstractmethod
 from enum import IntEnum
 from typing import Dict, List, NamedTuple, Optional
 
+import numpy as np
+
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.init_final_component import InitFinalComponent
 
@@ -242,7 +244,14 @@ class Statistics(InitFinalComponent, ABC):
         raise NotImplementedError
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
         """
         Args:
@@ -251,6 +260,9 @@ class Statistics(InitFinalComponent, ABC):
             num_of_bins:  number of bins or buckets
             global_min_value: global min value for the histogram range
             global_max_value: global max value for the histogram range
+            bin_edges: shared float64 edges for a finite range. Declare this optional keyword to
+                receive the executor's grid and use it for counting, e.g. ``np.histogram(values, bins=bin_edges)``.
+                Existing five-argument overrides continue to receive the original bounds.
 
         Returns: histogram
 
@@ -261,7 +273,7 @@ class Statistics(InitFinalComponent, ABC):
 
         raise NotImplementedError
 
-    def max_value(self, dataset_name: str, feature_name: str) -> float:
+    def max_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
         """Returns max value.
 
         This method is only needed when "histogram" statistic is configured and the histogram range is not specified.
@@ -273,7 +285,7 @@ class Statistics(InitFinalComponent, ABC):
             dataset_name: dataset name
             feature_name: feature name
 
-        Returns: local max value
+        Returns: local max value, or None if there is no finite sample for range estimation
 
         Raises:
             NotImplementedError will be raised when histogram statistic is configured and histogram range for the
@@ -284,7 +296,7 @@ class Statistics(InitFinalComponent, ABC):
 
         raise NotImplementedError
 
-    def min_value(self, dataset_name: str, feature_name: str) -> float:
+    def min_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
         """Returns min value.
 
         This method is only needed when "histogram" statistic is configured and the histogram range is not specified.
@@ -296,7 +308,7 @@ class Statistics(InitFinalComponent, ABC):
             dataset_name: dataset name
             feature_name: feature name
 
-        Returns: local min value
+        Returns: local min value, or None if there is no finite sample for range estimation
 
         Raises:
             NotImplementedError will be raised when histogram statistic is configured and histogram range for the

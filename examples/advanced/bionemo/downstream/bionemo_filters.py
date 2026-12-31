@@ -22,8 +22,9 @@ from nvflare.apis.shareable import Shareable
 
 class BioNeMoParamsFilter(DXOFilter):
     def __init__(self, precision="bf16-mixed"):
-        """Filter to add a prefix to global state dict to avoid key mismatches between global and local state dictionaries.
-        This is needed because of NeMo training framework adding module wrappers depending on the used training precision.
+        """Add missing NeMo wrapper prefixes to incoming parameter names.
+
+        Aggregated client weights can already have the wrappers required by the training precision.
 
         Args:
             precision: training precision
@@ -51,12 +52,17 @@ class BioNeMoParamsFilter(DXOFilter):
 
         """
 
-        self.log_info(fl_ctx, f"Adding `{self._prefix}` prefix...")
+        self.log_info(fl_ctx, f"Ensuring parameter names start with `{self._prefix}`")
 
         params = dxo.data
         new_params = {}
         for k, v in params.items():
-            new_key = self._prefix + k
+            new_key = k
+            if not k.startswith(self._prefix):
+                # The server may retain just one of the two bf16 wrappers.
+                new_key = self._prefix + k.removeprefix("module.")
+            if new_key in new_params:
+                raise ValueError(f"Multiple parameters map to {new_key!r}")
             new_params[new_key] = v
 
         dxo.data = new_params

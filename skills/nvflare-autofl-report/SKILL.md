@@ -1,6 +1,6 @@
 ---
 name: nvflare-autofl-report
-description: "Report on a stopped or interrupted NVFLARE Auto-FL campaign. The bundled reporter reads campaign configuration, state, ledgers, manifests, and artifacts, checks stopped-state evidence under a campaign lock, and writes a Markdown report, JSON summary, and optional refreshed progress PNG. The bundle also documents optional repository-only pytest checks for maintainers; those verify the reporter and do not generate campaign reports. Use for final campaign reporting or progress-plot refresh, not active optimization, unrelated reporting, or general test execution."
+description: "Use generate_report.py to report on a stopped or interrupted NVFLARE Auto-FL campaign or refresh its progress plot. The helper checks campaign evidence under a lock and writes a Markdown report, JSON summary, and optional PNG."
 license: Apache-2.0
 compatibility: "Requires NVFLARE 2.9.0+, Python, and artifacts from an NVFLARE Auto-FL campaign."
 metadata:
@@ -44,8 +44,9 @@ user asks for a status snapshot.
 Run this bundled CLI directly with Python. This skill has no NVFLARE or agent
 `run_script()` helper; do not invent or call one. Resolve the script from the
 directory containing this `SKILL.md`, as shown in the workflow.
-`tests/helper_scripts.md` is optional repository-only maintainer verification,
-not a report-generation step; it requires the NVFLARE checkout and test dependencies.
+
+The [test coverage notes](tests/helper_scripts.md) describe how the NVFLARE
+repository verifies the reporter.
 
 ## Workflow
 

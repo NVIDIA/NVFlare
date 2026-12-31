@@ -1,12 +1,14 @@
 # Videos: Running Federated Learning Applications
 
-> **Video notice:** All videos below were recorded for **NVFlare 2.6 / Job API** and do not match the current **NVFlare 2.10 / Recipe API** notebooks. They have not been re-recorded for this revision.
+> **Archived videos (NVFlare 2.6)**
 >
-> Follow the [current notebooks](README.md) for setup, commands, and code; the recordings remain available as historical material. To follow the recordings step by step, use the [archived 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training).
+> These videos accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use them to review concepts. The examples, APIs and commands may differ from the current lessons.
+
+The videos use the earlier Job API. Follow the [NVFlare 2.10 notebooks](README.md) for setup and Recipe API code.
 
 ## [Running FL Application](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter1/part1-chapter1-01.0-intro.mp4)
 
-## [setup and prepartion video](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter1/part1-chapter1-01.0-setup.mp4)
+## [Setup and preparation video](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter1/part1-chapter1-01.0-setup.mp4)
 
 ## [Running a FL Job with PyTorch](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter1/part1-chapter1-01.1-running_federated_app_pytorch.mp4)
 

@@ -12,12 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import random
 from typing import Tuple
 
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_component import FLComponent
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.statistics_privacy_cleanser import StatisticsPrivacyCleanser
+
+# Multiplying zero leaves it unchanged. Use an absolute offset that survives the default four-decimal report.
+_ZERO_OFFSET = 1e-3
 
 
 class AddNoiseToMinMax(FLComponent, StatisticsPrivacyCleanser):
@@ -54,9 +59,9 @@ class AddNoiseToMinMax(FLComponent, StatisticsPrivacyCleanser):
         self.validate_inputs()
 
     def validate_inputs(self):
-        for i in range(0, 2):
-            if self.noise_level[i] < 0 or self.noise_level[i] > 1.0:
-                raise ValueError(f"noise_level {self.noise_level}  is not within (0, 1)")
+        for level in self.noise_level:
+            if not 0 <= level <= 1.0:
+                raise ValueError("noise levels must be in [0, 1]")
         if self.noise_level[0] > self.noise_level[1]:
             raise ValueError(
                 f"minimum noise level {self.noise_level[0]} should be less "
@@ -67,26 +72,30 @@ class AddNoiseToMinMax(FLComponent, StatisticsPrivacyCleanser):
     def _get_min_value(local_min_value: float, noise_level: Tuple):
         r = random.uniform(noise_level[0], noise_level[1])
         if local_min_value == 0:
-            min_value = -(1 - r) * 1e-5
+            min_value = -(1 + r) * _ZERO_OFFSET
         else:
             if local_min_value > 0:
                 min_value = local_min_value * (1 - r)
             else:
                 min_value = local_min_value * (1 + r)
 
+        if not math.isfinite(min_value):
+            raise ContentBlockedException("Expected a finite minimum after adding noise")
         return min_value
 
     @staticmethod
     def _get_max_value(local_max_value: float, noise_level: Tuple):
         r = random.uniform(noise_level[0], noise_level[1])
         if local_max_value == 0:
-            max_value = (1 + r) * 1e-5
+            max_value = (1 + r) * _ZERO_OFFSET
         else:
             if local_max_value > 0:
                 max_value = local_max_value * (1 + r)
             else:
                 max_value = local_max_value * (1 - r)
 
+        if not math.isfinite(max_value):
+            raise ContentBlockedException("Expected a finite maximum after adding noise")
         return max_value
 
     def generate_noise(self, statistics: dict, statistic) -> dict:

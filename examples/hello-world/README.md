@@ -4,43 +4,22 @@ Welcome to the NVIDIA FLARE Hello World examples! These examples demonstrate how
 
 ## Quick Start
 
-### Prerequisites
+Start with [Hello PyTorch](./hello-pt/README.md). If you need to download it, follow the
+[Quick Start](https://nvflare.readthedocs.io/en/main/quickstart.html).
 
-1. **Install NVIDIA FLARE:**
-   ```bash
-   pip install nvflare
-   ```
-
-2. **Clone the repository:**
-   ```bash
-   git clone https://github.com/NVIDIA/NVFlare.git
-   cd NVFlare/examples/hello-world
-   ```
-
-3. **Choose an example and install dependencies:**
-   ```bash
-   cd hello-pt  # or hello-huggingface, hello-jax, hello-numpy, hello-lightning, hello-tf, hello-flower
-   pip install -r requirements.txt
-   ```
-
-### Run Your First Example
-
-Running a federated learning job with NVIDIA FLARE is as simple as executing a Python script:
+From the `examples/hello-world` directory of a checkout, activate a
+[virtual environment](https://nvflare.readthedocs.io/en/main/installation.html#virtual-environment-setup) and run:
 
 ```bash
-python job.py
+cd hello-pt
+python -m pip install -r requirements.txt
+python job.py --log_config progress
 ```
 
-That's it! The job will run in simulation mode with multiple clients, and you'll see the training progress in your terminal.
-
-### What Just Happened?
-
-When you ran `python job.py`, NVIDIA FLARE:
-1. Created a federated learning job using a **Job Recipe**
-2. Started a simulation environment with multiple clients
-3. Distributed the model to clients for local training
-4. Aggregated the results using FedAvg
-5. Saved the results to `/tmp/nvflare/`
+The job runs three rounds on CPU with two simulated clients. Each client trains on its own
+synthetic images and sends model updates to the server. The server combines the updates
+using FedAvg. After **Completed**, check **Model evaluation** for the final accuracy at
+each site and **Models** for the saved `FL_global_model.pt` file.
 
 ## What is a Job Recipe?
 
@@ -51,22 +30,25 @@ A **Job Recipe** is NVIDIA FLARE's high-level API for defining federated learnin
 - The number of clients and rounds
 - The aggregation algorithm (e.g., FedAvg)
 
-Here's a complete example:
+This simplified example uses the model from [model.py](./hello-pt/model.py).
+See [job.py](./hello-pt/job.py) for the full training configuration and final evaluation.
 
-```
-   from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
-   from nvflare.recipe import SimEnv
-   
-   recipe = FedAvgRecipe(
-       name="hello-pt",
-       min_clients=2,
-       num_rounds=2,
-       model=SimpleNetwork(),
-       train_script="client.py",
-   )
-   
-   env = SimEnv(num_clients=2)
-   run = recipe.execute(env)
+```python
+from model import create_model
+
+from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+from nvflare.recipe import SimEnv
+
+recipe = FedAvgRecipe(
+    name="hello-pt",
+    min_clients=2,
+    num_rounds=3,
+    model=create_model(),
+    train_script="client.py",
+)
+
+env = SimEnv(num_clients=2)
+run = recipe.execute(env)
 ```
 
 ### Benefits of Job Recipes
@@ -110,8 +92,8 @@ Train an image classifier on deterministic, independently generated synthetic da
 **Run it:**
 ```bash
 cd hello-pt
-pip install -r requirements.txt
-python job.py
+python -m pip install -r requirements.txt
+python job.py --log_config progress
 ```
 
 #### [Hello FedAvg with the Collab API](./hello-collab/)
@@ -305,7 +287,7 @@ The job recipe defines the FL workflow:
 ### ML-to-FL Conversion
 Learn how to convert existing ML/DL code to federated learning:
 - [PyTorch Conversion](../tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/01.2_convert_deep_learning_to_federated_learning/convert_dl_to_fl.ipynb)
-- [PyTorch Lightning Conversion](../tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/02.3_convert_torch_lightning_to_federated_learning/convert_torch_lightning_to_fl.ipynb)
+- [PyTorch Lightning Conversion](../tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/02.2_convert_torch_lightning_to_federated_learning/convert_torch_lightning_to_fl.ipynb)
 - [Machine Learning Conversion](../tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/02.4_convert_machine_learning_to_federated_learning/convert_ml_to_fl.ipynb)
 
 [Learn more →](../tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/)

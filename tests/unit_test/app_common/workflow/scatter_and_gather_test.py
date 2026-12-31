@@ -834,7 +834,12 @@ def test_shape_rejection_keeps_broadcast_open_for_later_valid_result(monkeypatch
 
 
 def _setup_sag_controller(
-    monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=1, ignore_result_error=False
+    monkeypatch,
+    expected_data_kind=DataKind.WEIGHT_DIFF,
+    num_rounds=1,
+    ignore_result_error=False,
+    min_clients=2,
+    **options,
 ):
     clients = [Client(f"site-{i}", f"token-{i}") for i in range(1, 3)]
     engine = Mock(spec=ServerEngineSpec)
@@ -852,13 +857,14 @@ def _setup_sag_controller(
     }
     engine.get_component.side_effect = components.get
     controller = ScatterAndGather(
-        min_clients=2,
+        min_clients=min_clients,
         num_rounds=num_rounds,
         persistor_id="persistor",
         persist_every_n_rounds=1,
         snapshot_every_n_rounds=0,
         memory_gc_rounds=0,
         ignore_result_error=ignore_result_error,
+        **options,
     )
     comm = WFCommServer()
     comm._engine = engine
@@ -1268,3 +1274,111 @@ def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(mo
     assert all_zero_warnings == [
         "Round 0 skipped the model update because all accepted replies had zero weight. Keeping the current global model."
     ]
+
+
+@pytest.mark.parametrize("outcome", ["complete", "missing", "all_zero", "aborted", "disabled"])
+def test_sag_final_validation_uses_training_targets_and_updated_weights(monkeypatch, outcome):
+    clients, ctx, _, persistor, controller, comm, panic = _setup_sag_controller(
+        monkeypatch,
+        min_clients=1,
+        num_rounds=2,
+        evaluate_final_model=outcome != "disabled",
+        final_evaluation_timeout=17,
+    )
+    tasks = []
+    signal = Signal()
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, targets=None, **kwargs):
+        tasks.append(task.name)
+        if task.name == "validate":
+            assert targets == ["site-1", "site-2"] and min_responses == 2
+            assert task.timeout == 17
+            assert task.data.get_header(AppConstants.CURRENT_ROUND) == 2
+            assert task.data.get_header(AppConstants.NUM_ROUNDS) == 2
+            assert task.data.get_cookie(AppConstants.CONTRIBUTION_ROUND) is None
+            assert fl_ctx.get_prop(AppConstants.CURRENT_ROUND) == 1
+            assert fl_ctx.get_prop(AppConstants.PHASE) == AppConstants.PHASE_MODEL_VALIDATION
+            assert controller._is_round_closed()
+            assert persistor.save.call_count == 2
+            dxo = from_shareable(task.data)
+            assert dxo.data_kind == DataKind.WEIGHTS
+            np.testing.assert_allclose(dxo.data["w"], [11.0, 22.0])
+            for client in clients[:1] if outcome == "missing" else clients:
+                reply = ClientTask(client, task)
+                reply.result = DXO(DataKind.METRICS, {"accuracy": 0.9}).to_shareable()
+                task.result_received_cb(reply, fl_ctx)
+            return
+
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        current = controller._current_round
+        # The second round keeps the previous update. All-zero jobs have no model to evaluate.
+        steps = int(current == 0 and outcome != "all_zero")
+        # One response can complete training, but both targets must validate.
+        assert min_responses == 1
+        for client in clients if current == 0 else clients[:1]:
+            name, task_id, data = comm.process_task_request(client, fl_ctx)
+            result = DXO(
+                DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps}
+            ).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(data.get_cookie_jar()))
+            comm.process_submission(client, name, task_id, result, fl_ctx)
+        comm.check_tasks()
+        assert task.completion_status == TaskCompletionStatus.OK
+
+    def round_done(event, fl_ctx):
+        if event == AppEventType.ROUND_DONE and controller._current_round == 1:
+            # A different roster after dispatch must not shrink the evaluation cohort.
+            comm._engine.get_clients.return_value = clients[:1]
+            if outcome == "aborted":
+                signal.trigger(True)
+
+    ctx.get_engine().fire_event.side_effect = round_done
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(signal, ctx)
+    panic.assert_not_called()
+    assert tasks == ["train", "train"] + (["validate"] if outcome in ("complete", "missing") else [])
+    evaluation = ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION)
+    if outcome == "complete":
+        assert evaluation["model_round"] == 2
+        assert [site["name"] for site in evaluation["sites"]] == ["site-1", "site-2"]
+    else:
+        assert evaluation is None
+
+
+def test_sag_final_validation_isolates_in_place_serialization(monkeypatch):
+    clients, ctx, _, _, controller, _, _ = _setup_sag_controller(monkeypatch, evaluate_final_model=True)
+    processing = {MetaKey.PROCESSED_ALGORITHM: "custom", MetaKey.PROCESSED_KEYS: {"w": True}}
+    scores = {MetaKey.INITIAL_METRICS: {"accuracy": 0.2}, AppConstants.PROGRESS_METRICS: {"loss": 1.0}}
+    original = make_model_learnable({"w": 42}, {**processing, **scores})
+    controller._global_weights = original
+    controller._current_round = 1
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, original)
+
+    def serialize(model, fl_ctx):
+        model[ModelLearnableKey.WEIGHTS]["w"] = b"encoded"
+        return FullModelShareableGenerator().learnable_to_shareable(model, fl_ctx)
+
+    def broadcast(task, fl_ctx, **kwargs):
+        dxo = from_shareable(task.data)
+        assert dxo.meta == processing
+        assert dxo.data == {"w": b"encoded"}
+        for client in clients:
+            reply = ClientTask(client, task)
+            reply.result = DXO(DataKind.METRICS, {"accuracy": 0.9}).to_shareable()
+            task.result_received_cb(reply, fl_ctx)
+
+    selected = []
+
+    def capture(event, fl_ctx):
+        if event == AppEventType.FINAL_MODEL_EVALUATION_COMPLETED:
+            selected.append(fl_ctx.get_prop(AppConstants.GLOBAL_MODEL))
+
+    monkeypatch.setattr(controller.shareable_gen, "learnable_to_shareable", serialize)
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    monkeypatch.setattr(controller, "fire_event", capture)
+    controller._evaluate_final_model([client.name for client in clients], ctx, Signal())
+
+    assert selected == [make_model_learnable({"w": b"encoded"}, processing)]
+    assert ctx.get_prop(AppConstants.GLOBAL_MODEL) is original
+    assert original == make_model_learnable({"w": 42}, {**processing, **scores})

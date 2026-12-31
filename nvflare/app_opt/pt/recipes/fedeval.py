@@ -95,7 +95,7 @@ class FedEvalRecipe(Recipe):
         command: If launch_external_process=True, command to run script (prepended to script),
             either as a legacy string or pre-tokenized argv. Defaults to "python3 -u".
         server_expected_format: What format to exchange the parameters between server and client.
-            Defaults to ExchangeFormat.NUMPY.
+            Defaults to ExchangeFormat.PYTORCH.
         validation_timeout: Timeout for evaluation task in seconds. Defaults to 6000.
         per_site_config: Deprecated constructor form of per-site configuration. New code should call
             ``set_per_site_config(recipe, config)`` immediately after construction. Each config dict can
@@ -147,7 +147,7 @@ class FedEvalRecipe(Recipe):
         eval_args: Union[str, list[str]] = "",
         launch_external_process: bool = False,
         command: Union[str, list[str]] = "python3 -u",
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         validation_timeout: int = 6000,
         per_site_config: Optional[Dict[str, Dict]] = None,
         client_memory_gc_rounds: int = 0,
@@ -195,7 +195,11 @@ class FedEvalRecipe(Recipe):
         from nvflare.recipe.utils import prepare_initial_ckpt
 
         ckpt_path = prepare_initial_ckpt(self.eval_ckpt, job)
-        pt_model = PTModel(model=self.model, initial_ckpt=ckpt_path)
+        pt_model = PTModel(
+            model=self.model,
+            initial_ckpt=ckpt_path,
+            allow_numpy_conversion=self.server_expected_format != ExchangeFormat.PYTORCH,
+        )
 
         result = job.to_server(pt_model)
         job.comp_ids.update(result)

@@ -23,7 +23,6 @@ from nvflare.apis.fl_constant import ConnectionSecurity, FLMetaKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.signal import Signal
-from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
 from nvflare.app_common.executors.client_api.cell_backend import CellBackendBase, CellSession, CellTask
 from nvflare.client.cell.attach import make_attach_trainer_fqcn
@@ -629,9 +628,7 @@ class AttachBackend(CellBackendBase):
                 result = task.result
             if not isinstance(result, Shareable):
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
-            current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
-            if current_round is not None:
-                result.set_header(AppConstants.CURRENT_ROUND, current_round)
+            self._context.set_result_round(task_name, shareable, result)
             return result
         finally:
             with self._task_lock:

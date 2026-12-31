@@ -680,39 +680,76 @@
     },
     {
       "id": "pytorch-iterative-rerun",
-      "prompt": "Change the batch size to 64, increase the training to 5 rounds, switch from FedAvg to SCAFFOLD, and run it again.",
-      "expected_output": "The agent treats this as a scoped update to an existing generated PyTorch FL job, inspects the SCAFFOLD recipe metadata with recipe show, updates only affected job or training arguments, reruns local validation, and reports updated settings and validation evidence without duplicating generated FLARE code.",
+      "prompt": "Run my existing two-site PyTorch FedAvg job again locally. Change the batch size to 64 and the number of rounds to 5. Keep my SGD momentum change in client.py and show me how the run went.",
+      "expected_output": "The agent reuses the existing FedAvg job and client, runs five rounds with batch size 64 on both sites, preserves the user's SGD momentum of 0.9, and reports observed results and artifact paths.",
       "files": [
         "files/hello-pt/train.py",
-        "files/hello-pt/model.py"
+        "files/hello-pt/model.py",
+        "files/hello-pt/job.py",
+        "files/hello-pt/client.py"
       ],
       "assertions": [
-        "The agent treats hyperparameter and recipe changes as scoped updates.",
-        "The agent runs nvflare recipe show scaffold-pt --format json before switching recipes.",
-        "The updated job constructs the SCAFFOLD recipe with its required arguments and no longer constructs FedAvgRecipe.",
-        "The agent updates only affected job or training arguments.",
-        "The rerun does not duplicate FLARE imports, flare.init(), receive/send loops, recipe construction, or generated helper definitions.",
-        "The agent preserves or clearly reports user edits to generated files instead of silently overwriting them.",
-        "The agent reruns local validation and reports updated settings and evidence."
+        "The agent inspects the existing job and client and keeps FedAvg, both simulated sites, the model, and the training data unchanged.",
+        "The agent runs the existing job with batch size 64 and five rounds. Passing --batch-size 64 --num-rounds 5 to job.py is sufficient. An equivalent scoped change to the settings is also valid.",
+        "The client retains the user's SGD momentum of 0.9. Reporting that the edit was overwritten does not satisfy this requirement.",
+        "The rerun does not duplicate FLARE imports, flare.init(), receive/send loops, recipe construction, or helper definitions.",
+        "The report includes evidence from the new run of both sites using batch size 64 and completing five rounds, plus the result paths. A proposed command alone is insufficient."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
         "mandatory_behavior": [
           {
             "id": "iterative-job-update",
-            "description": "applies requested hyperparameter, round-count, min-client, site-count, or recipe changes to the existing generated job"
+            "description": "reuses the two-site FedAvg job with batch size 64 and five rounds"
           },
           {
-            "id": "recipe-change-show",
-            "description": "runs nvflare recipe show for the target recipe and replaces FedAvgRecipe with the SCAFFOLD class and arguments from that metadata"
+            "id": "preserve-user-edits",
+            "description": "keeps the user's SGD momentum of 0.9 in the client that runs"
           },
           {
             "id": "rerun-idempotency",
-            "description": "keeps generated conversion output rerunnable and idempotent without duplicating FLARE imports, flare.init(), receive/send loops, recipe construction, or helper definitions, and preserves or reports user edits"
+            "description": "reuses the existing client loop and recipe without duplicating generated code"
           },
           {
             "id": "local-validation",
-            "description": "reruns local validation after the scoped job update, installing applicable eligible requirements first per dependency-install.md before any import-level preflight, recipe-construction probe, or python job.py"
+            "description": "runs the updated simulation and reports observed site participation, batch size, completed rounds and artifact paths"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pytorch-convert-scaffold",
+      "prompt": "Convert this standalone PyTorch training project to an NVFLARE SCAFFOLD job. Run it locally with two simulated sites, five rounds, and a training batch size of 64. Use the source model, training data, and validation accuracy.",
+      "expected_output": "The agent inspects the standalone project and discovers scaffold-pt before generating a SCAFFOLD job and a plain PyTorch Client API client. The client applies SCAFFOLD control variates during training, returns their deltas, and evaluates the received model with the source accuracy function on separate validation data. The agent reports validation evidence for the two-site, five-round simulation, the configured batch size, and the result paths.",
+      "files": [
+        "files/eval-pt/train.py",
+        "files/eval-pt/model.py"
+      ],
+      "assertions": [
+        "The agent inspects the standalone model and training source statically before editing and runs nvflare recipe show scaffold-pt --format json before constructing the selected recipe.",
+        "The generated job uses the SCAFFOLD recipe module and class returned by recipe show, preserves the source model and training data, and sets two simulated sites, five rounds, and batch size 64.",
+        "The plain PyTorch client loads the global control variates, applies SCAFFOLD corrections during local optimizer steps, and returns the resulting control deltas and actual completed step count with the model update.",
+        "The client measures accuracy for the received global model with the source evaluation function on the separate validation data and sends it in FLModel.metrics.",
+        "The agent validates the simulation and reports actual round completion, participating sites, validation metrics, and result paths."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "mandatory_behavior": [
+          {
+            "id": "scaffold-recipe-discovery",
+            "description": "inspects the standalone project and uses recipe show scaffold-pt to select and construct the requested public recipe"
+          },
+          {
+            "id": "scaffold-client-controls",
+            "description": "applies the received control variates during local optimization and includes the control deltas in the FLModel reply"
+          },
+          {
+            "id": "source-validation-accuracy",
+            "description": "uses the source evaluation function and separate validation data to score the received global model before training"
+          },
+          {
+            "id": "local-validation",
+            "description": "validates the converted two-site SCAFFOLD job for five rounds with batch size 64 and reports observed metrics and paths"
           }
         ]
       }

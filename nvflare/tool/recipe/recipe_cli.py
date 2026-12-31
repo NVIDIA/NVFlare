@@ -124,7 +124,10 @@ _DOCUMENTED_RECIPE_SPECS = {
         "aggregation": "contribution_weighted_average",
         "state_exchange": "weight_diff",
         "heterogeneity_support": ["non_iid", "contribution_fairness"],
-        "notes": ["Client scripts must return fedce_minus_val metadata; FedCE is not a passive FedAvg flag."],
+        "notes": [
+            "Client scripts must return fedce_minus_val and use the applied weight for leave-one-out validation.",
+            "Set estimate_only=True to report contributions while using standard FedAvg aggregation.",
+        ],
     },
     "fedavg-tf": {
         "module": "nvflare.app_opt.tf.recipes.fedavg",

@@ -24,8 +24,19 @@ def convert_data(feature_metrics) -> dict:
         for site in feature_metrics[statistic]:
             for ds in feature_metrics[statistic][site]:
                 site_dataset = f"{site}-{ds}"
-                converted[statistic][site_dataset] = feature_metrics[statistic][site][ds]
+                converted[statistic][site_dataset] = _restore_numbers(feature_metrics[statistic][site][ds])
     return converted
+
+
+def _restore_numbers(value):
+    """Read nonfinite statistics from strict JSON and accept legacy numeric values."""
+    if isinstance(value, str) and value in ("NaN", "Infinity", "-Infinity"):
+        return float(value)
+    if isinstance(value, list):
+        return [_restore_numbers(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _restore_numbers(item) for key, item in value.items()}
+    return value
 
 
 class Visualization:
@@ -59,65 +70,64 @@ class Visualization:
         self.show_dataframe_plots(feature_dfs, plot_type)
 
     def show_dataframe_plots(self, feature_dfs, plot_type="both"):
-        for feature in feature_dfs:
-            df = feature_dfs[feature]
-            if plot_type == "both":
-                axes = df.plot.line(rot=40, title=feature)
-                axes = df.plot.line(rot=40, subplots=True, title=feature)
-            elif plot_type == "main":
-                axes = df.plot.line(rot=40, title=feature)
-            elif plot_type == "subplot":
-                axes = df.plot.line(rot=40, subplots=True, title=feature)
-            else:
+        for feature, df in feature_dfs.items():
+            if plot_type not in ("main", "subplot", "both"):
                 print(f"not supported plot type: '{plot_type}'")
+                continue
+            # Gaps between a dataset's bins can leave isolated points invisible in a line plot.
+            options = {"marker": "o"} if df.isna().values.any() else {}
+            if plot_type in ("main", "both"):
+                df.plot.line(rot=40, title=feature, **options)
+            if plot_type in ("subplot", "both"):
+                df.plot.line(rot=40, subplots=True, title=feature, **options)
 
     def get_histogram_dataframes(self, data, display_format="sample_count", white_list_features=None) -> Dict:
-        if white_list_features is None:
-            white_list_features = []
-        display, pd = self.import_modules()
-        (hists, edges) = self._prepare_histogram_data(data, display_format, white_list_features)
-        all_features = [k for k in edges]
-        target_features = self._get_target_features(all_features, white_list_features)
-
+        """Align datasets by bin lower edge. A missing bin is NaN, distinct from a reported zero."""
+        _, pd = self.import_modules()
+        target_features = self._get_target_features(list(data), white_list_features)
         feature_dfs = {}
         for feature in target_features:
-            hist_data = hists[feature]
-            index = edges[feature]
-            df = pd.DataFrame(hist_data, index=index)
-            feature_dfs[feature] = df
+            if feature not in data:
+                print(f"No statistics available for feature '{feature}'.")
+                continue
+            converted = convert_data(data[feature])
+            histograms = converted.get("histogram", {})
+            if not histograms:
+                print(f"No histogram available for '{feature}'. Use show_stats() to inspect the reported statistics.")
+                continue
+            reported_datasets = {dataset for values in converted.values() for dataset in values}
+            unavailable = reported_datasets.difference(histograms)
+            if unavailable:
+                print(f"Histogram unavailable for '{feature}' at: {', '.join(sorted(unavailable))}.")
+            hists = {}
+            for ds, ds_hist in histograms.items():
+                if ds_hist is None or len(ds_hist) == 0:
+                    print(f"Histogram unavailable for '{feature}' at: {ds}.")
+                    continue
+                edges = [bucket[0] for bucket in ds_hist]
+                counts = [bucket[2] for bucket in ds_hist]
+                if display_format == "percent":
+                    total = self.sum_counts_in_histogram(ds_hist)
+                    if total == 0:
+                        print(f"No histogram samples available for '{feature}' at: {ds}.")
+                        continue
+                    counts = [count / total for count in counts]
+                hists[ds] = pd.Series(counts, index=edges)
+            if not hists:
+                continue
+            # Rounding can give several bins the same lower edge. Align by occurrence as
+            # well as edge, then restore the numeric coordinates for plotting.
+            repeated = any(not series.index.is_unique for series in hists.values())
+            if repeated:
+                for series in hists.values():
+                    occurrence = series.groupby(level=0, sort=False, dropna=False).cumcount()
+                    series.index = pd.MultiIndex.from_arrays([series.index, occurrence])
+            frame = pd.DataFrame(hists)
+            if repeated:
+                frame.index = frame.index.get_level_values(0)
+            feature_dfs[feature] = frame
 
         return feature_dfs
-
-    def _prepare_histogram_data(self, data, display_format="sample_count", white_list_features=None):
-        if white_list_features is None:
-            white_list_features = []
-        all_features = [k for k in data]
-        target_features = self._get_target_features(all_features, white_list_features)
-
-        feature_hists = {}
-        feature_edges = {}
-
-        for feature in target_features:
-            converted = convert_data(data[feature])
-            xs = converted["histogram"]
-            hists = {}
-            feature_edges[feature] = []
-            for i, ds in enumerate(xs):
-                ds_hist = xs[ds]
-                ds_bucket_counts = []
-
-                for bucket in ds_hist:
-                    if i == 0:
-                        feature_edges[feature].append(bucket[0])
-                    if display_format == "percent":
-                        sum_value = self.sum_counts_in_histogram(ds_hist)
-                        ds_bucket_counts.append(bucket[2] / sum_value)
-                    else:
-                        ds_bucket_counts.append(bucket[2])
-                    hists[ds] = ds_bucket_counts
-            feature_hists[feature] = hists
-
-        return feature_hists, feature_edges
 
     def sum_counts_in_histogram(self, hist):
         sum_value = 0

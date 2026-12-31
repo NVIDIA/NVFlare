@@ -31,6 +31,9 @@ class AppConstants(object):
     MODEL_URL = "model_url"
     START_ROUND = "start_round"
     CURRENT_ROUND = "current_round"
+    FINAL_MODEL_EVALUATION = "final_model_evaluation"
+    MODEL_HISTORY_INTERVAL = "model_history_interval"
+    MODEL_HISTORY_ROUND = "model_history_round"
     CONTRIBUTION_ROUND = "contribution_round"
     CONTRIBUTION_CLIENT = "contribution_client"
     NUM_ROUNDS = "num_rounds"
@@ -166,6 +169,8 @@ class AlgorithmConstants(object):
 
 
 class StatisticsConstants(AppConstants):
+    DEFAULT_PRECISION = 4
+
     STATS_COUNT = "count"
     STATS_FAILURE_COUNT = "failure_count"
     STATS_MEAN = "mean"

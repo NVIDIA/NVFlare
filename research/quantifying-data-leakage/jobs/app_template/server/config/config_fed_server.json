@@ -14,6 +14,7 @@
             "id": "persistor",
             "path": "nvflare.app_opt.pt.file_model_persistor.PTFileModelPersistor",
             "args": {
+                "allow_numpy_conversion": true,
                 "model": {
                     "path": "monai.networks.nets.torchvision_fc.TorchVisionFCModel",
                     "args": {
