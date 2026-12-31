@@ -30,6 +30,8 @@ from nvflare.tool.agent.agent_cli import def_agent_cli_parser, handle_agent_cmd
 from nvflare.tool.cert.cert_cli import def_cert_cli_parser, handle_cert_cmd
 from nvflare.tool.deploy.deploy_cli import def_deploy_cli_parser, handle_deploy_cmd
 from nvflare.tool.examples.examples_cli import def_examples_parser, handle_examples_cmd
+from nvflare.tool.github_enrollment.invite import def_invite_parser, handle_invite
+from nvflare.tool.github_enrollment.join import def_join_parser, handle_join
 from nvflare.tool.job.job_cli import def_job_cli_parser, handle_job_cli_cmd
 from nvflare.tool.kit.kit_cli import def_kit_cli_parser, default_startup_kit_id, handle_kit_cmd
 from nvflare.tool.kit.kit_config import StartupKitConfigError, add_startup_kit_entry, set_active_startup_kit
@@ -61,6 +63,8 @@ CMD_RECIPE = "recipe"
 CMD_CONFIG = "config"
 CMD_CERT = "cert"
 CMD_PACKAGE = "package"
+CMD_INVITE = "invite"
+CMD_JOIN = "join"
 CMD_DEPLOY = "deploy"
 CMD_SYSTEM = "system"
 CMD_STUDY = "study"
@@ -419,6 +423,8 @@ def parse_args(prog_name: str):
     sub_cmd_parsers.update(def_config_parser(sub_cmd))
     sub_cmd_parsers.update(def_cert_cli_parser(sub_cmd))
     sub_cmd_parsers.update(def_package_cli_parser(sub_cmd))
+    sub_cmd_parsers.update(def_invite_parser(sub_cmd))
+    sub_cmd_parsers.update(def_join_parser(sub_cmd))
     sub_cmd_parsers.update(def_deploy_cli_parser(sub_cmd))
     sub_cmd_parsers.update(def_study_cli_parser(sub_cmd))
     sub_cmd_parsers.update(def_agent_cli_parser(sub_cmd))
@@ -502,6 +508,8 @@ handlers = {
     CMD_CONFIG: handle_config_cmd,
     CMD_CERT: handle_cert_cmd,
     CMD_PACKAGE: handle_package_cmd,
+    CMD_INVITE: handle_invite,
+    CMD_JOIN: handle_join,
     CMD_DEPLOY: handle_deploy_cmd,
     CMD_STUDY: handle_study_cmd,
     CMD_SYSTEM: handle_system_cmd,

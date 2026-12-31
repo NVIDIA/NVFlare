@@ -28,6 +28,7 @@ from nvflare.apis.shareable import Shareable
 from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint
+from nvflare.fuel.sec.admin_cert import ENROLLED_ORG, ENROLLED_ROLE, ENROLLMENT_CA_NAME
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys
 from nvflare.private.defs import (
     CellMessageHeaderKeys,
@@ -75,7 +76,7 @@ def test_authenticated_client_stores_org_extracted_from_cert():
     request = _make_request("site-a")
     fl_ctx = _make_fl_ctx(secure_mode=True, client_name="site-a")
     verifier = MagicMock()
-    cert = object()
+    cert = _make_cert("site-a", "org_a")
 
     with (
         patch.object(manager, "_get_id_verifier", return_value=verifier),
@@ -95,6 +96,23 @@ def test_authenticated_client_stores_org_extracted_from_cert():
         intermediate_certs=[],
         expected_eku=ExtendedKeyUsageOID.CLIENT_AUTH,
     )
+
+
+def test_enrolled_user_certificate_cannot_register_a_site():
+    manager = ClientManager(project_name="project", min_num_clients=1, max_num_clients=10)
+    name = "alice@users.noreply.github.com"
+    cert = _make_cert(name, ENROLLED_ORG, role=ENROLLED_ROLE, issuer=ENROLLMENT_CA_NAME)
+
+    with (
+        patch.object(manager, "_get_id_verifier", return_value=MagicMock()),
+        patch("nvflare.private.fed.server.client_manager.load_crt_chain_bytes", return_value=[cert]),
+        patch.object(manager, "_set_client_props"),
+    ):
+        client = manager.authenticated_client(
+            _make_request(name), _make_fl_ctx(secure_mode=True, client_name=name), ClientType.REGULAR
+        )
+
+    assert client is None
 
 
 def test_authenticated_client_sets_empty_org_when_secure_mode_is_disabled():
@@ -274,10 +292,13 @@ def test_set_client_props_sets_site_config():
 MTLS_PARAMS = {DriverParams.SCHEME.value: "grpcs"}
 
 
-def _make_peer_cert(common_name: str, org: str) -> bytes:
+def _make_cert(common_name: str, org: str, role: str = None, issuer: str = "root"):
     pri_key, pub_key = generate_keys()
-    cert = generate_cert(Identity(common_name, org=org), Identity("root"), pri_key, pub_key)
-    return cert.public_bytes(serialization.Encoding.DER)
+    return generate_cert(Identity(common_name, org=org, role=role), Identity(issuer), pri_key, pub_key)
+
+
+def _make_peer_cert(common_name: str, org: str) -> bytes:
+    return _make_cert(common_name, org).public_bytes(serialization.Encoding.DER)
 
 
 def _make_heartbeat_request(peer_name: str, peer_cert: bytes = None, conn_params: dict = None):
@@ -294,7 +315,10 @@ def _make_heartbeat_request(peer_name: str, peer_cert: bytes = None, conn_params
 def _register_in_full(manager: ClientManager, client_name: str, org: str) -> Client:
     with (
         patch.object(manager, "_get_id_verifier", return_value=MagicMock()),
-        patch("nvflare.private.fed.server.client_manager.load_crt_chain_bytes", return_value=[object()]),
+        patch(
+            "nvflare.private.fed.server.client_manager.load_crt_chain_bytes",
+            return_value=[_make_cert(client_name, org)],
+        ),
         patch("nvflare.private.fed.server.client_manager.get_org_from_cert", return_value=org),
         patch.object(manager, "_set_client_props"),
     ):

@@ -17,7 +17,7 @@ from typing import Optional
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 
-from nvflare.fuel.sec.admin_cert import reject_job_credential
+from nvflare.fuel.sec.admin_cert import check_enrolled_credential, reject_job_credential
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.lighter.utils import (
     load_crt,
@@ -172,6 +172,7 @@ def validate_identity_cert_usage(cert, expected_eku, intermediate_certs=None):
     operation and the caller-specific authentication purpose.
     """
     reject_job_credential(cert, intermediate_certs)
+    check_enrolled_credential(cert)
 
     try:
         key_usage = cert.extensions.get_extension_for_class(x509.KeyUsage).value
