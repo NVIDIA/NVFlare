@@ -544,17 +544,11 @@ class ClientEngine(ClientEngineInternalSpec, StreamableEngine):
 
 
 def shutdown_client(federated_client, touch_file):
-    with open(touch_file, "a"):
-        os.utime(touch_file, None)
-
     try:
         print("About to shutdown the client...")
         federated_client.communicator.heartbeat_done = True
-        # time.sleep(3)
-        federated_client.close()
-
+        federated_client.close(shutdown_marker=touch_file)
         federated_client.status = ClientStatus.STOPPED
-        # federated_client.cell.stop()
         security_close()
     except Exception as e:
         secure_log_traceback()

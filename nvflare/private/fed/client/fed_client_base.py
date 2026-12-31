@@ -14,6 +14,7 @@
 
 import threading
 import time
+from pathlib import Path
 from typing import List, Optional
 
 from nvflare.apis.filter import Filter
@@ -96,6 +97,7 @@ class FederatedClientBase:
             maint_msg_timeout=client_args.get("maint_msg_timeout", 30.0),
         )
         self._shutdown_lock = threading.Lock()
+        self._log_upload_lock = threading.Lock()
 
         self.secure_train = secure_train
         self.handlers = handlers
@@ -450,11 +452,19 @@ class FederatedClientBase:
                 return None
             return self.cell.send_request(**kwargs)
 
-    def close(self):
-        """Quit the remote federated server, close the local session."""
-        with self._shutdown_lock:
-            # Serialize token retirement/logout after any in-flight terminal
-            # report that still uses this authenticated client session.
+    def upload_log_before_shutdown(self, upload, *args):
+        """Keep logout behind a pending upload without delaying other jobs' outcome reports."""
+        with self._log_upload_lock:
+            if not self.communicator.heartbeat_done:
+                upload(*args)
+
+    def close(self, shutdown_marker: Optional[str] = None):
+        """Drain authenticated sends, signal shutdown or restart, then log out."""
+        with self._log_upload_lock, self._shutdown_lock:
+            # The supervisor allows five seconds from seeing the marker. Keep the
+            # log request and abort waits outside that window, but still guard Quit.
+            if shutdown_marker:
+                Path(shutdown_marker).touch()
             self.communicator.heartbeat_done = True
             self.terminate()
 
