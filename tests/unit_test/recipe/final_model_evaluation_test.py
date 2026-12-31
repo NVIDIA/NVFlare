@@ -167,8 +167,9 @@ def test_auto_validate_reaches_client_api_without_requesting_final_evaluation(tm
     assert exchange[ConfigKey.EVAL_TASK_NAME] == "validate"
 
 
-def test_auto_validate_rejects_a_string_at_recipe_construction(tmp_path):
+@pytest.mark.parametrize("recipe_cls", [FedAvgRecipe, CyclicRecipe])
+def test_auto_validate_rejects_a_string_at_recipe_construction(tmp_path, recipe_cls):
     script = tmp_path / "train.py"
     script.write_text("# Lightning client\n")
     with pytest.raises(TypeError, match="auto_validate"):
-        FedAvgRecipe(model=torch.nn.Linear(1, 1), min_clients=2, train_script=str(script), auto_validate="False")
+        recipe_cls(model=torch.nn.Linear(1, 1), min_clients=2, train_script=str(script), auto_validate="False")

@@ -26,7 +26,7 @@ import torch
 from lightning_fabric.utilities.apply_func import move_data_to_device
 from lightning_utilities.core.apply_func import apply_to_collection
 from pytorch_lightning.utilities.model_helpers import is_overridden
-from torch.utils.data import BatchSampler, DataLoader, SequentialSampler, default_collate
+from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, SequentialSampler, default_collate
 
 from nvflare.app_opt.pt.utils import evaluation_mode
 
@@ -129,13 +129,29 @@ def _scalars(metrics):
 def _loader_for_rank(trainer, loader, full_dataset):
     if not isinstance(loader, DataLoader):
         raise ValueError("Global evaluation requires one validation DataLoader")
-    if isinstance(loader.dataset, Sized) and len(loader) == 0:
+    if isinstance(loader.dataset, Sized) and isinstance(loader.batch_sampler, Sized) and len(loader) == 0:
         raise ValueError("Global evaluation received no validation samples")
     if trainer.world_size == 1:
         return loader
     # With an explicit BatchSampler, loader.batch_size is None and the loader's
     # sampler and drop_last attributes do not describe the batches it yields.
     batching = loader.batch_sampler
+    if full_dataset:
+        # Rank zero consumes the original batches. The caller owns custom grouping,
+        # but detect known sharding and sample loss before reporting a site score.
+        sampler = getattr(batching, "sampler", loader.sampler)
+        if (
+            isinstance(sampler, DistributedSampler)
+            or loader.drop_last
+            or getattr(batching, "drop_last", False)
+            or (
+                isinstance(sampler, Sized) and isinstance(loader.dataset, Sized) and len(sampler) != len(loader.dataset)
+            )
+        ):
+            raise ValueError(
+                "DDP full-dataset evaluation requires an unsharded validation DataLoader without drop_last"
+            )
+        return loader
     if (
         type(batching) is not BatchSampler
         or type(batching.sampler) is not SequentialSampler
@@ -145,8 +161,6 @@ def _loader_for_rank(trainer, loader, full_dataset):
         raise ValueError(
             "DDP global evaluation requires an unsharded sequential validation DataLoader without drop_last"
         )
-    if full_dataset:
-        return loader
     # DistributedSampler pads uneven datasets. Assign each example exactly once
     # and permit empty shards when the dataset is smaller than the world size.
     indices = range(trainer.global_rank, len(loader.dataset), trainer.world_size)
@@ -234,6 +248,24 @@ class GlobalEvaluator:
         if not trainer.strategy.reduce_boolean_decision(kind == expected):
             raise ValueError("Global evaluation must use the same scorer on every rank")
         return cls(fn, loader, evaluator is not None) if fn is not None else None
+
+    @contextmanager
+    def after_fit(self, trainer, module, datamodule):
+        """Reopen data module resources for one standalone request after teardown("fit")."""
+        scorer = self
+        try:
+            with evaluation_stage(trainer, "setting up validation data"):
+                if datamodule is not None:
+                    with _isolated_rng(module.device):
+                        datamodule.setup(stage="validate")
+                        loader = _loader_for_rank(trainer, datamodule.val_dataloader(), self.full_dataset)
+                        scorer = GlobalEvaluator(self.fn, loader, self.full_dataset)
+            yield scorer
+        finally:
+            with evaluation_stage(trainer, "tearing down validation data"):
+                if datamodule is not None:
+                    with _isolated_rng(module.device):
+                        datamodule.teardown(stage="validate")
 
     def __call__(self, trainer, module):
         with (

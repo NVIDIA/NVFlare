@@ -310,12 +310,16 @@ You do not need ``validation_step()`` for these scores. Lightning may log that i
 validation loop when you supply validation data without that method. FLARE still runs its scorer.
 
 * FLARE looks for ``compute_metrics(batch)`` first. To keep a different method name, mark one
-  method with ``@flare.compute_metrics``. Keep it independent of ``self.log()``, training counters
-  and local TorchMetrics state. For local Lightning validation, you can also call this method
-  from ``validation_step()`` and log its results there.
+  method with ``@flare.compute_metrics``. Return the batch means directly. Calling ``self.log()``
+  inside the scorer can overwrite ``trainer.callback_metrics`` with the last batch's value.
+  Keep training counters and local TorchMetrics state separate. For local validation, call
+  this method from ``validation_step()`` and log its results there.
 * Use a single validation DataLoader supplied to ``fit()``, the data module or the model. The
   global scorer uses the full loader, independently of Lightning's local validation schedule
-  and ``limit_val_batches``. For mutable datasets, persistent workers or different local transforms,
+  and ``limit_val_batches``. When a data module supplies the loader, FLARE calls
+  ``setup("validate")``, gets a fresh loader and calls ``teardown("validate")`` for each
+  standalone request after training. Keep explicitly supplied loaders usable after fit.
+  For mutable datasets, persistent workers or different local transforms,
   pass ``eval_dataloader=separate_loader`` to ``flare.patch()`` with an independent dataset instance.
   Supply batches ready for evaluation. FLARE applies device and precision conversion directly.
 * FLARE weights batch means by sample count. For ``compute_metrics()``, use batch-first tensors
@@ -327,9 +331,15 @@ validation loop when you supply validation data without that method. FLARE still
   ``evaluator=my_evaluator`` to ``flare.patch()``. This overrides method discovery.
   Define ``my_evaluator(model, dataloader)`` to iterate over device-ready batches and return
   a dictionary of finite scalar scores for the full dataset. Use fresh state for each model.
-* For standard DDP, supply a sequential, unsharded loader with ``drop_last=False``. FLARE
-  divides examples among ranks without padding for batch scoring. Full-dataset evaluators
-  run on rank zero. Avoid distributed collectives in either scoring function.
+  For example, a Hugging Face or vision-language batch can contain ``input_ids`` of shape
+  ``(B, L)`` and shared ``position_ids`` of shape ``(1, L)``. For ``B > 1`` the leading dimensions
+  disagree. Use ``evaluator=`` and count examples from ``input_ids.shape[0]``.
+* For standard DDP batch scoring, supply an unsharded sequential loader with ``drop_last=False``.
+  FLARE divides examples among ranks without padding. A full-dataset evaluator runs on rank
+  zero with the original loader, including when you pass it to ``trainer.validate()``. Custom
+  batches must cover every example exactly once. Avoid collectives in either scoring function.
+  Peers wait for rank zero to finish the full pass. Set the process group timeout above the
+  longest expected pass, for example ``DDPStrategy(timeout=timedelta(minutes=30))``.
 * If you keep your own evaluation callback, leave automatic scoring off or remove the duplicate
   calculation. Send hooks may add metrics but cannot overwrite an automatic score.
 

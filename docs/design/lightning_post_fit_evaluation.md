@@ -83,8 +83,8 @@ validation loop. Lightning may log that it skips local validation.
 3. Supply a single validation DataLoader through `fit()`, the data module or the module.
    For a separate dataset, pass `eval_dataloader=loader` to `flare.patch()`. This takes
    priority and is needed for independent state when a local dataset has mutable state,
-   persistent workers or random transforms with their own generators. Keep the data usable
-   through a pending request after Lightning teardown. FLARE does not copy the dataset.
+   persistent workers or random transforms with their own generators. Keep explicitly supplied
+   loaders usable after fit teardown. FLARE does not copy the dataset.
 4. Without a scorer, automatic handling needs native Lightning validation on every rank.
    FLARE checks `validation_step()`, a validation source and positive `limit_val_batches`.
    A data module must also support `setup("validate")`. Log scalar epoch metrics under the
@@ -93,9 +93,9 @@ validation loop. Lightning may log that it skips local validation.
 Fit-per-round clients leave `auto_validate` off. They can keep calling `trainer.validate()`
 before each `fit()` and for standalone requests. If they pass an explicit full-dataset
 evaluator, it supplies the federated scores. Supply its data to `fit()` or use a dedicated
-`eval_dataloader`. Explicit Lightning validation still runs local hooks and logging. With
-DDP and an explicit evaluator, supply an unsharded `eval_dataloader` because Lightning may
-already have sharded its own loaders by the time the user calls `validate()`.
+`eval_dataloader`. Explicit Lightning validation still runs local hooks and logging. The
+patched `validate()` retains the original loader for the evaluator before Lightning replaces
+its sampler in DDP. A dedicated `eval_dataloader` takes precedence.
 
 ## From the recipe to the reply
 
@@ -118,6 +118,9 @@ already have sharded its own loaders by the time the user calls `validate()`.
    the same module and scoring path. For native validation, the wrapper calls the public
    `trainer.validate()` with the model and validation source. For a scorer, it restores
    the device for evaluation and returns the module to its previous device afterward.
+   When the data module provided the loader, each request reopens validation resources
+   with `setup("validate")`, creates a fresh loader and calls `teardown("validate")`
+   even on scoring failure. Every rank must finish cleanup before the reply.
 5. Each successful standalone evaluation sends one metrics-only reply. Send hooks can
    add metrics and must preserve automatically computed scores. Repeated requests run in
    order. On shutdown the wrapper returns. A different task stays pending for the caller.
@@ -131,12 +134,13 @@ policy and are moved directly to the model device. Put validation preprocessing 
 pipeline, since training batch transfer hooks may add augmentation. Use the same data,
 precision and metric definitions to compare incoming and standalone scores.
 
-For standard DDP with persistent ranks, supply an unsharded sequential DataLoader without
+For batch scoring in standard DDP with persistent ranks, supply an unsharded sequential DataLoader without
 `drop_last`. Each rank processes a disjoint strided subset. Ranks exchange counts and
 weighted sums after the local pass. This avoids sampler padding and gives each sample equal
 weight, even when some ranks receive fewer samples or none. Full-dataset evaluators run
-on rank zero with the entire loader. Keep model forwards and scoring functions free of
-collectives. Errors are coordinated between stages. A failure inside a collective remains
+on rank zero with the entire loader. Custom batching must cover each sample exactly once.
+Set the process group timeout above the longest expected full pass since peers wait for the
+score. Keep model forwards and scoring functions free of collectives. Errors are coordinated between stages. A failure inside a collective remains
 subject to process group timeouts. Spawn and fork strategies cannot retain the pending task.
 
 No extra model replica or model snapshot is needed. We avoid nesting Lightning validation

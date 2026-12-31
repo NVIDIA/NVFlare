@@ -115,6 +115,8 @@ def patch(
         FLARE uses ``compute_metrics(batch)`` or a method marked with ``@flare.compute_metrics``
         before training on each global model and for standalone validation requests. Return a
         dictionary of batch means for batch-first tensors. FLARE weights them by sample count.
+        Keep ``self.log()`` in ``validation_step()``. Logging inside ``compute_metrics()`` can
+        overwrite ``trainer.callback_metrics`` with the last batch's value.
         For sequence-first inputs, use the full-dataset ``evaluator`` instead. No ``validation_step()``
         is required for this path. Without a scorer, only standalone requests are handled, using
         Lightning's ``trainer.validate()``. The server must request any final evaluation separately.
@@ -236,6 +238,26 @@ def patch(
         if not isinstance(trainer.fit, _CheckedFit):
             trainer.fit = _CheckedFit(trainer)
         trainer.fit.callback = fl_callback
+    if evaluator is not None and hasattr(trainer, "validate"):
+        if not isinstance(trainer.validate, _ValidateWithEvaluator):
+            trainer.validate = _ValidateWithEvaluator(trainer.validate)
+        trainer.validate.callback = fl_callback
+
+
+class _ValidateWithEvaluator:
+    """Keep the caller's full loader while Lightning shards its own validation pass."""
+
+    def __init__(self, validate):
+        self.__wrapped__ = validate
+        self.callback = None
+
+    def __call__(self, *args, **kwargs):
+        loader = kwargs.get("dataloaders", args[1] if len(args) > 1 else None)
+        self.callback.validate_loader = None if isinstance(loader, pl.LightningDataModule) else loader
+        try:
+            return self.__wrapped__(*args, **kwargs)
+        finally:
+            self.callback.validate_loader = None
 
 
 class _CheckedFit:
@@ -292,6 +314,7 @@ class _FLCallbackBase(Callback):
         self.evaluator = None
         self.eval_dataloader = None
         self.fit_val_loader = None
+        self.validate_loader = None
         self.scorer = None
         self._pending_train_model = None
         self._fit_error = None
@@ -537,7 +560,7 @@ class _FLCallbackBase(Callback):
             if self._is_evaluation and self.evaluator is not None:
                 # An explicit validate() still logs the application's Lightning metrics.
                 # The optional full-dataset evaluator owns the score sent to the server.
-                loader = self.eval_dataloader if self.eval_dataloader is not None else trainer.val_dataloaders
+                loader = self.eval_dataloader if self.eval_dataloader is not None else self.validate_loader
                 scorer = GlobalEvaluator.create(trainer, pl_module, self.evaluator, loader)
                 self.metrics = scorer(trainer, pl_module)
             else:
@@ -856,7 +879,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
                 "validation_step(), a validation data loader and limit_val_batches > 0 on every rank."
             )
         if self.auto_validate and self.scorer is None and trainer.global_rank == 0:
-            self.logger.info(
+            self.logger.warning(
                 "Using Lightning validation for standalone requests only. Define compute_metrics(batch) "
                 "to score incoming global models before training."
             )
@@ -896,16 +919,19 @@ class _StepSyncFLCallback(_FLCallbackBase):
             self._validated_batch = True
 
     def _score_pending_model(self, trainer, model):
-        # Lightning moves the module to CPU on teardown. Reuse the same module,
-        # validation data and precision policy as the incoming training models.
+        # Lightning has already torn down fit. Only the data module owns its
+        # validation resources. Explicit loaders stay under the caller's control.
+        dm = trainer.datamodule if self.eval_dataloader is None and self.fit_val_loader is None else None
         original_device = model.device
         try:
             with _evaluation_stage(trainer, "restoring evaluation device"):
                 model.to(trainer.strategy.root_device)
-            self._receive_and_update_model(trainer, model)
-            self.metrics = self.scorer(trainer, model)
+            with self.scorer.after_fit(trainer, model, dm) as scorer:
+                self._receive_and_update_model(trainer, model)
+                self.metrics = scorer(trainer, model)
         finally:
-            model.to(original_device)
+            with _evaluation_stage(trainer, "restoring the original device"):
+                model.to(original_device)
 
     def _validate_after_fit(
         self, trainer, model, train_dataloaders=None, val_dataloaders=None, datamodule=None, *args, **kwargs

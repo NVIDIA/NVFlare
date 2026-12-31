@@ -3628,6 +3628,59 @@ def test_step_sync_requires_scorer_and_validation_data_before_receiving():
         assert not fake.received and not fake.sent and trainer.global_step == 0
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_pending_scores_reopen_data_closed_by_fit_teardown(tmp_path, fail):
+    path = tmp_path / "values.txt"
+    path.write_text("12")
+    stages = []
+
+    class FileData(_DataModule):
+        def setup(self, stage):
+            stages.append(("setup", stage))
+            self.source = path.open()
+
+        def val_dataloader(self):
+            source = self.source
+
+            class Values:
+                def __len__(self):
+                    return 2
+
+                def __getitem__(self, index):
+                    source.seek(index)
+                    return torch.tensor(float(source.read(1)))
+
+            return DataLoader(Values(), batch_size=2)
+
+        def teardown(self, stage):
+            self.source.close()
+            stages.append(("teardown", stage))
+
+    class Net(_TrainOnlyNet):
+        def compute_metrics(self, batch):
+            if fail and self.fc.weight[0, 0] == 7:
+                raise RuntimeError("scoring failed")
+            return {"score": self.fc.weight[0, 0] + batch.mean()}
+
+    dm = FileData()
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(i)) for i in (7, 8)])
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer()
+        lightning_patch(trainer, sync_every_n_steps=2)
+        if fail:
+            with pytest.raises(RuntimeError, match="scoring failed"):
+                trainer.fit(Net(), dm)
+        else:
+            trainer.fit(Net(), dm)
+    expected = [1.5] if fail else [1.5, 8.5, 9.5]
+    assert [m.metrics["score"] for m in fake.sent] == expected
+    assert dm.source.closed
+    assert stages == [("setup", "fit"), ("teardown", "fit")] + [
+        ("setup", "validate"),
+        ("teardown", "validate"),
+    ] * (1 if fail else 2)
+
+
 def test_decorated_scorer_for_datamodule_leaves_local_metrics_and_rng_alone():
     import nvflare.client.lightning as flare
 

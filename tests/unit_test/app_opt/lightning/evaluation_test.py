@@ -164,3 +164,32 @@ def test_ddp_checks_effective_batch_sampler_options(random, drop_last):
         shard = _loader_for_rank(rank, loader, full_dataset=False)
         assert list(shard.batch_sampler) == [[0, 2], [4, 6]]
         assert list(loader.batch_sampler) == [[0, 1], [2, 3], [4, 5], [6]]
+
+
+def test_ddp_full_dataset_evaluator_accepts_variable_batches_without_repartitioning():
+    from torch.utils.data import BatchSampler, DataLoader, SequentialSampler
+
+    class VariableBatches(BatchSampler):
+        def __iter__(self):
+            yield [0]
+            yield [1, 2]
+            yield [3, 4]
+
+    data = range(5)
+    loader = DataLoader(data, batch_sampler=VariableBatches(SequentialSampler(data), 2, drop_last=False))
+    rank = SimpleNamespace(world_size=2, global_rank=0)
+    full = _loader_for_rank(rank, loader, full_dataset=True)
+    assert [batch.tolist() for batch in full] == [[0], [1, 2], [3, 4]]
+    with pytest.raises(ValueError, match="sequential"):
+        _loader_for_rank(rank, loader, full_dataset=False)
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_ddp_full_dataset_evaluator_rejects_incomplete_batches(sharded):
+    from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, SequentialSampler
+
+    data = range(5)
+    sampler = DistributedSampler(data, num_replicas=2, rank=0) if sharded else SequentialSampler(data)
+    loader = DataLoader(data, batch_sampler=BatchSampler(sampler, 2, drop_last=not sharded))
+    with pytest.raises(ValueError, match="unsharded.*without drop_last"):
+        _loader_for_rank(SimpleNamespace(world_size=2, global_rank=0), loader, full_dataset=True)

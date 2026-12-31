@@ -183,6 +183,8 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
         tasks += [("evaluate", FLModel(params=weights[2])), ("submit_model", FLModel(params={}))]
         if scenario == "shutdown":
             tasks = tasks[:2]
+        elif scenario == "explicit_evaluator":
+            tasks = tasks[2:3]
         elif scenario != "manual":
             tasks.insert(2, ("evaluate", FLModel(params=weights[1])))
         fake = _FakeFlare(tasks if rank == 0 else [], rank)
@@ -196,7 +198,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             cleanup.side_effect = lambda cuda_empty_cache: cleanups.append((trainer.global_step, cuda_empty_cache))
             stack.enter_context(patch(f"{api}.get_config", return_value={}))
             # In attach mode only rank 0 receives the recipe settings through SESSION_OPEN.
-            if rank == 0 and scenario != "manual":
+            if rank == 0 and scenario not in ("manual", "explicit_evaluator"):
                 lightning_api.get_config.return_value[ConfigKey.TASK_EXCHANGE] = {ConfigKey.AUTO_VALIDATE: True}
             for name in ("receive", "is_train", "is_evaluate", "is_submit_model", "send", "clear"):
                 stack.enter_context(patch(f"{api}.{name}", new=getattr(fake, name)))
@@ -249,7 +251,6 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
                 return result
 
             stack.enter_context(patch.object(torch.distributed, "broadcast_object_list", record_objects))
-            lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=eval_loader)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
             validation = loader
             net = ScoreNet() if eval_loader is not None else Net()
@@ -260,7 +261,20 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             if scenario == "no_data" and rank == 1:
                 # Only the peer lacks validation. Both ranks must stop before the first receive.
                 trainer.limit_val_batches = 0
-            trainer.fit(net, train_dataloaders=loader, val_dataloaders=validation)
+            if scenario == "explicit_evaluator":
+
+                def evaluate(model, batches):
+                    assert rank == 0
+                    samples = torch.cat([x[:, 0] for x, _ in batches])
+                    assert samples.tolist() == list(range(5))
+                    return {"score": samples.sum()}
+
+                lightning_patch(trainer, evaluator=evaluate)
+                validation = DataLoader(TensorDataset(inputs[:5], torch.arange(5) % 2), batch_size=2)
+                trainer.validate(net, dataloaders=validation, verbose=False)
+            else:
+                lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=eval_loader)
+                trainer.fit(net, train_dataloaders=loader, val_dataloaders=validation)
             while scenario == "manual":
                 evaluate = trainer.global_rank == 0 and fake.is_running() and fake.is_evaluate()
                 if not trainer.strategy.broadcast(evaluate, src=0):
@@ -318,6 +332,16 @@ def _run_ranks(accelerator, num_samples, scenario):
     except queue.Empty:
         pytest.fail("timed out waiting for a DDP step-sync worker result")
     return sorted(results, key=lambda result: result["rank"])
+
+
+@pytest.mark.skipif(not gloo_available, reason="torch.distributed gloo is required")
+def test_explicit_ddp_evaluator_receives_full_loader_before_lightning_pads_it():
+    rank0, rank1 = _run_ranks("cpu", 5, "explicit_evaluator")
+    assert rank0["ok"] and rank1["ok"], (rank0, rank1)
+    assert rank0["validated"] == rank1["validated"] == 1
+    assert rank0["sent_steps"] == ["metrics"]
+    assert rank0["scores"] == [10.0]
+    assert rank1["events"] == []
 
 
 @ddp_accelerators
