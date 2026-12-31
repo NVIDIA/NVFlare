@@ -4133,7 +4133,8 @@ def prepare_candidate(args: argparse.Namespace, job: Path) -> int:
 
     candidate_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=candidate_dir.parent) as staging:
-        staged_candidate = Path(staging) / "candidate"
+        # Keep the atomic rename in one directory for sandboxes that restrict cross-directory moves.
+        staged_candidate = Path(staging)
         staged_source = staged_candidate / "source"
         staged_source.mkdir(mode=0o700, parents=True)
         for relative in best_files:

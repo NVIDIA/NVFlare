@@ -14,6 +14,7 @@
 
 
 import ctypes
+import errno
 import io
 import json
 import os
@@ -2550,6 +2551,24 @@ def test_code_candidate_keeps_improvement_and_restores_discard_without_git(tmp_p
     assert [record.status for record in records] == ["baseline", "keep", "discard"]
     assert records[1].changed_files == "client.py,new_algorithm.py"
     assert records[1].candidate_manifest.endswith("candidate_manifest.json")
+
+
+def test_prepare_stages_draft_in_destination_parent(tmp_path, monkeypatch):
+    runner = _load_runner()
+    job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    rename = os.rename
+
+    def sandbox_rename(source, target, *args, **kwargs):
+        if Path(source).parent != Path(target).parent:
+            raise OSError(errno.EXDEV, "cross-directory rename denied")
+        return rename(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", sandbox_rename)
+    assert runner.main(["prepare", str(job), "--name", "trial", "--hypothesis", "test staging"]) == 0
+    candidates = tmp_path / ".nvflare/autofl/candidates"
+    assert list(candidates.iterdir()) == [candidates / "trial"]
+    assert (candidates / "trial/source/client.py").read_bytes() == client.read_bytes()
+    assert (candidates / "trial/candidate_manifest.json").is_file()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires POSIX file permissions")
