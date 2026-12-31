@@ -324,7 +324,7 @@ Available jobs:
 |-----|-------------|
 | `hello-numpy-docker` | Basic numpy federated averaging |
 | `hello-pt-docker` | PyTorch CIFAR-10 training; requests one GPU by default |
-| `pt-ddp-docker` | Multi-GPU DDP training with torchrun |
+| `pt-ddp-docker` | Multi-GPU training with torchrun and [in-place DDP weight synchronization](../advanced/multi-gpu/pt/README.md#how-each-round-starts) |
 
 ## Step 6: Stop the example
 
