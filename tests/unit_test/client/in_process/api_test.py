@@ -165,6 +165,25 @@ class TestInProcessClientAPI(unittest.TestCase):
             assert client_api._round_count == 4
             mock_cleanup.assert_called_once()
 
+    def test_cuda_cleanup_prediction_tracks_sends_without_advancing_count(self):
+        from unittest.mock import patch
+
+        client_api = InProcessClientAPI(self.task_metadata)
+        client_api.configure_memory_management(gc_rounds=0, cuda_empty_cache=True)
+        assert not client_api.should_clear_cuda_cache_on_send()
+        client_api.configure_memory_management(gc_rounds=1, cuda_empty_cache=False)
+        assert not client_api.should_clear_cuda_cache_on_send()
+        client_api.configure_memory_management(gc_rounds=2, cuda_empty_cache=True)
+        with patch("nvflare.fuel.utils.memory_utils.cleanup_memory") as cleanup:
+            assert not client_api.should_clear_cuda_cache_on_send()
+            client_api._maybe_cleanup_memory()
+            cleanup.assert_not_called()
+            assert client_api.should_clear_cuda_cache_on_send()
+            assert client_api.should_clear_cuda_cache_on_send()
+            client_api._maybe_cleanup_memory()
+            cleanup.assert_called_once_with(cuda_empty_cache=True)
+            assert not client_api.should_clear_cuda_cache_on_send()
+
     def test_maybe_cleanup_memory_every_round(self):
         """Test cleanup every round (gc_rounds=1)."""
         from unittest.mock import patch

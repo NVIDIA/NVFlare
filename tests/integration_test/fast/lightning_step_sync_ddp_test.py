@@ -83,6 +83,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
     from pytorch_lightning.plugins.environments import LightningEnvironment
     from pytorch_lightning.strategies import DDPStrategy
     from torch.utils.data import DataLoader, TensorDataset
+    from torchmetrics import Accuracy
 
     from nvflare.app_common.abstract.fl_model import FLModel
     from nvflare.app_opt.lightning.api import patch as lightning_patch
@@ -91,13 +92,17 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
         def __init__(self):
             super().__init__()
             self.fc = torch.nn.Linear(2, 2)
+            self.accuracy = Accuracy(task="multiclass", num_classes=2)
+            self.register_buffer("counter", torch.tensor(-1))
             self.seen = []
             self.validated = 0
 
         def training_step(self, batch, batch_idx):
-            self.seen.append((self.fc.weight.device.type, float(self.fc.weight.detach()[0, 0])))
+            self.seen.append((self.fc.weight.device.type, float(self.fc.weight.detach()[0, 0]), self.counter.item()))
             inputs, labels = batch
-            return F.cross_entropy(self.fc(inputs), labels)
+            outputs = self.fc(inputs)
+            self.accuracy.update(outputs.detach(), labels)
+            return F.cross_entropy(outputs, labels)
 
         def validation_step(self, batch, batch_idx):
             inputs, labels = batch
@@ -113,13 +118,21 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
         os.environ.update(
             MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port), WORLD_SIZE="2", NODE_RANK="0", LOCAL_RANK=str(rank)
         )
-        weights = [{"fc.weight": torch.full((2, 2), float(r)), "fc.bias": torch.zeros(2)} for r in range(3)]
+        weights = [
+            {"fc.weight": torch.full((2, 2), float(r)), "fc.bias": torch.zeros(2), "counter": torch.tensor(10 + r)}
+            for r in range(3)
+        ]
         tasks = [("train", FLModel(params=weights[r], current_round=r)) for r in range(2)]
         tasks += [("evaluate", FLModel(params=weights[2])), ("submit_model", FLModel(params={}))]
         fake = _FakeFlare(tasks if rank == 0 else [], rank)
         api = "nvflare.app_opt.lightning.api"
         with ExitStack() as stack:
             stack.enter_context(patch(f"{api}.init"))
+            context = stack.enter_context(patch("nvflare.client.api.get_context")).return_value
+            context.api.should_clear_cuda_cache_on_send.side_effect = lambda: len(fake.sent_steps) == 1
+            cleanups = []
+            cleanup = stack.enter_context(patch("nvflare.fuel.utils.memory_utils.cleanup_memory"))
+            cleanup.side_effect = lambda cuda_empty_cache: cleanups.append((trainer.global_step, cuda_empty_cache))
             stack.enter_context(patch(f"{api}.get_config", return_value={}))
             for name in ("receive", "is_train", "is_evaluate", "is_submit_model", "send", "clear"):
                 stack.enter_context(patch(f"{api}.{name}", new=getattr(fake, name)))
@@ -138,6 +151,19 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
                 num_sanity_val_steps=0,
                 val_check_interval=2,
             )
+            # Observe the actual object collective, including validation after fit. Never retain its tensors.
+            object_broadcast = torch.distributed.broadcast_object_list
+            serialized_weights = []
+
+            def record_objects(objects, *args, **kwargs):
+                result = object_broadcast(objects, *args, **kwargs)
+                for obj in objects:
+                    for item in obj if isinstance(obj, tuple) else (obj,):
+                        if isinstance(item, FLModel) and item.params:
+                            serialized_weights.append(item.current_round)
+                return result
+
+            stack.enter_context(patch.object(torch.distributed, "broadcast_object_list", record_objects))
             lightning_patch(trainer, sync_every_n_steps=2)
             inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
@@ -157,6 +183,9 @@ def _worker(rank, port, result_queue, accelerator, num_samples):
                 "sent_steps": fake.sent_steps,
                 "events": fake.events,
                 "seen": module.seen,
+                "serialized_weights": serialized_weights,
+                "peer_cleanups": cleanups,
+                "final_counter": net.counter.item(),
                 "validated": net.validated,
                 "pending_task": fake._current[0] if fake._current else None,
             }
@@ -210,5 +239,10 @@ def test_step_sync_under_ddp_pauses_all_ranks_together_and_only_rank_zero_exchan
     assert rank1["events"] == []
     assert rank0["seen"] == rank1["seen"]
     assert len(rank0["seen"]) == 4
-    assert {device for device, _ in rank0["seen"]} == {"cuda" if accelerator == "gpu" else "cpu"}
+    assert rank0["serialized_weights"] == rank1["serialized_weights"] == []
+    assert rank0["peer_cleanups"] == []  # send() owns rank zero's cleanup.
+    assert rank1["peer_cleanups"] == [(4, True)]
+    assert rank0["final_counter"] == rank1["final_counter"] == 12
+    assert [counter for _, _, counter in rank0["seen"]] == [10, 10, 11, 11]
+    assert {device for device, _, _ in rank0["seen"]} == {"cuda" if accelerator == "gpu" else "cpu"}
     assert [rank0["seen"][0][1], rank0["seen"][2][1]] == [0.0, 1.0]
