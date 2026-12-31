@@ -62,5 +62,6 @@ class CallOption:
     def __str__(self):
         return (
             f"expect_result={self.expect_result} blocking={self.blocking} timeout={self.timeout} "
-            f"secure={self.secure} optional={self.optional} target={self.target} parallel={self.parallel}"
+            f"secure={self.secure} optional={self.optional} target={self.target} parallel={self.parallel} "
+            f"enable_tensor_disk_offload={self.enable_tensor_disk_offload}"
         )

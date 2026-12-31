@@ -39,11 +39,14 @@ from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobHandleSpec, JobProcessArgs, JobReturnCode, publish_job_handle
 from nvflare.apis.workspace import Workspace
 from nvflare.app_common.job_launcher.client_process_launcher import ClientProcessJobLauncher
+from nvflare.app_common.job_launcher.process_launcher import ProcessHandle
+from nvflare.app_common.utils.tensor_disk_offload_context import create_scoped_tensor_disk_offload
 from nvflare.app_opt.job_launcher.docker_launcher import ClientDockerJobLauncher
 from nvflare.app_opt.job_launcher.slurm.launcher import ServerSlurmJobLauncher
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.cellnet.core_cell import FQCN
 from nvflare.fuel.f3.cellnet.defs import ReturnCode
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.private.defs import CellChannel, CellChannelTopic, JobOutcomeMsgKey, RequestHeader
 from nvflare.private.fed.client import client_executor as client_executor_module
 from nvflare.private.fed.client.client_app_runner import ClientAppRunner
@@ -161,7 +164,17 @@ def _monitor_until_pending(executor, *args, **kwargs):
     return thread
 
 
-def _run_recovery(tmp_path, outcomes, on_wait=None, limit=3, confirmed=True, is_leaf=True, on_launch=None, put=None):
+def _run_recovery(
+    tmp_path,
+    outcomes,
+    on_wait=None,
+    limit=3,
+    confirmed=True,
+    is_leaf=True,
+    on_launch=None,
+    put=None,
+    handle_spec=JobHandleSpec,
+):
     meta, workspace, client, ctx = _make_start_app_inputs(tmp_path)
     ctx.set_prop(ReservedKey.IS_LEAF, is_leaf, private=False, sticky=True)
     client.cell.get_fqcn.return_value = "site-1"
@@ -192,7 +205,7 @@ def _run_recovery(tmp_path, outcomes, on_wait=None, limit=3, confirmed=True, is_
             "print_conf=True",
             option,
         ]
-        handle = MagicMock(spec=JobHandleSpec)
+        handle = MagicMock(spec=handle_spec)
         handle.poll.return_value = code
         handle.can_restart.return_value = confirmed
         handles.append(handle)
@@ -249,6 +262,65 @@ def test_recovery_limits_failed_starts_not_successful_replacements(tmp_path, out
     assert launcher.launch_job.call_count == launches
     assert client.send_request_before_shutdown.call_args.kwargs["request"].payload[JobOutcomeMsgKey.CODE] == final_code
     assert all(call.args[0] == {JobConstants.JOB_ID: "job-1"} for call in launcher.launch_job.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "handle_spec,group_exited,should_clean",
+    [(ProcessHandle, True, True), (ProcessHandle, False, False), (JobHandleSpec, None, False)],
+    ids=["local-exit", "local-group-still-active", "scheduler-terminal"],
+)
+def test_reclaim_only_exited_client_reply_files(tmp_path, monkeypatch, handle_spec, group_exited, should_clean):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    roots = []
+    other_roots = []
+    observations = []
+    neighbor = tmp_path / "nvflare_tensor_offload_collab_other"
+    neighbor.write_bytes(b"unrelated")
+
+    def receipt(launch_id, workspace=tmp_path, job="job-1", server=False):
+        engine = SimpleNamespace(get_workspace=lambda: SimpleNamespace(get_root_dir=lambda: str(workspace)))
+        with patch.object(ConfigService, "_cmd_args", {RequestHeader.CJ_LAUNCH_ID: launch_id}):
+            context = create_scoped_tensor_disk_offload(engine, job, server=server)
+        # A killed process cannot run its finalizer.
+        context.scoped_root_cleanup.detach()
+        payload = Path(context.root_dir) / "reply.safetensors"
+        payload.write_bytes(b"reply")
+        return payload
+
+    def launch(executor, index, handle, ctx):
+        handle.poll_interval = 0.01
+        if group_exited is not None:
+            handle.owns_process_group = True
+            handle._is_cleanup_complete.return_value = group_exited
+        if index:
+            observations.append(("restart", roots[0].exists()))
+        launch_id = executor.run_processes["job-1"][_RESTART_KEY].launch_id
+        roots.append(receipt(launch_id))
+        if not index:
+            other_roots.extend(
+                [
+                    receipt("another-launch"),
+                    receipt(launch_id, workspace=tmp_path / "another-site"),
+                    receipt(launch_id, job="job-1_retry"),
+                    receipt(launch_id, server=True),
+                ]
+            )
+
+    def wait(executor, index, handle):
+        observations.append(("waiting", roots[index].exists()))
+        if index == 0 and handle.wait.call_count == 1:
+            raise TimeoutError("completion unconfirmed")
+
+    outcomes = [(True, 104), (True, 0)] if should_clean else [(True, 0)]
+    _run_recovery(tmp_path, outcomes, on_launch=launch, on_wait=wait, handle_spec=handle_spec)
+    assert observations[:2] == [("waiting", True), ("waiting", True)]
+    if should_clean:
+        assert observations[2:] == [("restart", False), ("waiting", True)]
+        assert not any(path.exists() for path in roots)
+    else:
+        assert roots[0].read_bytes() == b"reply"
+    assert all(path.read_bytes() == b"reply" for path in other_roots)
+    assert neighbor.read_bytes() == b"unrelated"
 
 
 def test_recovery_retires_old_statistics_before_launch_with_previous_handle(tmp_path):

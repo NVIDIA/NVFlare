@@ -21,7 +21,9 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Optional
 
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.fobs import FOBSContextKey
+from nvflare.private.defs import RequestHeader
 
 _ENABLE_TENSOR_DISK_OFFLOAD = FOBSContextKey.TENSOR_DISK_OFFLOAD
 _TENSOR_DISK_OFFLOAD_ROOT_DIR = "tensor_disk_offload_root_dir"
@@ -65,6 +67,12 @@ def server_root_dir_prefix(workspace_root: str, job_id: str) -> str:
     return f"nvflare_tensor_offload_server_{owner}_{job_id}+"
 
 
+def client_root_dir_prefix(workspace_root: str, job_id: str, launch_id: str) -> str:
+    """Keep each client launch distinct, including replacements for the same job."""
+    owner = f"{os.path.realpath(workspace_root)}\0{job_id}\0{launch_id}"
+    return f"nvflare_tensor_offload_collab_{hashlib.sha256(owner.encode()).hexdigest()[:32]}+"
+
+
 def _workspace_root(engine) -> str:
     get_workspace = getattr(engine, "get_workspace", None)
     return get_workspace().get_root_dir() if get_workspace else ""
@@ -72,7 +80,11 @@ def _workspace_root(engine) -> str:
 
 def create_scoped_tensor_disk_offload(engine, job_id: str, *, server: bool) -> TensorDiskOffloadContext:
     """Create a private receive root kept alive by its successful downloads."""
-    prefix = server_root_dir_prefix(_workspace_root(engine), job_id) if server else "nvflare_tensor_offload_collab_"
+    workspace = _workspace_root(engine)
+    if server:
+        prefix = server_root_dir_prefix(workspace, job_id)
+    else:
+        prefix = client_root_dir_prefix(workspace, job_id, ConfigService.get_str_var(RequestHeader.CJ_LAUNCH_ID))
     root_dir = tempfile.mkdtemp(prefix=prefix)
     context = TensorDiskOffloadContext(root_dir=root_dir)
     context.scoped_root_cleanup = weakref.finalize(context, shutil.rmtree, root_dir, ignore_errors=True)

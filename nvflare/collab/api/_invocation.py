@@ -21,16 +21,6 @@ from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.security.logging import secure_format_traceback
 
 
-class _SingleTargetCallContext(GroupCallContext):
-    """Group call context that leaves direct-call result filtering to Proxy."""
-
-    def set_result(self, result):
-        if isinstance(result, Exception):
-            self.set_exception(result)
-        else:
-            self.waiter.set_result(self.target_name, result)
-
-
 class _InvocationDispatcher(ABC):
     """Internal strategy for dispatching calls to a logical Collab target."""
 
@@ -57,7 +47,7 @@ class _InvocationDispatcher(ABC):
         if call_opt.enable_tensor_disk_offload:
             self.check_reply_offload_supported()
         waiter = ResultWaiter([target_name], abort_signal=self.abort_signal)
-        gcc = _SingleTargetCallContext(
+        gcc = GroupCallContext(
             app=context.app,
             target_name=target_name,
             call_opt=call_opt,

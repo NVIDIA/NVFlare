@@ -49,6 +49,9 @@ from nvflare.utils.job_launcher_utils import refresh_custom_dir_import_path
 
 def main(args):
     launch_generation = launch_generation_from_options(args.set, option_name=RequestHeader.CJ_LAUNCH_ID)
+    # ConfigService must retain the exact launch ID even when parse_vars sees a number.
+    if launch_generation:
+        setattr(args, RequestHeader.CJ_LAUNCH_ID, launch_generation)
     kv_list = parse_vars(args.set)
 
     # get parent process id

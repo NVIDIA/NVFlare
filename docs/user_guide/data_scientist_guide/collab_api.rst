@@ -330,6 +330,14 @@ storage, including references kept by a callback. Drop consumed results and
 references when you finish using them. NVFlare removes temporary files after
 the last reader or outgoing transfer releases them.
 
+Choose a disk-backed temporary directory with sufficient space at each
+receiving site. With the local process launcher, a surviving client parent
+can reclaim reply files after confirming the worker process group has exited.
+Both processes must share the same workspace and temporary directory.
+For Docker, Kubernetes, Slurm, simulators or jobs where the parent may also
+be killed, use job-private temporary storage and arrange for its removal
+after the workers have stopped.
+
 See the :github_nvflare_link:`tensor reply offload example <examples/advanced/collab/tensor_reply_offload>`
 for a two-field CPU run and a comparison with eager replies.
 
