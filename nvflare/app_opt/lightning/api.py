@@ -114,7 +114,8 @@ def patch(
         Set ``auto_validate=True`` in the PyTorch recipe to enable automatic step-sync evaluation.
         FLARE uses ``compute_metrics(batch)`` or a method marked with ``@flare.compute_metrics``
         before training on each global model and for standalone validation requests. Return a
-        dictionary of batch means. FLARE weights them by sample count. No ``validation_step()``
+        dictionary of batch means for batch-first tensors. FLARE weights them by sample count.
+        For sequence-first inputs, use the full-dataset ``evaluator`` instead. No ``validation_step()``
         is required for this path. Without a scorer, only standalone requests are handled, using
         Lightning's ``trainer.validate()``. The server must request any final evaluation separately.
         Use a single device or standard DDP. The last evaluated weights stay loaded.
@@ -568,8 +569,6 @@ class _FLCallbackBase(Callback):
             has_weights = model is not None and (trainer.global_rank != 0 or bool(model.params))
             if not trainer.strategy.reduce_boolean_decision(self._is_evaluation and has_weights):
                 raise RuntimeError("NVFlare evaluation task requires model parameters")
-            with _evaluation_stage(trainer, "loading evaluation weights"):
-                return self._load_received_model(trainer, pl_module, model)
         if model:
             return self._load_received_model(trainer, pl_module, model)
         return model
@@ -579,15 +578,28 @@ class _FLCallbackBase(Callback):
         model, self._ddp_plan = confirm_ddp_model(
             trainer, pl_module, model, self._ddp_plan, has_hooks, self._warn_ddp_fallback
         )
-        editable = copy.copy(model)
-        editable.params = dict(model.params) if model.params is not None else None
-        if editable.params and self._diff_transfer and trainer.global_rank == 0 and has_hooks:
-            editable.params = {k: v.clone() if isinstance(v, Tensor) else v for k, v in editable.params.items()}
-        if model.meta is not None:
-            editable.meta = copy.deepcopy(model.meta) if has_hooks else dict(model.meta)
-        _call_fl_hooks(trainer, pl_module, "on_fl_receive", editable)
-        self._update_model(trainer, pl_module, editable)
-        _call_fl_hooks(trainer, pl_module, "on_fl_model_loaded", editable)
+        # An explicit validate() can also score a training task before fit().
+        scoring = (
+            self._is_evaluation
+            or getattr(trainer, "validating", False)
+            or self.scorer is not None
+            or self.evaluator is not None
+        )
+        # Hooks may filter different layers on each rank. Agree before loading,
+        # then propagate any local load failure before peers start scoring.
+        with _evaluation_stage(trainer, "applying on_fl_receive") if scoring else nullcontext():
+            editable = copy.copy(model)
+            editable.params = dict(model.params) if model.params is not None else None
+            if editable.params and self._diff_transfer and trainer.global_rank == 0 and has_hooks:
+                editable.params = {k: v.clone() if isinstance(v, Tensor) else v for k, v in editable.params.items()}
+            if model.meta is not None:
+                editable.meta = copy.deepcopy(model.meta) if has_hooks else dict(model.meta)
+            _call_fl_hooks(trainer, pl_module, "on_fl_receive", editable)
+            if scoring and model.params and not editable.params:
+                raise RuntimeError("Global scoring requires model parameters after on_fl_receive")
+        with _evaluation_stage(trainer, "loading global weights") if scoring else nullcontext():
+            self._update_model(trainer, pl_module, editable)
+            _call_fl_hooks(trainer, pl_module, "on_fl_model_loaded", editable)
         return editable
 
     def _send(self, trainer, pl_module, model: FLModel):
@@ -909,7 +921,9 @@ class _StepSyncFLCallback(_FLCallbackBase):
             self._defer_evaluation_reply = True
             try:
                 if self.scorer is not None:
-                    self._score_pending_model(trainer, model)
+                    # Lightning unwraps torch.compile() models before training. The original
+                    # wrapper prefixes state_dict keys with _orig_mod.
+                    self._score_pending_model(trainer, trainer.lightning_module)
                 else:
                     with _evaluation_stage(trainer, "validation"):
                         trainer.validate(model, dataloaders=val_dataloaders, datamodule=datamodule, verbose=False)

@@ -146,3 +146,21 @@ def test_ddp_scoring_preserves_loader_settings_and_only_shards_indices():
     assert shard.collate_fn is loader.collate_fn
     assert shard.multiprocessing_context is loader.multiprocessing_context
     assert shard.prefetch_factor == 3 and shard.pin_memory and shard.timeout == 15
+
+
+@pytest.mark.parametrize("random,drop_last", [(False, False), (True, False), (False, True)])
+def test_ddp_checks_effective_batch_sampler_options(random, drop_last):
+    from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
+
+    data = range(7)
+    sampler = RandomSampler(data) if random else SequentialSampler(data)
+    loader = DataLoader(data, batch_sampler=BatchSampler(sampler, batch_size=2, drop_last=drop_last))
+    rank = SimpleNamespace(world_size=2, global_rank=0)
+
+    if random or drop_last:
+        with pytest.raises(ValueError, match="sequential.*without drop_last"):
+            _loader_for_rank(rank, loader, full_dataset=False)
+    else:
+        shard = _loader_for_rank(rank, loader, full_dataset=False)
+        assert list(shard.batch_sampler) == [[0, 2], [4, 6]]
+        assert list(loader.batch_sampler) == [[0, 1], [2, 3], [4, 5], [6]]

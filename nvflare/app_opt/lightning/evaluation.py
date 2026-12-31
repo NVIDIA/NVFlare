@@ -24,9 +24,9 @@ from numbers import Real
 import numpy as np
 import torch
 from lightning_fabric.utilities.apply_func import move_data_to_device
-from pytorch_lightning.utilities.data import extract_batch_size
+from lightning_utilities.core.apply_func import apply_to_collection
 from pytorch_lightning.utilities.model_helpers import is_overridden
-from torch.utils.data import BatchSampler, DataLoader, SequentialSampler
+from torch.utils.data import BatchSampler, DataLoader, SequentialSampler, default_collate
 
 
 def compute_metrics(method):
@@ -146,10 +146,14 @@ def _loader_for_rank(trainer, loader, full_dataset):
         raise ValueError("Global evaluation received no validation samples")
     if trainer.world_size == 1:
         return loader
+    # With an explicit BatchSampler, loader.batch_size is None and the loader's
+    # sampler and drop_last attributes do not describe the batches it yields.
+    batching = loader.batch_sampler
     if (
-        not isinstance(loader.sampler, SequentialSampler)
-        or type(loader.batch_sampler) is not BatchSampler
-        or loader.drop_last
+        type(batching) is not BatchSampler
+        or type(batching.sampler) is not SequentialSampler
+        or len(batching.sampler) != len(loader.dataset)
+        or batching.drop_last
     ):
         raise ValueError(
             "DDP global evaluation requires an unsharded sequential validation DataLoader without drop_last"
@@ -164,9 +168,33 @@ def _loader_for_rank(trainer, loader, full_dataset):
     options = {
         name: getattr(loader, name)
         for name in inspect.signature(DataLoader).parameters
-        if name not in ("dataset", "sampler", "batch_sampler", "shuffle") and hasattr(loader, name)
+        if name not in ("dataset", "sampler", "batch_sampler", "shuffle", "batch_size", "drop_last")
+        and hasattr(loader, name)
     }
-    return DataLoader(loader.dataset, sampler=indices, **options)
+    return DataLoader(loader.dataset, sampler=indices, batch_size=batching.batch_size, **options)
+
+
+_BATCH_SIZE_ERROR = (
+    "Cannot determine an unambiguous batch size for compute_metrics(). "
+    "Use batch-first tensors or pass evaluator=my_evaluator to flare.patch() "
+    "to count samples over the full validation dataset."
+)
+
+
+def _sample_count(batch, expected):
+    # Lightning's extract_batch_size warns and uses the first tensor on disagreement.
+    # A sequence length used as the weight can silently change model selection.
+    sizes = set()
+
+    def record(tensor):
+        if tensor.ndim:
+            sizes.add(tensor.size(0))
+        return tensor
+
+    apply_to_collection(batch, torch.Tensor, record)
+    if len(sizes) != 1 or (expected is not None and expected not in sizes):
+        raise ValueError(_BATCH_SIZE_ERROR)
+    return sizes.pop()
 
 
 class _DeviceBatches:
@@ -257,12 +285,28 @@ class GlobalEvaluator:
     def _batch_sums(self, batches):
         count = 0
         totals = {}
+        # Check even when all tensors are sequence-first and their leading
+        # dimensions agree. Never iterate a sampler twice to infer the counts.
+        batching = self.loader.batch_sampler
+        samples = None
+        if type(batching) is BatchSampler and isinstance(batching.sampler, Sized):
+            samples = len(batching.sampler)
+            if batching.drop_last:
+                samples -= samples % batching.batch_size
+        # Default collation stacks samples on dimension zero. A custom collator
+        # can transpose every tensor, so require an independent per-batch count.
+        ordered = getattr(self.loader, "in_order", True)
+        if self.loader.collate_fn is not default_collate and (samples is None or not ordered):
+            raise ValueError(_BATCH_SIZE_ERROR)
         for batch in batches:
-            size = extract_batch_size(batch)
+            expected = min(batching.batch_size, samples - count) if samples is not None and ordered else None
+            size = _sample_count(batch, expected)
             metrics = _scalars(self.fn(batch))
             if totals and totals.keys() != metrics.keys():
                 raise ValueError("Global metric names differ across validation batches")
             for key, value in metrics.items():
                 totals[key] = totals.get(key, 0.0) + size * value
             count += size
+        if samples is not None and count != samples:
+            raise ValueError(_BATCH_SIZE_ERROR)
         return count, totals

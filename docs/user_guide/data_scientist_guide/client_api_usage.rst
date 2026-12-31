@@ -318,7 +318,12 @@ validation loop when you supply validation data without that method. FLARE still
   and ``limit_val_batches``. For mutable datasets, persistent workers or different local transforms,
   pass ``eval_dataloader=separate_loader`` to ``flare.patch()`` with an independent dataset instance.
   Supply batches ready for evaluation. FLARE applies device and precision conversion directly.
-* FLARE weights batch means by sample count. For stateful metrics like AUROC, supply
+* FLARE weights batch means by sample count. For ``compute_metrics()``, use batch-first tensors
+  with the sample count in the first dimension. FLARE raises an error if those counts conflict
+  with each other or with the expected batch size. A custom ``collate_fn`` requires ordered
+  batches from a standard ``BatchSampler`` with a known sample count. For other custom
+  batching schemes, sequence-first inputs such as
+  ``[sequence_length, batch_size]`` or stateful metrics like AUROC, pass
   ``evaluator=my_evaluator`` to ``flare.patch()``. This overrides method discovery.
   Define ``my_evaluator(model, dataloader)`` to iterate over device-ready batches and return
   a dictionary of finite scalar scores for the full dataset. Use fresh state for each model.
@@ -435,6 +440,14 @@ models are left to your existing callbacks. This path needs validation data, a p
 ``limit_val_batches`` and a data module that supports ``setup("validate")`` if one is used.
 Log epoch metrics with names matching the server's ``key_metric``. Use ``sync_dist=True``
 for scalar values that Lightning should reduce across ranks.
+
+.. note::
+
+   With native Lightning validation, the default DDP sampler can repeat samples to give
+   each rank the same number of examples. For example, five samples across two ranks
+   can produce six predictions. ``sync_dist=True`` combines the results and still counts
+   the repeated sample. When each sample must count exactly once, use ``compute_metrics()``
+   with FLARE's unpadded shards or a full-dataset ``evaluator`` on rank zero.
 
 FLARE checks the selected evaluation path at fit startup. Without a usable scorer or
 native validation setup, training stops before the first optimizer step. Missing metrics

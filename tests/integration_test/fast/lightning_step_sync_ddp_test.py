@@ -157,6 +157,14 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             assert not self.training and inputs.device == self.fc.weight.device
             return {"score": self.fc.weight[0, 0] + inputs[:, 0].square().mean()}
 
+    class FilterOnPeer(pl.Callback):
+        def on_fl_receive(self, trainer, pl_module, fl_model):
+            if fl_model.current_round == 1:
+                if scenario == "filter_peer":
+                    fl_model.params.clear()
+                else:
+                    del fl_model.params["fc.bias"]
+
     class FailBeforeSend(pl.Callback):
         def on_fl_before_send(self, trainer, pl_module, fl_model):
             if rank == 1 and trainer.state.fn == "validate":
@@ -193,13 +201,33 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             for name in ("receive", "is_train", "is_evaluate", "is_submit_model", "send", "clear"):
                 stack.enter_context(patch(f"{api}.{name}", new=getattr(fake, name)))
 
+            inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
+            eval_loader = None
+            if scenario == "score_workers":
+                eval_loader = DataLoader(
+                    TensorDataset(inputs[:5], torch.arange(5)),
+                    batch_size=2,
+                    num_workers=1,
+                    worker_init_fn=_init_validation_worker,
+                    persistent_workers=True,
+                    multiprocessing_context="spawn",
+                )
+            elif scenario == "score_sampler":
+                from torch.utils.data import BatchSampler, SequentialSampler
+
+                data = TensorDataset(inputs[:5], torch.arange(5))
+                eval_loader = DataLoader(data, batch_sampler=BatchSampler(SequentialSampler(data), 2, drop_last=False))
+
             backend = "nccl" if accelerator == "gpu" else "gloo"
+            callbacks = [FailBeforeSend()] if scenario == "hook_error" else []
+            if scenario in ("filter_peer", "partial_peer") and rank == 1:
+                callbacks.append(FilterOnPeer())
             trainer = pl.Trainer(
                 accelerator=accelerator,
                 devices=2,
                 strategy=DDPStrategy(process_group_backend=backend, timeout=timedelta(seconds=60)),
                 plugins=[LightningEnvironment()],
-                callbacks=[FailBeforeSend()] if scenario == "hook_error" else [],
+                callbacks=callbacks,
                 max_epochs=1,
                 logger=False,
                 enable_checkpointing=False,
@@ -221,26 +249,14 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
                 return result
 
             stack.enter_context(patch.object(torch.distributed, "broadcast_object_list", record_objects))
-            inputs = torch.arange(num_samples, dtype=torch.float32).unsqueeze(1).repeat(1, 2)
+            lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=eval_loader)
             loader = DataLoader(TensorDataset(inputs, torch.arange(num_samples) % 2), batch_size=1, shuffle=False)
             validation = loader
-            net = Net()
-            eval_loader = None
-            if scenario == "score_workers":
-                net = ScoreNet()
-                eval_loader = DataLoader(
-                    TensorDataset(inputs[:5], torch.arange(5)),
-                    batch_size=2,
-                    num_workers=1,
-                    worker_init_fn=_init_validation_worker,
-                    persistent_workers=True,
-                    multiprocessing_context="spawn",
-                )
-            elif scenario in ("score", "score_error", "missing_scorer"):
+            net = ScoreNet() if eval_loader is not None else Net()
+            if scenario in ("score", "score_error", "missing_scorer", "filter_peer", "partial_peer"):
                 if scenario != "missing_scorer" or rank == 0:
                     net = ScoreNet()
                 validation = DataLoader(TensorDataset(inputs[:5], torch.arange(5)), batch_size=2)
-            lightning_patch(trainer, sync_every_n_steps=2, eval_dataloader=eval_loader)
             if scenario == "no_data" and rank == 1:
                 # Only the peer lacks validation. Both ranks must stop before the first receive.
                 trainer.limit_val_batches = 0
@@ -357,11 +373,14 @@ def test_post_fit_evaluation_under_ddp(accelerator, scenario):
 
 
 @pytest.mark.skipif(not gloo_available, reason="torch.distributed gloo is required")
-@pytest.mark.parametrize("scenario", ["score", "score_workers", "score_error", "missing_scorer"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["score", "score_workers", "score_sampler", "score_error", "missing_scorer", "filter_peer", "partial_peer"],
+)
 def test_step_sync_global_scoring_on_uneven_shards(scenario):
     rank0, rank1 = _run_ranks("cpu", 12, scenario)
     assert rank1["events"] == []
-    if scenario in ("score", "score_workers"):
+    if scenario in ("score", "score_workers", "score_sampler"):
         assert rank0["ok"] and rank1["ok"], (rank0, rank1)
         # No padded sample. Both incoming and standalone scores use all five examples exactly once.
         mean_square = 11.0 if scenario == "score_workers" else 6.0
@@ -372,6 +391,11 @@ def test_step_sync_global_scoring_on_uneven_shards(scenario):
         assert rank0["validated"] == rank1["validated"] == 0
     else:
         assert not rank0["ok"] and not rank1["ok"], (rank0, rank1)
+        if scenario in ("filter_peer", "partial_peer"):
+            assert rank0["sent_steps"] == [2]
+            cause = "on_fl_receive" if scenario == "filter_peer" else "fc.bias"
+            assert "another rank" in rank0["error"] and cause in rank1["error"]
+            return
         assert rank0["sent_steps"] == []
         if scenario == "missing_scorer":
             assert "same scorer" in rank0["error"] and "same scorer" in rank1["error"]
