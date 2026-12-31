@@ -3,7 +3,7 @@
 Welcome to the five-part course on Federated Learning with NVIDIA FLARE!  
 This course covers everything from the fundamentals to advanced applications, system deployment, privacy, security, and real-world industry use cases.
 
-> [Running Federated Learning Applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) and [Federated Learning System](part-2_federated_learning_system/README.md) use the NVFlare 2.10 Recipe API. The remaining lessons are being updated incrementally. Check each section’s setup instructions.
+> All five parts of this course have been updated for NVFlare 2.10. Follow each lesson’s setup instructions for its dependencies and hardware requirements.
 
 > Earlier videos show older workflows. Use the updated notebooks for commands and code. The [application video page](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) links to the matching archived material.
 
@@ -114,29 +114,27 @@ This section demonstrates how NVIDIA FLARE is applied in real-world industry set
 
 #### What You'll Learn
 
-- How NVIDIA FLARE powers collaborative machine learning in healthcare and life sciences, including:
-  - Medical image analysis (e.g., cancer detection, radiology)
-  - Survival analysis (e.g., Kaplan-Meier)
-  - Genomics and multi-institutional research
-  - Drug discovery (if specifically covered)
-- Financial services applications, such as:
-  - Fraud detection
-  - Anomaly detection in transactions
- 
+- Healthcare and life sciences
+  - Medical image classification and segmentation with MONAI
+  - Drug discovery with BioNeMo and AMPLIFY
+  - Federated analytics for medical devices with Holoscan
+- Financial services
+  - Transaction feature enrichment across banks
+  - Fraud detection with XGBoost and optional GraphSAGE embeddings
 
 #### Federated Learning in Healthcare and Life Sciences [[Open notebooks](./part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/11.0_introduction/introduction.ipynb)]
 - Use cases for NVIDIA FLARE in medical research, diagnostics, and drug discovery
 - How to train robust, privacy-preserving models across hospitals and research centers
 
 #### Federated Learning in Financial Services [[Open notebooks](./part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/12.0_introduction/introduction.ipynb)]
-- Collaborative model training for fraud detection, credit risk, and regulatory compliance
+- Collaborative model training for fraud detection across banks
 
 ---
 
 ## Getting Started
 
 - Start with the [Running Federated Learning Applications guide](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) for the Recipe API and 2.10 environment setup.
-- Check each other section's migration status before using its notebooks with 2.10.
+- Use the setup guide for each part to choose the right Python environment.
 - Refer to the official [NVIDIA FLARE documentation](https://nvflare.readthedocs.io/) for deeper dives and troubleshooting.
 
 ---
