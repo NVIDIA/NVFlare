@@ -56,6 +56,7 @@ class TaskOperatorKey:
 class TaskPropKey:
 
     RESULT_CB_LOG_CLIENT_NAMES = "result_cb_log_client_names"
+    SHARE_BROADCAST_TENSORS = "share_broadcast_tensors"
 
 
 class OperatorMethod:

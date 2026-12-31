@@ -384,7 +384,10 @@ class WFCommServer(FLComponent, WFCommSpec):
                 manager = task.props.get(_TASK_KEY_MANAGER)
                 if isinstance(manager, (BcastTaskManager, BcastForeverTaskManager)):
                     try:
-                        task._broadcast_data = _deepcopy_broadcast_data(task.data)
+                        if task.get_prop(TaskPropKey.SHARE_BROADCAST_TENSORS) is True:
+                            task._broadcast_data = _deepcopy_broadcast_data(task.data)
+                        else:
+                            task._broadcast_data = copy.deepcopy(task.data)
                     except Exception as e:
                         self.log_error(
                             fl_ctx,
@@ -952,15 +955,17 @@ class WFCommServer(FLComponent, WFCommSpec):
         Clients can request tasks and controller will dispatch the task to eligible clients.
 
         Note:
-            task.data is deep copied once (sharing ``torch.Tensor`` storage in place), after before_task_sent_cb
-            runs for the first client, to protect against data corruption from concurrent in-place modifications
-            of containers and non-tensor values. This copy is then reused for all subsequent clients. As a result:
+            task.data is deep copied once, after before_task_sent_cb runs for the first client, to protect
+            against data corruption from concurrent in-place modifications. This copy is then reused
+            for all subsequent clients. As a result:
             - Modifications to task.data in before_task_sent_cb ARE captured in the copy, but only for the
               first client whose callback runs before the snapshot is taken.
-            - Modifications to containers or non-tensor values in task.data AFTER broadcast returns (e.g., in-place
-              aggregation) do NOT affect clients - they receive the protected copy.
-            - In-place ``torch.Tensor`` storage mutations in ``task_data_filters`` or after ``broadcast()`` affect
-              both all clients and the caller's live tensors.
+            - Modifications to task.data AFTER broadcast returns (e.g., in-place aggregation) do NOT
+              affect clients - they receive the protected copy.
+            - Callers that guarantee ``torch.Tensor`` values remain immutable until the broadcast finishes may set
+              ``task.set_prop(TaskPropKey.SHARE_BROADCAST_TENSORS, True)`` to share tensor storage instead of cloning
+              it during the snapshot copy; in-place tensor mutations in ``task_data_filters`` or after ``broadcast()``
+              then affect both all clients and the caller's live tensors.
             - Per-client data customization in before_task_sent_cb is NOT supported: although the callback
               runs for every client, only modifications from the first client's callback are reflected in the
               shared snapshot, and all clients receive that same snapshot.
@@ -1038,14 +1043,15 @@ class WFCommServer(FLComponent, WFCommSpec):
         This broadcast will not end.
 
         Note:
-            task.data is deep copied (sharing ``torch.Tensor`` storage in place) after before_task_sent_cb runs
-            for the first client to protect against data corruption from concurrent in-place modifications of
-            containers and non-tensor values. This copy is then reused for all subsequent clients. As a result:
+            task.data is deep copied after before_task_sent_cb runs for the first client to protect
+            against data corruption from concurrent in-place modifications. This copy is then reused
+            for all subsequent clients. As a result:
             - Modifications to task.data in before_task_sent_cb ARE captured in the copy (for first client only)
-            - Modifications to containers or non-tensor values in task.data after the first client receives the task
-              do NOT affect clients
-            - In-place ``torch.Tensor`` storage mutations in ``task_data_filters`` or after ``broadcast_forever()``
-              affect both all clients and the caller's live tensors
+            - Modifications to task.data after the first client receives the task do NOT affect clients
+            - Callers that guarantee ``torch.Tensor`` values remain immutable until the broadcast finishes may set
+              ``task.set_prop(TaskPropKey.SHARE_BROADCAST_TENSORS, True)`` to share tensor storage instead of cloning
+              it; in-place tensor mutations in ``task_data_filters`` or after ``broadcast_forever()`` then affect
+              both all clients and the caller's live tensors.
             - Per-client data customization in before_task_sent_cb is NOT supported (all clients get same copy)
 
         Args:

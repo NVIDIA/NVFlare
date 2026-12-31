@@ -25,7 +25,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from nvflare.apis.client import Client
-from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
+from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus, TaskPropKey
 from nvflare.apis.dxo import DXO, DataKind, from_file
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode, TaskResultReceipt
@@ -1111,6 +1111,30 @@ def test_simulator_client_failure_survives_workflow_transition_and_delayed_activ
         assert wf.get_client_disconnect_time("site-1") == disconnected
 
 
+@pytest.mark.parametrize("share_tensors", [None, False, 1])
+def test_broadcast_isolates_torch_tensor_mutation_by_default(share_tensors):
+    torch = pytest.importorskip("torch")
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+
+    weight = torch.tensor([1.0], dtype=torch.float32)
+    shared = DXO(data_kind=DataKind.WEIGHTS, data={"w": weight}).to_shareable()
+    props = None if share_tensors is None else {TaskPropKey.SHARE_BROADCAST_TENSORS: share_tensors}
+    task = Task("train", shared, props=props)
+    wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
+
+    _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
+    assert data1["DXO"]["data"]["w"].item() == 1.0
+    weight.add_(10)
+    _, _, data2 = wf.process_task_request(clients[1], fl_ctx)
+
+    assert data1["DXO"]["data"]["w"].item() == 1.0
+    assert data2["DXO"]["data"]["w"].item() == 1.0
+    assert data1["DXO"]["data"]["w"].data_ptr() != weight.data_ptr()
+    assert data2["DXO"]["data"]["w"].data_ptr() != weight.data_ptr()
+
+
 def test_broadcast_preserves_torch_tensor_storage_and_isolates_headers_and_containers():
     torch = pytest.importorskip("torch")
     clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
@@ -1129,7 +1153,7 @@ def test_broadcast_preserves_torch_tensor_storage_and_isolates_headers_and_conta
     shared.set_header("custom", "orig")
     shared.add_cookie("c", "orig_cookie")
 
-    task = Task("train", shared)
+    task = Task("train", shared, props={TaskPropKey.SHARE_BROADCAST_TENSORS: True})
     wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
 
     _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
@@ -1178,7 +1202,7 @@ def test_broadcast_handles_cyclic_containers_and_still_deepcopies_numpy():
     cycle["w"] = weight
     data = Shareable({"cycle": cycle, "arr": arr})
 
-    task = Task("train", data)
+    task = Task("train", data, props={TaskPropKey.SHARE_BROADCAST_TENSORS: True})
     wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
 
     _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
@@ -1204,7 +1228,7 @@ def test_broadcast_fallback_without_real_torch_module(monkeypatch, stub_torch):
     fl_ctx = wf._engine.new_context()
 
     data = Shareable({"nested": {"items": [1, 2]}})
-    task = Task("train", data)
+    task = Task("train", data, props={TaskPropKey.SHARE_BROADCAST_TENSORS: True})
     wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
 
     _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
