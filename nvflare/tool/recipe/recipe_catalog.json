@@ -3439,6 +3439,13 @@
             "required": false,
             "default": 10,
             "kind": "positional_or_keyword"
+          },
+          {
+            "name": "precision",
+            "type": "int",
+            "required": false,
+            "default": 4,
+            "kind": "positional_or_keyword"
           }
         ],
         "optional_dependencies": [],

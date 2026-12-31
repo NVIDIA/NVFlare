@@ -18,7 +18,7 @@ from nvflare.recipe import SimEnv, add_experiment_tracking
 if __name__ == "__main__":
     n_clients = 4
     num_rounds = 5
-    data_root = "/tmp/flare/dataset/heart_disease_data"
+    data_root = "/tmp/nvflare/dataset/heart_disease_data"
 
     # Create FedAvgLrRecipe for Logistic Regression with Newton-Raphson
     recipe = FedAvgLrRecipe(

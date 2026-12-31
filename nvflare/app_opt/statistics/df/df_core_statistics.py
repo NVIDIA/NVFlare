@@ -26,6 +26,9 @@ from nvflare.fuel.utils.import_utils import optional_import
 
 
 def _to_python_scalar(value):
+    # Nullable reductions can return pd.NA. FOBS and the aggregators expect a numeric scalar.
+    if pd.isna(value):
+        return float("nan")
     return value.item() if isinstance(value, np.generic) else value
 
 
@@ -39,6 +42,25 @@ def _for_reduction(series):
     elif pd.api.types.is_float_dtype(dtype) and getattr(dtype, "itemsize", 8) < 8:
         return series.astype(np.float64)
     return series
+
+
+def _normalize_nullable_float(series: Series) -> Series:
+    # Older pandas can miss arithmetic NaNs in the nullable mask and export object arrays.
+    # Use the native float dtype so the privacy count and histogram see the same samples.
+    if isinstance(series.dtype, (pd.Float32Dtype, pd.Float64Dtype)):
+        return series.astype(series.dtype.numpy_dtype)
+    return series
+
+
+def _histogram_bound(values: Series, reduce) -> Optional[float]:
+    """Retry a nonfinite or missing reduction on finite samples, including nullable columns."""
+    bound = reduce(values)
+    if pd.isna(bound) or np.isinf(bound):
+        finite = values[np.isfinite(values)]
+        if finite.empty:
+            return None
+        bound = reduce(finite)
+    return _to_python_scalar(bound)
 
 
 class DFStatisticsCore(Statistics, ABC):
@@ -61,7 +83,7 @@ class DFStatisticsCore(Statistics, ABC):
 
     def count(self, dataset_name: str, feature_name: str) -> int:
         df: pd.DataFrame = self.data[dataset_name]
-        return df[feature_name].count()
+        return _normalize_nullable_float(df[feature_name]).count()
 
     def sum(self, dataset_name: str, feature_name: str) -> float:
         df: pd.DataFrame = self.data[dataset_name]
@@ -86,29 +108,32 @@ class DFStatisticsCore(Statistics, ABC):
         return _to_python_scalar(variance)
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
-
-        num_of_bins: int = num_of_bins
 
         df = self.data[dataset_name]
         feature: Series = df[feature_name]
-        flattened = feature.to_numpy()
+        flattened = _normalize_nullable_float(feature).to_numpy()
         flattened = flattened[flattened != np.array(None)]
-        buckets = get_std_histogram_buckets(flattened, num_of_bins, BinRange(global_min_value, global_max_value))
+        buckets = get_std_histogram_buckets(
+            flattened, num_of_bins, BinRange(global_min_value, global_max_value), bin_edges=bin_edges
+        )
         return Histogram(HistogramType.STANDARD, buckets)
 
-    def max_value(self, dataset_name: str, feature_name: str) -> float:
-        """this is needed for histogram calculation, not used for reporting"""
+    def max_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
+        """Return the largest finite sample for range estimation, if any."""
+        return _histogram_bound(self.data[dataset_name][feature_name], Series.max)
 
-        df = self.data[dataset_name]
-        return df[feature_name].max()
-
-    def min_value(self, dataset_name: str, feature_name: str) -> float:
-        """this is needed for histogram calculation, not used for reporting"""
-
-        df = self.data[dataset_name]
-        return df[feature_name].min()
+    def min_value(self, dataset_name: str, feature_name: str) -> Optional[float]:
+        """Return the smallest finite sample for range estimation, if any."""
+        return _histogram_bound(self.data[dataset_name][feature_name], Series.min)
 
     def quantiles(self, dataset_name: str, feature_name: str, percents: List) -> Dict:
         TDigest, flag = optional_import("fastdigest", name="TDigest")
@@ -123,11 +148,7 @@ class DFStatisticsCore(Statistics, ABC):
         digest = TDigest(data)
         digest.compress(max_bin)
 
-        p_results = {}
-        for p in percents:
-            v = round(digest.quantile(p), 4)
-            p_results[p] = v
-        results[StatisticsConstants.STATS_QUANTILE] = p_results
+        results[StatisticsConstants.STATS_QUANTILE] = {p: digest.quantile(p) for p in percents}
 
         # Extract the Q-Digest into a dictionary
         results[StatisticsConstants.STATS_DIGEST_COORD] = digest.to_dict()

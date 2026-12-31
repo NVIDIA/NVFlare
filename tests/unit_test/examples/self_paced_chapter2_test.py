@@ -135,3 +135,39 @@ def test_course_image_histogram_with_real_loader(tmp_path, unreadable, read_erro
     histogram = stats.histogram("train", "intensity", 4, 0, 256)
     assert [b.sample_count for b in histogram.bins] == [0, 4, 0, 4]
     assert stats.failure_count("train", "intensity") == 0
+
+
+def test_kmeans_only_reports_measured_homogeneity(monkeypatch, capsys):
+    import numpy as np
+
+    from nvflare.app_common.abstract.fl_model import FLModel
+
+    client = load_module(
+        "02.4_convert_machine_learning_to_federated_learning/"
+        "02.4.2_convert_kmeans_to_federated_learning/code/client.py"
+    )
+    x = np.array([[0.0, 0.0], [0.0, 1.0], [5.0, 5.0], [5.0, 6.0], [10.0, 10.0], [10.0, 11.0]])
+    data = (x, np.array([0, 0, 1, 1, 2, 2]), len(x))
+    monkeypatch.setattr(client.flare, "is_running", Mock(side_effect=[True, True, False]))
+    monkeypatch.setattr(
+        client.flare,
+        "receive",
+        Mock(
+            side_effect=[
+                FLModel(params={"n_clusters": 3}, current_round=0),
+                FLModel(params={"center": x[[0, 2, 4]]}, current_round=1),
+            ]
+        ),
+    )
+    send = Mock()
+    monkeypatch.setattr(client.flare, "send", send)
+    writer = Mock()
+
+    client.train(data, data, writer)
+
+    initial, trained = [call.args[0] for call in send.call_args_list]
+    assert initial.metrics is None
+    assert initial.params["center"].shape == (3, 2)
+    assert trained.metrics == {"homogeneity": 1.0}
+    writer.add_scalar.assert_called_once_with("Homogeneity", 1.0, 1)
+    assert "Initializing cluster centers" in capsys.readouterr().out

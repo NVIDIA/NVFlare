@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nvflare.app_common.abstract.statistics_spec import BinRange, DataType
+from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType
 from nvflare.app_common.statistics.numeric_stats import accumulate_hists
 from nvflare.app_common.statistics.numpy_utils import dtype_to_data_type, get_std_histogram_buckets
 from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
@@ -68,6 +68,12 @@ class TestDtypeToDataType:
 
 
 class TestSharedHistogramGrid:
+    def test_explicit_edges_define_the_range_without_separate_bounds(self):
+        edges = np.array([0.0, 0.75, 1.0])
+        values = np.array([-1.0, 0.6, 0.75, 1.0, 2.0])
+        buckets = get_std_histogram_buckets(values, num_bins=2, bin_edges=edges)
+        assert buckets == [Bin(0.0, 0.75, 1), Bin(0.75, 1.0, 2)]
+
     @pytest.mark.parametrize(
         "num_bins,br",
         [

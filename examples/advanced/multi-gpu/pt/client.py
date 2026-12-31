@@ -30,136 +30,111 @@ import torchvision.transforms as transforms
 from model import Net
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-# (1) import nvflare client API
 import nvflare.client as flare
 
 DATASET_PATH = "/tmp/nvflare/data"
-CHECKPOINT_PATH = "./cifar_net.pth"
 
 
-# wraps evaluation logic into a method to re-use for
-#       evaluation on both trained and received model
-def evaluate(input_weights, device, dataloader):
-    """Evaluate model accuracy."""
-    net = Net()
-    net.load_state_dict(input_weights)
-    net.to(device)
-
+@torch.no_grad()
+def evaluate(net, device, dataloader):
+    """Score the incoming global weights before local training changes them."""
+    net.eval()
     correct = 0
     total = 0
-    with torch.no_grad():
-        for data in dataloader:
-            images, labels = data[0].to(device), data[1].to(device)
-            outputs = net(images)
-            _, predicted = torch.max(outputs.data, 1)
-            total += labels.size(0)
-            correct += (predicted == labels).sum().item()
+    for images, labels in dataloader:
+        predicted = net(images.to(device)).argmax(dim=1)
+        total += labels.size(0)
+        correct += (predicted == labels.to(device)).sum().item()
 
     accuracy = 100 * correct / total
     print(f"Accuracy: {accuracy}%")
     return accuracy
 
 
-def main():
-    # Initialize distributed process group
-    dist.init_process_group("nccl")
-    global_rank = int(dist.get_rank())
-    if "LOCAL_RANK" not in os.environ:
-        raise RuntimeError("LOCAL_RANK is required for torchrun/DDP GPU training. Launch with torchrun.")
-    local_rank = int(os.environ["LOCAL_RANK"])
-
-    device = f"cuda:{local_rank}"
-    torch.cuda.set_device(local_rank)
-    print(f"DDP global_rank={global_rank}, local_rank={local_rank} initialized on {device}")
-
-    # Data setup
+def get_data_loaders():
     transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
 
     batch_size = 4
-    epochs = 2
 
     trainset = torchvision.datasets.CIFAR10(root=DATASET_PATH, train=True, download=True, transform=transform)
     trainloader = torch.utils.data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=2)
 
     testset = torchvision.datasets.CIFAR10(root=DATASET_PATH, train=False, download=True, transform=transform)
     testloader = torch.utils.data.DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=2)
+    return trainloader, testloader
 
-    # Model setup
-    net = Net()
+
+def train(ddp_model, device, trainloader, epochs, global_rank):
+    ddp_model.train()
+    optimizer = optim.SGD(ddp_model.parameters(), lr=0.001, momentum=0.9)
     criterion = nn.CrossEntropyLoss()
+    for epoch in range(epochs):
+        running_loss = 0.0
+        for i, data in enumerate(trainloader, 0):
+            inputs, labels = data[0].to(device), data[1].to(device)
 
-    # (2) initializes NVFlare client API
-    flare.init(rank=global_rank)
+            optimizer.zero_grad()
+            outputs = ddp_model(inputs)
+            loss = criterion(outputs, labels)
+            loss.backward()
+            optimizer.step()
 
-    print(f"flare init DDP global_rank={global_rank}, local_rank={local_rank} initialized on {device}")
-    # (3) gets FLModel from NVFlare.
-    # Only rank 0 talks to NVFlare, so flare.is_running() never turns False on
-    # nonzero ranks — rank 0 must broadcast the running state so all ranks exit
-    # the loop together at job end.
+            running_loss += loss.item()
+            if global_rank == 0 and i % 2000 == 1999:
+                print(f"[{epoch + 1}, {i + 1:5d}] loss: {running_loss / 2000:.3f}")
+                running_loss = 0.0
+
+    optimizer.zero_grad(set_to_none=True)
+
+
+def run_rounds(ddp_model, device, trainloader, testloader, epochs):
+    global_rank = dist.get_rank()
+    net = ddp_model.module
     while True:
-        running = [flare.is_running() if global_rank == 0 else None]
+        # Only rank 0 communicates with the server. All ranks must exit together.
+        input_model = flare.receive() if global_rank == 0 and flare.is_running() else None
+        running = [input_model is not None]
         dist.broadcast_object_list(running, src=0)
         if not running[0]:
             break
 
-        input_model = flare.receive()
+        # A missing state on rank 0 should fail the strict load on all ranks.
+        params = (input_model.params or {}) if global_rank == 0 else None
+        flare.broadcast_model(ddp_model, params=params)
+        del params
         if global_rank == 0:
             print(f"\n[Round={input_model.current_round}, Site={flare.get_site_name()}]")
-            # (4) loads model from NVFlare
-            net.load_state_dict(input_model.params)
-        optimizer = optim.SGD(net.parameters(), lr=0.001, momentum=0.9)
+            # Use the underlying module for rank-zero evaluation to avoid DDP collectives.
+            accuracy = evaluate(net, device, testloader)
 
-        # Wrap model with DDP
-        net.to(device)
-        ddp_model = DDP(net, device_ids=[local_rank])
-
-        # Sync model across ranks
+        del input_model
+        train(ddp_model, device, trainloader, epochs, global_rank)
         if global_rank == 0:
-            torch.save(ddp_model.state_dict(), CHECKPOINT_PATH)
-
-        dist.barrier()
-        ddp_model.load_state_dict(torch.load(CHECKPOINT_PATH, map_location=device))
-
-        # Training loop
-        steps = epochs * len(trainloader)
-        for epoch in range(epochs):
-            running_loss = 0.0
-            for i, data in enumerate(trainloader, 0):
-                inputs, labels = data[0].to(device), data[1].to(device)
-
-                optimizer.zero_grad()
-                outputs = ddp_model(inputs)
-                loss = criterion(outputs, labels)
-                loss.backward()
-                optimizer.step()
-
-                running_loss += loss.item()
-                if global_rank == 0 and i % 2000 == 1999:
-                    print(f"[{epoch + 1}, {i + 1:5d}] loss: {running_loss / 2000:.3f}")
-                    running_loss = 0.0
-
-        print(f"Rank {global_rank}: Finished Training")
-
-        # Only rank 0 sends model back
-        if global_rank == 0:
-            # All processes should see same parameters as they all start from same
-            # random parameters and gradients are synchronized in backward passes.
-            # Therefore, saving it in one process is sufficient.
-            torch.save(ddp_model.state_dict(), CHECKPOINT_PATH)
-
-            # (5) evaluate on received model for model selection
-            accuracy = evaluate(input_model.params, device, testloader)
-
-            # (6) construct trained FL model
-            output_model = flare.FLModel(
-                params=net.cpu().state_dict(),
-                metrics={"accuracy": accuracy},
-                meta={"NUM_STEPS_CURRENT_ROUND": steps},
+            # Snapshot the result without moving the live DDP replica off its GPU.
+            flare.send(
+                flare.FLModel(
+                    params={k: v.detach().to("cpu", copy=True) for k, v in net.state_dict().items()},
+                    metrics={"accuracy": accuracy},
+                    meta={"NUM_STEPS_CURRENT_ROUND": epochs * len(trainloader)},
+                )
             )
-            # (7) send model back to NVFlare
-            flare.send(output_model)
 
-    dist.destroy_process_group()
+
+def main():
+    if "LOCAL_RANK" not in os.environ:
+        raise RuntimeError("LOCAL_RANK is required for torchrun/DDP GPU training. Launch with torchrun.")
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group("nccl")
+    try:
+        flare.init(rank=dist.get_rank())
+        device = f"cuda:{local_rank}"
+        trainloader, testloader = get_data_loaders()
+        # Keep the same DDP wrapper and parameter storage across all FL rounds.
+        ddp_model = DDP(Net().to(device), device_ids=[local_rank])
+        run_rounds(ddp_model, device, trainloader, testloader, epochs=2)
+    finally:
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":
