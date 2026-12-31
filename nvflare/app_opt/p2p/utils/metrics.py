@@ -11,24 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from contextlib import contextmanager
 
 import torch
 
-
-@contextmanager
-def _evaluation_mode(model: torch.nn.Module):
-    """Put the model in evaluation mode, then give every module its previous mode back."""
-    # train() also changes the children. With duplicates, a shared layer follows each parent, so its own mode wins.
-    modes = [(module, module.training) for _, module in model.named_modules(remove_duplicate=False)]
-    model.eval()
-    try:
-        yield
-    finally:
-        # Some layers do more in train() than set the flag, for example LoRA layers that merge their weights.
-        for module, training in modes:
-            if module.training != training:
-                module.train(training)
+from nvflare.app_opt.pt.utils import evaluation_mode
 
 
 def compute_loss_over_dataset(
@@ -54,7 +40,7 @@ def compute_loss_over_dataset(
         raise ValueError("All arguments (model, loss, dataloader) must be provided.")
 
     epoch_loss = 0
-    with _evaluation_mode(model), torch.no_grad():
+    with evaluation_mode(model), torch.no_grad():
         # Iterate over the dataloader
         for x, y in dataloader:
             # Move data to the specified device
