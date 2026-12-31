@@ -34,43 +34,50 @@ def main():
     parser.add_argument("--private", action="store_true")
     args = parser.parse_args()
     flare.init()
-    site = flare.get_site_name()
-    loader = DataLoader(TensorDataset(*samples(int(site.split("-")[-1]))), batch_size=32, shuffle=True)
-    # Both sites use a separate, public synthetic evaluation set.
-    test_x, test_y = samples(100)
-    model = Classifier()
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    trainer = model
-    if args.private:
-        from opacus import PrivacyEngine
-
-        # Keep one accountant per client for the entire run.
-        engine = PrivacyEngine(accountant="rdp")
-        trainer, optimizer, loader = engine.make_private(
-            module=model, optimizer=optimizer, data_loader=loader, noise_multiplier=1.2, max_grad_norm=1.0
-        )
-
-    while flare.is_running():
-        incoming = flare.receive()
-        model.load_state_dict(incoming.params)
-        model.eval()
-        with torch.no_grad():
-            accuracy = (model(test_x).argmax(1) == test_y).float().mean().item()
-        trainer.train()
-        steps = 0
-        for x, y in loader:
-            optimizer.zero_grad()
-            loss = torch.nn.functional.cross_entropy(trainer(x), y)
-            loss.backward()
-            optimizer.step()
-            steps += 1
+    try:
+        site = flare.get_site_name()
+        loader = DataLoader(TensorDataset(*samples(int(site.split("-")[-1]))), batch_size=32, shuffle=True)
+        # Both sites use a separate, public synthetic evaluation set.
+        test_x, test_y = samples(100)
+        model = Classifier()
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+        trainer = model
         if args.private:
-            print(f"{site} after round {incoming.current_round + 1}: epsilon={engine.get_epsilon(delta=1e-5):.3f}")
-        # Send the original parameter names. The Recipe's transfer adapter computes the difference.
-        weights = {name: value.clone() for name, value in model.state_dict().items()}
-        flare.send(
-            flare.FLModel(params=weights, metrics={"accuracy": accuracy}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps})
-        )
+            from opacus import PrivacyEngine
+
+            # Keep one accountant per client for the entire run.
+            engine = PrivacyEngine(accountant="rdp")
+            trainer, optimizer, loader = engine.make_private(
+                module=model, optimizer=optimizer, data_loader=loader, noise_multiplier=1.2, max_grad_norm=1.0
+            )
+
+        while flare.is_running():
+            incoming = flare.receive()
+            if incoming is None:
+                break
+            model.load_state_dict(incoming.params)
+            model.eval()
+            with torch.no_grad():
+                accuracy = (model(test_x).argmax(1) == test_y).float().mean().item()
+            trainer.train()
+            steps = 0
+            for x, y in loader:
+                optimizer.zero_grad()
+                loss = torch.nn.functional.cross_entropy(trainer(x), y)
+                loss.backward()
+                optimizer.step()
+                steps += 1
+            if args.private:
+                print(f"{site} after round {incoming.current_round + 1}: epsilon={engine.get_epsilon(delta=1e-5):.3f}")
+            # Send the original parameter names. The Recipe's transfer adapter computes the difference.
+            weights = {name: value.clone() for name, value in model.state_dict().items()}
+            flare.send(
+                flare.FLModel(
+                    params=weights, metrics={"accuracy": accuracy}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps}
+                )
+            )
+    finally:
+        flare.shutdown()
 
 
 if __name__ == "__main__":
