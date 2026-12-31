@@ -22,7 +22,7 @@ from monai.transforms import LoadImage
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
-from nvflare.security.logging import secure_log_traceback
+from nvflare.app_common.statistics.statistics_config_utils import get_histogram_edges, validate_histogram_edges
 
 
 class ImageStatistics(Statistics):
@@ -93,20 +93,26 @@ class ImageStatistics(Statistics):
         return self.failure_images
 
     def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
+        self,
+        dataset_name: str,
+        feature_name: str,
+        num_of_bins: int,
+        global_min_value: float,
+        global_max_value: float,
+        *,
+        bin_edges: Optional[np.ndarray] = None,
     ) -> Histogram:
-        histogram_bins: list[Bin] = []
-        histogram = np.zeros((num_of_bins,), dtype=np.int64)
-        bin_edges = []
+        if bin_edges is None:
+            bin_edges = get_histogram_edges(num_of_bins, (global_min_value, global_max_value))
+        else:
+            bin_edges = validate_histogram_edges(bin_edges, num_of_bins)
+        histogram = np.zeros(num_of_bins, dtype=np.int64)
         for i, entry in enumerate(self.data_list[dataset_name]):
             file = entry.get("image")
             try:
                 img = self.loader(file)
-                curr_histogram, bin_edges = np.histogram(
-                    img, bins=num_of_bins, range=(global_min_value, global_max_value)
-                )
+                curr_histogram, _ = np.histogram(img, bins=bin_edges)
                 histogram += curr_histogram
-                bin_edges = bin_edges.tolist()
 
                 if i % 100 == 0:
                     self.logger.info(
@@ -118,16 +124,5 @@ class ImageStatistics(Statistics):
                     f"Failed to load file {file} with exception: {e.__str__()}. " f"Skipping this image..."
                 )
 
-        if num_of_bins + 1 != len(bin_edges):
-            secure_log_traceback()
-            raise ValueError(
-                f"bin_edges size: {len(bin_edges)} is not matching with number of bins + 1: {num_of_bins + 1}"
-            )
-
-        for j in range(num_of_bins):
-            low_value = bin_edges[j]
-            high_value = bin_edges[j + 1]
-            bin_sample_count = histogram[j]
-            histogram_bins.append(Bin(low_value=low_value, high_value=high_value, sample_count=bin_sample_count))
-
+        histogram_bins = [Bin(lo, hi, count) for lo, hi, count in zip(bin_edges, bin_edges[1:], histogram)]
         return Histogram(HistogramType.STANDARD, histogram_bins)

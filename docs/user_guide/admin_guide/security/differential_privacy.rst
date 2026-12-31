@@ -38,16 +38,44 @@ Privacy-Preserving Filters (Model Update DP)
 =============================================
 
 FLARE's :ref:`filter mechanism <filters>` lets you apply privacy transformations to model updates
-before they leave the client. These filters are configured in the job definition and run automatically.
+before they leave the client. You can configure these filters in the site privacy policy or in
+the job definition. Site filters run first.
 
 **Built-in privacy filters** (in ``nvflare.app_common.filters``):
 
 ``PercentilePrivacy``
     Implements the "largest percentile to share" policy from
     `Shokri & Shmatikov (CCS '15) <https://dl.acm.org/doi/10.1145/2810103.2813687>`_.
-    Only weight differences above a configurable percentile are shared; smaller values are zeroed out.
+    The filter divides weights or weight differences by the round's step count (default 1)
+    and computes a single percentile of absolute values across all layers, including scalars.
+    It zeros values below the cutoff, clips the rest to ``[-gamma, gamma]``, then restores
+    the step scale. Ties at the cutoff are retained, so the percentile does not guarantee
+    an exact number of nonzero values. The filter uses at least FP32 precision for
+    these calculations so that large step counts work with FP16 weights. It restores
+    each layer's original dtype before checking that the output is finite.
+    If the server also uses step counts as aggregation weights, check that its
+    accumulator can represent both the weights and the weighted sums.
 
-    Parameters: ``percentile`` (default 10), ``gamma`` (clipping threshold, default 0.01)
+    ``percentile`` must be in [0, 100] (default 10). ``gamma`` must be finite and positive
+    (default 0.01). Invalid settings raise a configuration error. The step count must be
+    a finite, nonnegative number. An invalid step count or a nonfinite value in any
+    layer blocks the entire update.
+
+    A client can report zero steps when training stops before the first optimizer step
+    or when submitting a model without training. The filter still masks and clips the
+    weights using a scale of 1. It preserves ``NUM_STEPS_CURRENT_ROUND=0`` so FedAvg
+    skips the reply during aggregation.
+
+    Only floating-point weights and weight differences are accepted. Integer counters
+    and boolean flags block the entire update because clipping can corrupt them and
+    sending them unchanged could expose private state. Keep these buffers local. For
+    example, to exclude a PyTorch BatchNorm counter named ``bn.num_batches_tracked``,
+    run ``ExcludeVars(exclude_vars=["bn.num_batches_tracked"])`` before ``PercentilePrivacy``
+    in the same filter chain. If the site enforces ``PercentilePrivacy``, the site
+    administrator must configure the exclusion in ``local/privacy.json``. Job filters
+    run too late. See the :ref:`site policy example <site_percentile_privacy>`.
+    If the receiver loads a full state dictionary with strict key checks, merge the
+    filtered weights into its local state dictionary before loading.
 
 ``SVTPrivacy``
     Implements the Sparse Vector Technique (SVT) for differential privacy.

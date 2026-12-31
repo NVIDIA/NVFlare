@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import copy
+from contextlib import contextmanager
 from unittest.mock import Mock
 
 import numpy as np
@@ -23,6 +24,7 @@ from nvflare.apis.controller_spec import TaskCompletionStatus
 from nvflare.apis.fl_constant import FLMetaKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.wf_comm_server import WFCommServer
+from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError, AggregationStatsKey
@@ -77,7 +79,7 @@ def snapshot_round(controller):
 
 @pytest.mark.parametrize("backend", ["numpy", "torch"])
 @pytest.mark.parametrize("bad_component", ["params", "metrics"])
-def test_shape_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_component):
+def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_component):
     array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
     controller, comm = prepare_controller(monkeypatch)
     warnings, saved, accepted, tasks = Mock(), [], [], []
@@ -145,6 +147,109 @@ def test_shape_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend
     assert len(report_warnings) == 1
 
 
+@pytest.mark.parametrize(
+    "values, backend, dtype",
+    [
+        (float("nan"), "python", None),
+        ([1.0, np.nan], "numpy", "float64"),
+        (100.0, "numpy", "float16"),
+        ([100.0, 50.0], "numpy", "float16"),
+        (100.0, "torch", "float16"),
+        ([100.0, 50.0], "torch", "float16"),
+        ([1e307], "numpy", "float64"),
+    ],
+)
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_metric_overflow_does_not_change_saved_model_when_another_reply_has_no_metrics(
+    monkeypatch, values, backend, dtype, order
+):
+    if backend == "torch":
+        torch = pytest.importorskip("torch")
+        metric = torch.tensor(values, dtype=getattr(torch, dtype))
+    elif backend == "numpy":
+        metric = np.array(values, dtype=dtype)
+    else:
+        metric = values
+    controller, comm = prepare_controller(monkeypatch)
+    controller.model = FLModel(params={"w": np.zeros(1)})
+    controller.aggregation_weights = {}
+    monkeypatch.setattr(controller, "sample_clients", lambda _: ["site-1", "site-2"])
+    saved = []
+    monkeypatch.setattr(controller, "save_model", saved.append)
+    accepted = []
+    steps = {FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1000}
+    models = [
+        FLModel(params={"w": np.array([2.0])}, meta=steps),
+        FLModel(params={"w": np.array([100.0])}, metrics={"loss": metric}, meta=steps),
+    ]
+
+    def broadcast(task, **kwargs):
+        comm.broadcast(task, **kwargs)
+        for index in order:
+            client = Client(f"site-{index + 1}", f"token-{index + 1}")
+            task_name, task_id, task_data = comm.process_task_request(client, controller.fl_ctx)
+            result = FLModelUtils.to_shareable(models[index])
+            result.set_cookie_jar(task_data.get_cookie_jar())
+            comm.process_submission(client, task_name, task_id, result, controller.fl_ctx)
+            accepted.append(controller.fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED))
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast", broadcast)
+    controller.run()
+
+    assert accepted == [True, True]
+    assert len(saved) == 1
+    np.testing.assert_array_equal(saved[0].params["w"], [51.0])
+    assert saved[0].metrics is None
+    assert saved[0].meta["nr_aggregated"] == 2
+
+
+@pytest.mark.parametrize("dtype, backend", [("float16", "torch"), ("float16", "numpy"), ("float32", "torch")])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_fedavg_normalizes_fp16_parameter_sum_before_casting(monkeypatch, isolated_fobs, dtype, backend, order):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.fuel.utils import fobs
+
+    fobs.register(TensorDecomposer)
+    if backend == "torch":
+        values = [torch.tensor([value], dtype=getattr(torch, dtype)) for value in (0.5, 1.5)]
+    else:
+        values = [np.array([value], dtype=dtype) for value in (0.5, 1.5)]
+
+    controller, comm = prepare_controller(monkeypatch)
+    controller.model = FLModel(params={"w": values[0]})
+    controller.aggregation_weights = {}
+    monkeypatch.setattr(controller, "sample_clients", lambda _: ["site-1", "site-2"])
+    saved = []
+    accepted = []
+    monkeypatch.setattr(controller, "save_model", saved.append)
+
+    def broadcast(task, **kwargs):
+        comm.broadcast(task, **kwargs)
+        for index in order:
+            client = Client(f"site-{index + 1}", f"token-{index + 1}")
+            task_name, task_id, task_data = comm.process_task_request(client, controller.fl_ctx)
+            model = FLModel(params={"w": values[index]}, meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: 40_000})
+            result = FLModelUtils.to_shareable(model)
+            result.set_cookie_jar(task_data.get_cookie_jar())
+            result = Shareable.from_bytes(result.to_bytes())
+            comm.process_submission(client, task_name, task_id, result, controller.fl_ctx)
+            accepted.append(controller.fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED))
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast", broadcast)
+    controller.run()
+
+    assert accepted == [True, True]
+    assert len(saved) == 1
+    assert saved[0].params["w"].dtype == values[0].dtype
+    np.testing.assert_array_equal(np.asarray(saved[0].params["w"]), [1.0])
+    assert saved[0].meta["nr_aggregated"] == 2
+    stats = controller.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)
+    assert stats[AggregationStatsKey.CONTRIBUTORS] == ["site-1", "site-2"]
+
+
 @pytest.mark.parametrize("empty_results", [False, True])
 def test_no_accepted_contributions_prevents_update_and_save(monkeypatch, empty_results):
     controller, comm = prepare_controller(monkeypatch)
@@ -175,16 +280,18 @@ def test_no_accepted_contributions_prevents_update_and_save(monkeypatch, empty_r
     assert controller._site_metric_weights == {}
 
 
-def test_shape_error_after_parameter_accumulation_is_fatal(monkeypatch):
+def test_validation_error_during_commit_is_fatal(monkeypatch):
     controller, comm = prepare_controller(monkeypatch)
     update, save = Mock(), Mock()
     monkeypatch.setattr(controller, "update_model", update)
     monkeypatch.setattr(controller, "save_model", save)
 
+    @contextmanager
+    def fail_during_commit(*args, **kwargs):
+        yield Mock(side_effect=AggregationShapeError("unexpected commit error"))
+
     def broadcast(task, **kwargs):
-        monkeypatch.setattr(
-            controller._aggr_metrics_helper, "add", Mock(side_effect=AggregationShapeError("late error"))
-        )
+        monkeypatch.setattr(controller._aggr_helper, "prepare_add", fail_during_commit)
         comm.broadcast(task, **kwargs)
         for i in range(1, 4):
             client = Client(f"site-{i}", f"token-{i}")
@@ -199,7 +306,7 @@ def test_shape_error_after_parameter_accumulation_is_fatal(monkeypatch):
     monkeypatch.setattr(controller, "broadcast", broadcast)
     with pytest.raises(RuntimeError, match="refusing to update or save"):
         controller.run()
-    np.testing.assert_array_equal(controller._aggr_helper.total["w"], np.full(2, 2.0))
+    np.testing.assert_array_equal(controller._aggr_metrics_helper.total["score"], np.full(2, 2.0))
     update.assert_not_called()
     save.assert_not_called()
 

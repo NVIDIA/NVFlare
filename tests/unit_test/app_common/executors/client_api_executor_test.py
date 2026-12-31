@@ -20,6 +20,7 @@ ownership hook, and the surface-freeze contract on the frozen constructor parame
 """
 
 import inspect
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -39,12 +40,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.decomposers import common_decomposers
 from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
-from nvflare.app_common.executors.client_api_executor import (
-    ALL_EXECUTION_MODES,
-    FED_ANALYTIC_EVENT_TYPE,
-    ClientAPIExecutor,
-    ExecutionMode,
-)
+from nvflare.app_common.executors.client_api_executor import ALL_EXECUTION_MODES, ClientAPIExecutor, ExecutionMode
 from nvflare.client.config import ExchangeFormat, TransferType
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.fobs import FOBSContextKey, dots
@@ -80,6 +76,7 @@ FROZEN_CONSTRUCTOR_PARAMS = [
     "attach_timeout",
     "allow_reconnect",
     "allow_insecure_attach",
+    "auto_validate",
 ]
 
 # Minimal valid constructor kwargs per mode.
@@ -855,9 +852,8 @@ class TestBackendPlumbing:
 class TestAnalyticsOwnership:
     """fire_log_analytics is the executor-owned LOG-to-analytics conversion surface."""
 
-    def _fire(self, fire_fed_event: bool):
+    def test_fires_local_analytics_event(self):
         executor = ClientAPIExecutor(execution_mode="in_process")
-        executor.set_analytics_fire_fed_event(fire_fed_event)
         engine = Mock()
         scopes = []
         engine.fire_event.side_effect = lambda event_type, ctx: scopes.append(
@@ -866,22 +862,8 @@ class TestAnalyticsOwnership:
         fl_ctx = _make_fl_ctx(engine)
         dxo = create_analytic_dxo(tag="loss", value=0.1, data_type=AnalyticsDataType.SCALAR)
         executor.fire_log_analytics(fl_ctx, dxo)
-        return scopes
-
-    def test_default_path_fires_local_analytics_event(self):
-        # Default: local un-prefixed event; ConvertToFedEvent (added by BaseFedJob) is
-        # responsible for re-firing it as "fed.analytix_log_stats".
-        scopes = self._fire(fire_fed_event=False)
+        # Only a ConvertToFedEvent component may send the metric to the server.
         assert scopes == [(ANALYTIC_EVENT_TYPE, EventScope.LOCAL)]
-
-    def test_fed_path_fires_federation_scoped_event(self):
-        # The fed path must fire the already-"fed."-prefixed event name so it lands on the same
-        # server-side event used by Client API and Flower integrations
-        # ("fed.analytix_log_stats"); firing the un-prefixed name federation-scoped would miss every
-        # consumer listening on "fed.analytix_log_stats".
-        assert FED_ANALYTIC_EVENT_TYPE == "fed.analytix_log_stats"
-        scopes = self._fire(fire_fed_event=True)
-        assert scopes == [(FED_ANALYTIC_EVENT_TYPE, EventScope.FEDERATION)]
 
 
 class TestSurfaceFreeze:
@@ -917,7 +899,7 @@ class TestSurfaceFreeze:
             "submit_model_task_name": AppConstants.TASK_SUBMIT_MODEL,
             "train_with_evaluation": False,
             "params_exchange_format": ExchangeFormat.RAW,
-            "server_expected_format": ExchangeFormat.NUMPY,
+            "server_expected_format": None,
             "params_transfer_type": TransferType.FULL,
             "memory_gc_rounds": 0,
             "cuda_empty_cache": False,
@@ -925,6 +907,7 @@ class TestSurfaceFreeze:
             "attach_timeout": None,
             "allow_reconnect": False,
             "allow_insecure_attach": False,
+            "auto_validate": False,
         }
         actual_defaults = {name: p.default for name, p in sig.parameters.items() if name != "self"}
         actual_defaults.pop("execution_mode")
@@ -936,3 +919,45 @@ class TestSurfaceFreeze:
 
     def test_execution_mode_values_are_frozen(self):
         assert ALL_EXECUTION_MODES == ("in_process", "external_process", "attach")
+
+
+@pytest.mark.parametrize(
+    "task_name,returned,expected",
+    [("validate", None, 2), ("validate", 1, 1), ("validate", 2, 2), ("train", None, 2), ("train", 1, 2)],
+)
+def test_result_round_preserves_only_explicit_evaluation_rounds(task_name, returned, expected):
+    from nvflare.apis.shareable import Shareable
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
+
+    request, result = Shareable(), Shareable()
+    request.set_header(AppConstants.CURRENT_ROUND, 2)
+    if returned is not None:
+        result.set_header(AppConstants.CURRENT_ROUND, returned)
+    context = SimpleNamespace(evaluate_task_name="validate")
+    ClientAPIBackendContext.set_result_round(context, task_name, request, result)
+    assert result.get_header(AppConstants.CURRENT_ROUND) == expected
+
+
+@pytest.mark.parametrize("evaluate,returned,expected", [(True, None, 2), (True, 1, 1), (False, 1, 2)])
+def test_task_lifetime_adapter_preserves_only_explicit_evaluation_rounds(evaluate, returned, expected):
+    from nvflare.apis.shareable import Shareable
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.client.in_process.adapters import TaskInProcessAdapter
+
+    published = []
+
+    def publish(shareable):
+        published.append(shareable)
+        return "reference"
+
+    adapter = TaskInProcessAdapter(on_result=publish)
+    api = SimpleNamespace(is_evaluate=lambda: evaluate, _set_received_shareable=lambda shareable: None)
+    adapter.bind(api, None, None)
+    request, result = Shareable(), Shareable()
+    request.set_header(AppConstants.CURRENT_ROUND, 2)
+    if returned is not None:
+        result.set_header(AppConstants.CURRENT_ROUND, returned)
+    adapter.stage_input(request)
+    adapter.publish_result(result)
+    assert published[0].get_header(AppConstants.CURRENT_ROUND) == expected

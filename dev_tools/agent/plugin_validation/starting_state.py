@@ -118,8 +118,6 @@ def project(case_id, files, assets):
             return _assets(assets, "campaign/common") | _assets(assets, f"campaign/{REPORT[case_id]}")
         if case_id in CONTINUE:
             return _continuation(case_id, files, assets)
-        if case_id == RERUN:
-            return _assets(assets, "rerun")
     except KeyError as exc:
         raise ValueError(f"Missing starting input for {case_id}: {exc}") from exc
     return None

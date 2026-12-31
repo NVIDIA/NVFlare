@@ -16,13 +16,22 @@ import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from nvflare.apis.dxo import DXO, DataKind, from_shareable
+from nvflare.apis.filter import ContentBlockedException
+from nvflare.apis.fl_constant import FilterKey, FLContextKey
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.utils.task_utils import apply_filters
+from nvflare.apis.workspace import Workspace
 from nvflare.app_common.default_component_policy import DEFAULT_CLASS_ALLOW_LIST
 from nvflare.lighter.constants import CtxKey
 from nvflare.lighter.ctx import ProvisionContext
 from nvflare.lighter.entity import Participant, Project
 from nvflare.lighter.impl.static_file import StaticFileBuilder, _modify_fed_admin_config
+from nvflare.private.fed.app.fl_conf import create_privacy_manager
+from nvflare.private.privacy_manager import Scope
 
 
 class _FakeCtx:
@@ -288,6 +297,32 @@ class TestStaticFileBuilder:
 
         assert config["client"]["auth_identity"] == "custom-site-cn"
         assert config["client"]["auth_identity_map"] == {"site-2": "custom-site-2-cn"}
+
+    def test_sample_privacy_excludes_batchnorm_counters_before_filtering(self, tmp_path):
+        (tmp_path / "startup").mkdir()
+        (tmp_path / "local").mkdir()
+        (tmp_path / "local" / "privacy.json").write_text(_load_master_template()["sample_privacy"])
+        manager = create_privacy_manager(Workspace(str(tmp_path)), names_only=False)
+        ctx = FLContext()
+        ctx.set_prop(FLContextKey.SCOPE_OBJECT, manager.get_scope("public"), private=True, sticky=False)
+
+        def filter_result(data):
+            update = DXO(DataKind.WEIGHTS, data).to_shareable()
+            return from_shareable(
+                apply_filters(Scope.TASK_RESULT_FILTERS_NAME, update, ctx, {}, "train", FilterKey.OUT)
+            )
+
+        result = filter_result(
+            {
+                "num_batches_tracked": np.array(7),
+                "layer.bn.num_batches_tracked": np.array(8),
+                "weight": np.array([0.001, -0.01, 0.2]),
+            }
+        )
+        assert set(result.data) == {"weight"}
+        np.testing.assert_allclose(result.data["weight"], [0.0, -0.01, 0.02])
+        with pytest.raises(ContentBlockedException, match=r"flag.*local/privacy\.json"):
+            filter_result({"weight": np.array([1.0]), "flag": np.array(True)})
 
     def test_master_template_moves_user_config_runtime_workspace(self):
         """CC startup kits live in plaintext /user_config, so runtime artifacts must not default there."""

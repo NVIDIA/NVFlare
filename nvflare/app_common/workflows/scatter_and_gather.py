@@ -16,6 +16,7 @@ from threading import RLock
 
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskCompletionStatus, TaskOperatorKey
+from nvflare.apis.dxo import MetaKey
 from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
@@ -23,12 +24,13 @@ from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
-from nvflare.app_common.abstract.model import ModelLearnable, make_model_learnable
+from nvflare.app_common.abstract.model import ModelLearnable, ModelLearnableKey, make_model_learnable
 from nvflare.app_common.abstract.shareable_generator import ShareableGenerator
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.utils.error_handling_utils import get_error_handling_message, should_ignore_result_error
 from nvflare.app_common.utils.tensor_disk_offload_context import cleanup_tensor_disk_offload, setup_tensor_disk_offload
+from nvflare.app_common.workflows.final_model_evaluation import broadcast_final_model, validate_final_evaluation_options
 from nvflare.fuel.utils.memory_utils import cleanup_memory
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
 from nvflare.security.logging import secure_format_exception
@@ -61,6 +63,8 @@ class ScatterAndGather(Controller):
         snapshot_every_n_rounds: int = 1,
         memory_gc_rounds: int = 1,
         enable_tensor_disk_offload: bool = False,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         """The controller for ScatterAndGather Workflow.
 
@@ -100,6 +104,9 @@ class ScatterAndGather(Controller):
             enable_tensor_disk_offload (bool, optional): Download tensors to disk during FOBS streaming
                 instead of deserializing into memory. Reduces peak server memory during aggregation when
                 client updates remain as PyTorch tensors. Defaults to False.
+            evaluate_final_model: Ask the last training targets to score the final global weights. Defaults to False.
+                Clients must handle validation tasks and return metrics only.
+            final_evaluation_timeout: Positive timeout in seconds for final validation. Defaults to 6000.
 
         Raises:
             TypeError: when any of input arguments does not have correct type
@@ -153,6 +160,9 @@ class ScatterAndGather(Controller):
         self._snapshot_every_n_rounds = snapshot_every_n_rounds
         self._memory_gc_rounds = memory_gc_rounds
         self.enable_tensor_disk_offload = enable_tensor_disk_offload
+        validate_final_evaluation_options(evaluate_final_model, final_evaluation_timeout)
+        self.evaluate_final_model = evaluate_final_model
+        self.final_evaluation_timeout = final_evaluation_timeout
         self.ignore_result_error = ignore_result_error
         self.allow_empty_global_weights = allow_empty_global_weights
 
@@ -258,6 +268,7 @@ class ScatterAndGather(Controller):
             fl_ctx.set_prop(AppConstants.NUM_ROUNDS, self._num_rounds, private=True, sticky=False)
             self.fire_event(AppEventType.TRAINING_STARTED, fl_ctx)
 
+            has_update = False
             if self._current_round is None:
                 self._current_round = self._start_round
             while self._current_round < self._start_round + self._num_rounds:
@@ -329,6 +340,7 @@ class ScatterAndGather(Controller):
                     self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
                     self._global_weights = self.shareable_gen.shareable_to_learnable(aggr_result, fl_ctx)
                     fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
+                    has_update = True
                     fl_ctx.sync_sticky()
                     self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
                 else:
@@ -367,6 +379,10 @@ class ScatterAndGather(Controller):
                 # Memory cleanup at end of round (if configured)
                 self._maybe_cleanup_memory()
 
+            if self.evaluate_final_model and has_update and not self._check_abort_signal(fl_ctx, abort_signal):
+                # WFCommServer records the actual targets at scheduling time, before any client loss.
+                self._evaluate_final_model(train_task.targets, fl_ctx, abort_signal)
+
             self._phase = AppConstants.PHASE_FINISHED
             self.log_info(fl_ctx, "Finished ScatterAndGather Training.")
         except Exception as e:
@@ -376,6 +392,35 @@ class ScatterAndGather(Controller):
         finally:
             self._close_round()
             cleanup_tensor_disk_offload(engine=getattr(self, "_engine", None), context=disk_offload_context)
+
+    def _evaluate_final_model(self, targets, fl_ctx: FLContext, abort_signal: Signal):
+        if not targets:
+            self.log_warning(fl_ctx, "Final model evaluation skipped because the last training task has no targets.")
+            return
+
+        model = self._global_weights
+        if isinstance(model, ModelLearnable):
+            # Keep metadata required by the configured filters, excluding training scores.
+            meta = dict(model[ModelLearnableKey.META] or {})
+            meta.pop(MetaKey.INITIAL_METRICS, None)
+            meta.pop(AppConstants.PROGRESS_METRICS, None)
+            # HE serializes weight entries in place. Isolate those replacements while
+            # keeping the same representation for the validation and best-save events.
+            weights = model[ModelLearnableKey.WEIGHTS]
+            model = make_model_learnable(weights.copy() if isinstance(weights, dict) else weights, meta)
+
+        self._phase = AppConstants.PHASE_MODEL_VALIDATION
+        fl_ctx.set_prop(AppConstants.PHASE, self._phase, private=True, sticky=False)
+        fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, model, private=True, sticky=True)
+        try:
+            data = self.shareable_gen.learnable_to_shareable(model, fl_ctx)
+            data.set_header(AppConstants.NUM_ROUNDS, self._num_rounds)
+            # The loop already incremented _current_round after the final training update.
+            broadcast_final_model(self, data, targets, self._current_round, fl_ctx, abort_signal)
+        finally:
+            fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
+            self._phase = AppConstants.PHASE_FINISHED
+            fl_ctx.set_prop(AppConstants.PHASE, self._phase, private=True, sticky=False)
 
     def _open_round(self):
         with self._train_result_lock:

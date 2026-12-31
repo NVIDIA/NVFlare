@@ -127,7 +127,8 @@ class FlowerJob(FedJob):
         if flower_content:
             self.to_server(obj=flower_content)
 
-        self.to_clients(MetricRelay(), "metric_relay")
+        # Metrics stay local unless experiment tracking adds a ConvertToFedEvent component.
+        self.to_clients(MetricRelay(fed_event=False), "metric_relay")
         executor = FlowerExecutor(
             per_msg_timeout=per_msg_timeout,
             tx_timeout=tx_timeout,

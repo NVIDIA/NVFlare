@@ -23,7 +23,6 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _MIGRATED_RECIPE_EXAMPLES = (
     "examples/advanced/experiment-tracking/mlflow/hello-lightning-mlflow/job.py",
-    "examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow-client/job.py",
     "examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/job.py",
     "examples/advanced/experiment-tracking/wandb/job.py",
     "examples/advanced/gnn/finance/job.py",

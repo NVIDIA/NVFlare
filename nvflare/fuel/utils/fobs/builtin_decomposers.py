@@ -34,6 +34,7 @@ BUILTIN_DECOMPOSERS: set[str] = {
     "nvflare.app_common.statistics.statisitcs_objects_decomposer.HistogramTypeDecomposer",
     "nvflare.app_common.statistics.statisitcs_objects_decomposer.StatisticConfigDecomposer",
     "nvflare.app_opt.he.decomposers.CKKSVectorDecomposer",
+    "nvflare.app_opt.pt.decomposers.TensorDecomposer",
     "nvflare.fuel.utils.fobs.decomposer.DataClassDecomposer",
     "nvflare.fuel.utils.fobs.decomposer.DictDecomposer",
     "nvflare.fuel.utils.fobs.decomposer.EnumTypeDecomposer",
@@ -89,6 +90,9 @@ BUILTIN_TYPES: set[str] = {
     # for HE payloads when CKKSVectorDecomposer has not been explicitly re-registered.
     # If tenseal is not installed, fobs.unpack() will still fail at load_class() with ImportError.
     "tenseal.CKKSVector",
+    # --- Optional PyTorch type handled by TensorDecomposer (safetensors, no pickle) ---
+    # A receiver can get tensors without declaring a tensor exchange format.
+    "torch.Tensor",
     # --- Enum types auto-registered when core FL objects are serialized ---
     # DataKind is embedded in every DXO (str,Enum — triggers auto-registration)
     "nvflare.apis.dxo.DataKind",

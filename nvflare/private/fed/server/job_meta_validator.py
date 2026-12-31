@@ -27,7 +27,7 @@ from nvflare.apis.job_meta_validator_spec import JobMetaValidatorSpec
 from nvflare.apis.utils.format_check import check_job_app_name, check_job_id
 from nvflare.app_opt.flower.defs import Constant as FlowerConstant
 from nvflare.fuel.utils.config_service import ConfigService
-from nvflare.fuel.utils.zip_utils import normpath_for_zip
+from nvflare.fuel.utils.zip_utils import validate_canonical_zip_paths
 from nvflare.job_config.task_execution import get_client_execution_lifetime
 from nvflare.private.fed.utils.fed_utils import extract_participants
 from nvflare.security.logging import secure_format_exception
@@ -52,6 +52,7 @@ class JobMetaValidator(JobMetaValidatorSpec):
     """Job validator"""
 
     def _validate_zf(self, job_name, zf):
+        validate_canonical_zip_paths(zf)
         meta = self._validate_meta(job_name, zf)
         site_list = self._validate_deploy_map(job_name, meta)
         self._validate_app(job_name, meta, zf)
@@ -203,11 +204,8 @@ class JobMetaValidator(JobMetaValidatorSpec):
 
         # BYOC is derived from the submitted app contents, not trusted from user-provided meta.
         # ZIP members can imply a directory even when it has no separate entry.
-        custom_folders = tuple(f"{job_name}/{app}{CUSTOM_FOLDER}" for app in deploy_map)
-        has_byoc = any(
-            (normpath_for_zip(entry.filename) + ("/" if entry.is_dir() else "")).startswith(custom_folders)
-            for entry in zip_file.infolist()
-        )
+        custom_folders = tuple(f"{job_name}/{app}{CUSTOM_FOLDER}".casefold() for app in deploy_map)
+        has_byoc = any(entry.filename.casefold().startswith(custom_folders) for entry in zip_file.infolist())
         if has_byoc:
             meta[AppValidationKey.BYOC] = True
         else:
@@ -222,8 +220,15 @@ class JobMetaValidator(JobMetaValidatorSpec):
     def _load_config(zip_file: ZipFile, zip_folder: str, init_config_path: str) -> Optional[dict]:
         basename = os.path.basename(init_config_path).split(".", 1)[0]
         for ext in ConfigService.CONFIG_EXTENSIONS:
-            config_path = f"{zip_folder}{basename}{ext}"
-            if config_path in zip_file.namelist():
+            filename = f"{basename}{ext}"
+            config_path = f"{zip_folder}{filename}"
+            if not JobMetaValidator._entry_exists(zip_file, config_path):
+                if init_config_path != JobConstants.SERVER_JOB_CONFIG:
+                    continue
+                # Comparing directory components matches ConfigService's root-first, sorted depth-first walk.
+                matches = (n for n in zip_file.namelist() if n.startswith(zip_folder) and n.endswith(f"/{filename}"))
+                config_path = min(matches, key=lambda name: name.split("/")[:-1], default=None)
+            if config_path:
                 return json.loads(zip_file.read(config_path).decode())
         return None
 

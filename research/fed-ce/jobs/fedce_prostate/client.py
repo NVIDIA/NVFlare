@@ -166,6 +166,13 @@ def _model_difference(trained_state, initial_state):
     return difference
 
 
+def _historical_minus_score(minus_scores, current_round):
+    # Round zero initializes the original FedCE average but is not a validation measurement.
+    if current_round > 0 and not any(rnd > 0 for rnd in minus_scores):
+        return None
+    return 1.0 - float(np.mean(list(minus_scores.values())))
+
+
 def _restore_state(checkpoint, optimizer, *, job_id, client_name, current_round):
     if checkpoint["input"] is None:
         if current_round != 0:
@@ -253,19 +260,25 @@ def main(args):
         global_dice = _validate(model, valid_loader, device, post_transform)
         writer.add_scalar("val_metric_global_model", global_dice, global_step=current_round)
 
+        aggregation_weight = PTFedCEHelper.get_aggregation_weight(input_model, client_name)
         contribution_weight = PTFedCEHelper.get_contribution_weight(input_model, client_name)
+        minus_dice = None
         if current_round == 0:
             minus_scores[current_round] = 0.0
-            minus_dice = None
-        else:
+        elif 0.0 < aggregation_weight < 1.0:
             if previous_local_state is None:
                 raise RuntimeError("FedCE previous local state is unavailable after round 0")
-            minus_model = PTFedCEHelper.make_minus_model(model, previous_local_state, contribution_weight)
+            minus_model = PTFedCEHelper.make_minus_model(model, previous_local_state, aggregation_weight)
             minus_dice = _validate(minus_model, valid_loader, device, post_transform)
             writer.add_scalar("val_metric_minus_model", minus_dice, global_step=current_round)
             minus_scores[current_round] = minus_dice
             del minus_model
-        writer.add_scalar("FedCE_Coef", contribution_weight, global_step=current_round)
+        else:
+            # No previous update from this client, or no other contributor to validate against.
+            contribution_weight = None
+        if contribution_weight is not None:
+            writer.add_scalar("FedCE_Coef", contribution_weight, global_step=current_round)
+        writer.add_scalar("Aggregation_Weight", aggregation_weight, global_step=current_round)
 
         _train(
             model=model,
@@ -280,11 +293,12 @@ def main(args):
         trained_state = model.state_dict()
         model_diff = _model_difference(trained_state, initial_state)
         previous_local_state = {name: value.detach().cpu().clone() for name, value in trained_state.items()}
-        historical_minus_score = 1.0 - float(np.mean([minus_scores[i] for i in range(current_round + 1)]))
+        historical_minus_score = _historical_minus_score(minus_scores, current_round)
 
         result = FLModel(
             params=model_diff,
             params_type=ParamsType.DIFF,
+            current_round=current_round,
             metrics={"dice": global_dice},
             meta={"NUM_STEPS_CURRENT_ROUND": args.local_epochs * len(train_loader)},
         )
@@ -295,6 +309,7 @@ def main(args):
             "global_dice": global_dice,
             "minus_dice": minus_dice,
             "contribution_weight": contribution_weight,
+            "aggregation_weight": aggregation_weight,
             "historical_minus_score": historical_minus_score,
         }
         print(f"FEDCE_METRIC {json.dumps(record, sort_keys=True)}", flush=True)

@@ -952,6 +952,7 @@ class CellClientAPI(APISpec):
                 self._task_exchange.get(ConfigKey.EXCHANGE_FORMAT, ExchangeFormat.RAW),
                 self._params_conversion_state,
                 self.logger,
+                from_server=True,
             )
         except Exception as e:
             self._forget_reserved_task(task_id, attempt_id)

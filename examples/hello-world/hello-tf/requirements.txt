@@ -1,2 +1,3 @@
+nvflare>=2.8.0
 tensorflow[and-cuda]
 tensorboard

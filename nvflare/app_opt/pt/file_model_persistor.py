@@ -48,7 +48,7 @@ class PTFileModelPersistor(ModelPersistor):
         source_ckpt_file_full_name: Optional[str] = None,
         filter_id: Optional[str] = None,
         load_weights_only: bool = True,
-        allow_numpy_conversion: bool = True,
+        allow_numpy_conversion: bool = False,
         load_device: Optional[str] = None,
     ):
         """Persist pytorch-based model to/from file system.
@@ -108,11 +108,13 @@ class PTFileModelPersistor(ModelPersistor):
             load_weights_only: Indicates whether torch's unpickler should be restricted to loading only tensors, primitive types, dictionaries
                 and any types added via :func:`torch.serialization.add_safe_globals`. Defaults to True (safe mode). Set to False
                 for legacy checkpoints that require full unpickling (pre-PyTorch 2.6 behavior).
-            allow_numpy_conversion (bool): If set to True, enables conversion between PyTorch tensors and NumPy arrays.
-                PyTorch tensors will be converted to NumPy arrays during 'load_model',
-                and NumPy arrays will be converted to PyTorch tensors during 'save_model'. Defaults to True.
+            allow_numpy_conversion (bool): If True, converts PyTorch tensors to NumPy arrays during
+                'load_model'. Defaults to False, preserving PyTorch tensors without implicit NumPy conversion.
+                Ordinary NumPy weights are always saved as tensors for safe checkpoint loading;
+                filter-processed weights remain unchanged.
             load_device: Optional torch device for loading the initial checkpoint. Defaults to None, which loads on
-                cuda:0 when CUDA is available, otherwise cpu.
+                cuda:0 when CUDA is available, otherwise cpu. Ordinary model weights are returned
+                on CPU to match the device of incoming updates.
         Raises:
             ValueError: when source_ckpt_file_full_name does not exist
         """
@@ -139,6 +141,11 @@ class PTFileModelPersistor(ModelPersistor):
         # Note: We don't validate existence here because the checkpoint path may be
         # a server-side path that doesn't exist on the job submission machine.
         # Existence is validated at runtime in load_model() when the job executes.
+
+    @property
+    def allow_numpy_conversion(self) -> bool:
+        """Return whether NumPy conversion was requested; tensors are preserved by default."""
+        return self._allow_numpy_conversion
 
     def _initialize(self, fl_ctx: FLContext):
         app_root = fl_ctx.get_prop(FLContextKey.APP_ROOT)
@@ -327,7 +334,9 @@ class PTFileModelPersistor(ModelPersistor):
             self.default_train_conf = {"train": {"model": type(self.model).__name__}}
 
         self.persistence_manager = PTModelPersistenceFormatManager(
-            data, default_train_conf=self.default_train_conf, allow_numpy_conversion=self._allow_numpy_conversion
+            data,
+            default_train_conf=self.default_train_conf,
+            allow_numpy_conversion=self._allow_numpy_conversion,
         )
         return self.persistence_manager.to_model_learnable(self.exclude_vars)
 
@@ -412,6 +421,11 @@ class PTFileModelPersistor(ModelPersistor):
         self._get_persistence_manager(fl_ctx).update(ml)
         self.save_model_file(self._ckpt_save_path)
 
+    def save_model_history(self, model: ModelLearnable, fl_ctx: FLContext):
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        self.save_model_file(model_history_path(self._ckpt_save_path, fl_ctx))
+
     def get_model(self, model_file: str, fl_ctx: FLContext) -> ModelLearnable:
         inventory = self.get_model_inventory(fl_ctx)
         if not inventory:
@@ -432,7 +446,9 @@ class PTFileModelPersistor(ModelPersistor):
                 self, "file_read", torch.load, location, map_location=device, weights_only=self.load_weights_only
             )
             persistence_manager = PTModelPersistenceFormatManager(
-                data, default_train_conf=self.default_train_conf, allow_numpy_conversion=self._allow_numpy_conversion
+                data,
+                default_train_conf=self.default_train_conf,
+                allow_numpy_conversion=self._allow_numpy_conversion,
             )
             return persistence_manager.to_model_learnable(self.exclude_vars)
         except Exception:

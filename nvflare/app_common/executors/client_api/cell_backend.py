@@ -139,7 +139,6 @@ class CellBackendBase(ClientAPIBackendSpec):
 
         self._register_common_protocol_cbs()
         register_framework_decomposers(context.params_exchange_format, context.server_expected_format, self.logger)
-        context.executor.set_analytics_fire_fed_event(True)
 
     def _get_site_auth_value(self, key: str) -> str:
         value = get_scope_property(scope_name=self._site_name, key=key)
@@ -396,6 +395,7 @@ class CellBackendBase(ClientAPIBackendSpec):
         context = self._context
         return {
             ConfigKey.TRAIN_WITH_EVAL: context.train_with_evaluation,
+            ConfigKey.AUTO_VALIDATE: context.auto_validate,
             # Keep bootstrap/session control payloads independent of Python enum
             # registration. JSON happened to serialize these str enums as their
             # values in launched mode, but FOBS preserves their Python type and

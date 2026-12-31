@@ -18,6 +18,7 @@ from pydantic import BaseModel, conint
 
 from nvflare import FedJob
 from nvflare.app_common.shareablegenerators import FullModelShareableGenerator
+from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
 from nvflare.app_common.widgets.metrics_artifact_writer import MetricsArtifactWriter
 from nvflare.app_common.workflows.cyclic_ctl import CyclicController
 from nvflare.client.config import ExchangeFormat, TransferType
@@ -65,6 +66,8 @@ class CyclicRecipe(Recipe):
     - FedJob: Orchestrates the overall federated learning job configuration
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name identifier for the federated learning job. Defaults to "cyclic".
         model: Starting model object to begin training. Can be:
             - Model instance (nn.Module, tf.keras.Model, np.ndarray, etc.)
@@ -75,6 +78,9 @@ class CyclicRecipe(Recipe):
             - Absolute path: treated as a server-side path, used as-is at runtime.
         num_rounds: Number of complete training rounds to execute. Defaults to 2.
         min_clients: Minimum number of clients required to participate. Must be >= 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the client training script to execute.
         train_args: Additional command-line arguments to pass to the training script.
             Written in clear text into the generated job config, so it must never contain
@@ -137,6 +143,10 @@ class CyclicRecipe(Recipe):
         shutdown_timeout: float = 0.0,
         server_config_overrides: Optional[Dict[str, Any]] = None,
         client_config_overrides: Optional[Dict[str, Any]] = None,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _CyclicValidator(
@@ -222,6 +232,8 @@ class CyclicRecipe(Recipe):
                 "shareable_generator_id": "shareable_generator",
                 "task_name": "train",
                 "memory_gc_rounds": self.server_memory_gc_rounds,
+                "evaluate_final_model": evaluate_final_model,
+                "final_evaluation_timeout": final_evaluation_timeout,
             },
             self.server_config_overrides,
             "server_config_overrides",
@@ -229,6 +241,8 @@ class CyclicRecipe(Recipe):
         check_non_negative_int("task_assignment_timeout", server_config.get("task_assignment_timeout"))
         controller = CyclicController(**server_config)
         job.to(controller, "server")
+        if controller.evaluate_final_model:
+            job.to_server(IntimeModelSelector(key_metric="accuracy"), id="model_selector")
         job.to_server(MetricsArtifactWriter(), id="metrics_artifact_writer")
 
         shareable_generator = FullModelShareableGenerator()
@@ -254,7 +268,7 @@ class CyclicRecipe(Recipe):
         executor = ScriptRunner(**client_config)
         job.to_clients(executor)
 
-        super().__init__(job)
+        super().__init__(job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
 
     def _setup_model_and_persistor(self, job) -> str:
         """Setup model wrapper persistor.

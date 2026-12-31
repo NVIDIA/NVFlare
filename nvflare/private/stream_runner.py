@@ -19,10 +19,11 @@ from threading import Lock, RLock
 from typing import Any, List, Tuple
 
 from nvflare.apis.fl_component import FLComponent
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, ObjectProducer, StreamContext, StreamContextKey
+from nvflare.app_common.logging.constants import LIVE_LOG_TOPIC, Channels
 from nvflare.app_common.streamers.streamer_base import KEY_DATA
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.cellnet.registry import Registry
@@ -49,6 +50,14 @@ class HeaderKey:
     END_RESULT = PREFIX + "END_RESULT"
 
 
+def _log_stream_owner(fl_ctx: FLContext):
+    client = fl_ctx.get_prop(FLContextKey.CLIENT_NAME)
+    origin = fl_ctx.get_prop(InternalFLContextKey.AUX_MESSAGE_ORIGIN)
+    if isinstance(client, str) and client and isinstance(origin, str) and origin:
+        return client, origin
+    return None
+
+
 class _ConsumerInfo:
     def __init__(
         self,
@@ -60,6 +69,7 @@ class _ConsumerInfo:
         consumed_cb,
         cb_kwargs,
         upload_owner=None,
+        log_owner=None,
         tx_id=None,
     ):
         self.logger = logger
@@ -70,6 +80,7 @@ class _ConsumerInfo:
         self.stream_done_cb = stream_done_cb
         self.cb_kwargs = cb_kwargs
         self.upload_owner = upload_owner
+        self.log_owner = log_owner
         self.tx_id = tx_id
         self._processing = RLock() if upload_owner else nullcontext()
         self._closed = False
@@ -78,10 +89,10 @@ class _ConsumerInfo:
         self.last_msg_end_time = None
 
     def is_owned_by(self, fl_ctx: FLContext) -> bool:
-        if not self.upload_owner:
-            return True
-        owner = fl_ctx.get_prop(InternalFLContextKey.ADMIN_UPLOAD_OWNER)
-        return owner is not None and owner[0] is self.upload_owner[0] and owner[1] is self.upload_owner[1]
+        if self.upload_owner:
+            owner = fl_ctx.get_prop(InternalFLContextKey.ADMIN_UPLOAD_OWNER)
+            return owner is not None and owner[0] is self.upload_owner[0] and owner[1] is self.upload_owner[1]
+        return self.log_owner is None or self.log_owner == _log_stream_owner(fl_ctx)
 
     def process(
         self,
@@ -227,10 +238,16 @@ class ObjectStreamer(FLComponent):
     def debug(self, req: Shareable, msg: str):
         self.logger.debug(self._log_msg(req, msg))
 
-    def _end_tx(self, tx_id: str, rc: str, fl_ctx: FLContext, *, expected=None):
+    def _end_tx(self, tx_id: str, rc: str, fl_ctx: FLContext, *, expected=None, receiver_stream_ctx=None):
         with self.tx_lock:
             info = self.tx_table.get(tx_id)
-            if not info or (expected is not None and info is not expected) or not info.is_owned_by(fl_ctx):
+            if not info or (expected is not None and info is not expected):
+                return None
+            if receiver_stream_ctx is not None:
+                # A local receiver may retire its own stream after idle timeout or replacement.
+                if info.stream_ctx is not receiver_stream_ctx:
+                    return None
+            elif not info.is_owned_by(fl_ctx):
                 return None
             self.tx_table.pop(tx_id)
         return info.stream_done(rc, fl_ctx)
@@ -310,6 +327,12 @@ class ObjectStreamer(FLComponent):
                     self.error(request, f"sequence error: expect 0 but got {seq}")
                     return make_reply(ReturnCode.BAD_REQUEST_DATA)
 
+                log_owner = None
+                if channel == Channels.LOG_STREAMING_CHANNEL and topic == LIVE_LOG_TOPIC:
+                    log_owner = _log_stream_owner(fl_ctx)
+                    if log_owner is None:
+                        return make_reply(CellReturnCode.UNAUTHENTICATED)
+
                 try:
                     stream_ctx = request.get_header(HeaderKey.CTX)
                     if not stream_ctx:
@@ -318,7 +341,9 @@ class ObjectStreamer(FLComponent):
 
                     # Receiver-side consumers can use this hook to end only their own
                     # stream session asynchronously (for example on idle timeout).
-                    stream_ctx[StreamContextKey.END_STREAM] = lambda rc, end_fl_ctx: self._end_tx(tx_id, rc, end_fl_ctx)
+                    stream_ctx[StreamContextKey.END_STREAM] = lambda rc, end_fl_ctx: self._end_tx(
+                        tx_id, rc, end_fl_ctx, receiver_stream_ctx=stream_ctx
+                    )
 
                     consumer = factory.get_consumer(stream_ctx, fl_ctx)
                     if not consumer:
@@ -342,6 +367,7 @@ class ObjectStreamer(FLComponent):
                         stream_done_cb=stream_done_cb,
                         cb_kwargs=cb_kwargs,
                         upload_owner=upload_owner,
+                        log_owner=log_owner,
                         tx_id=tx_id,
                     )
                     if upload_owner:

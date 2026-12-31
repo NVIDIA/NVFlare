@@ -19,6 +19,7 @@ import numpy as np
 from pandas.api.types import is_bool_dtype, is_datetime64_any_dtype, is_float_dtype, is_integer_dtype
 
 from nvflare.app_common.abstract.statistics_spec import Bin, BinRange, DataType
+from nvflare.app_common.statistics.statistics_config_utils import get_histogram_edges, validate_histogram_edges
 
 
 class NpEncoder(json.JSONEncoder):
@@ -51,14 +52,18 @@ def dtype_to_data_type(dtype) -> DataType:
         return DataType.STRING
 
 
-def get_std_histogram_buckets(nums: np.ndarray, num_bins: int = 10, br: Optional[BinRange] = None):
+def get_std_histogram_buckets(
+    nums: np.ndarray, num_bins: int = 10, br: Optional[BinRange] = None, *, bin_edges: Optional[np.ndarray] = None
+):
+    """Count on the executor's grid, or derive it from the range for direct callers."""
+    if bin_edges is not None:
+        bin_edges = validate_histogram_edges(bin_edges, num_bins)
+        if br is None:
+            br = BinRange(bin_edges[0], bin_edges[-1])
     num_posinf = len(nums[np.isposinf(nums)])
     num_neginf = len(nums[np.isneginf(nums)])
     if br:
-        # Derive the common grid from the shared range, not each site's sample dtype.
-        buckets = np.histogram_bin_edges(
-            np.empty(0, dtype=np.float64), bins=num_bins, range=(br.min_value, br.max_value)
-        )
+        buckets = bin_edges if bin_edges is not None else get_histogram_edges(num_bins, br)
         equal_width = nums.dtype == np.dtype(np.float64) and isinstance(num_bins, (int, np.integer))
         if equal_width:
             low, high = float(br.min_value), float(br.max_value)

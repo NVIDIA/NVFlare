@@ -23,18 +23,27 @@ from .fedavg import FedAvgRecipe
 class FedCERecipe(FedAvgRecipe):
     """PyTorch recipe for federated training via contribution estimation (FedCE).
 
-    FedCE uses FedAvg's single-global-model lifecycle, but replaces ordinary
-    sample-count aggregation with contribution-aware aggregation. Client scripts
-    must return weight differences and set ``fedce_minus_val`` in the
-    outgoing ``FLModel.meta``. Starting in round 1, the received global model
-    metadata contains ``fedce_coef`` for constructing the local
-    leave-one-out model.
+    By default, FedCE uses the estimated contributions to weight model updates
+    and metrics. Set ``estimate_only=True`` to measure contributions during
+    standard FedAvg training, weighted by the clients' optimizer step counts.
+    In both modes, ``fedce_mode`` controls how the two scoring signals combine.
+
+    Client scripts must return weight differences and set ``fedce_minus_val``
+    in the outgoing ``FLModel.meta``. Use ``PTFedCEHelper.get_aggregation_weight``
+    to read the client's share of the last update. For shares strictly between
+    zero and one, reconstruct the leave-one-out model with that share and
+    report the estimate from ``get_contribution_weight``.
 
     This recipe intentionally requires PyTorch exchange format and DIFF transfer.
     It is a dedicated algorithm rather than a passive FedAvg option.
     FedCE requires at least two clients and assumes that the same clients
     participate in every round. If participation changes, the aggregator logs
-    a warning and carries prior contribution weights forward.
+    a warning. Only the default mode retains estimates for absent clients.
+
+    With Lightning step sync, ``auto_validate=True`` scores each incoming model with
+    ``compute_metrics(batch)`` and answers validation requests. With ``validation_step()``
+    alone, it handles standalone requests only. This defaults to False. Set
+    ``evaluate_final_model=True`` separately to request a final score.
 
     Client scripts using task lifetime must save and restore their previous local
     model, minus-model score history, and training state through the native task
@@ -53,6 +62,7 @@ class FedCERecipe(FedAvgRecipe):
         train_script: str,
         train_args: Union[str, list[str]] = "",
         fedce_mode: str = "plus",
+        estimate_only: bool = False,
         trainable_param_names: Optional[List[str]] = None,
         launch_external_process: bool = False,
         command: Union[str, list[str]] = "python3 -u",
@@ -70,6 +80,11 @@ class FedCERecipe(FedAvgRecipe):
         enable_tensor_disk_offload: bool = False,
         client_memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         if not isinstance(min_clients, int):
             raise TypeError(f"min_clients must be int, got {type(min_clients).__name__}")
@@ -97,10 +112,12 @@ class FedCERecipe(FedAvgRecipe):
             raise ValueError("FedCE requires at least one trainable parameter")
 
         self.fedce_mode = fedce_mode
+        self.estimate_only = estimate_only
         self.trainable_param_names = list(trainable_param_names)
         self.fedce_aggregator = FedCEModelAggregator(
             mode=fedce_mode,
             trainable_param_names=self.trainable_param_names,
+            estimate_only=estimate_only,
         )
         super().__init__(
             name=name,
@@ -128,4 +145,9 @@ class FedCERecipe(FedAvgRecipe):
             enable_tensor_disk_offload=enable_tensor_disk_offload,
             client_memory_gc_rounds=client_memory_gc_rounds,
             cuda_empty_cache=cuda_empty_cache,
+            evaluate_final_model=evaluate_final_model,
+            final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
+            auto_validate=auto_validate,
         )

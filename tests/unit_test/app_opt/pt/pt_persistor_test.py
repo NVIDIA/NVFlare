@@ -669,3 +669,61 @@ def test_pt_named_retrieval_observes_only_the_selected_file(tmp_path, model_audi
     assert "private-" not in serialized_records
     assert str(tmp_path) not in serialized_records
     assert all("621" not in record.get("message", "") for record in records)
+
+
+@pytest.mark.parametrize("conversion", [None, True, False])
+def test_conversion_without_recipe_preserves_tensors_by_default(tmp_path, conversion):
+    import numpy as np
+    import torch
+
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "weights.pt"
+    torch.save({"weight": torch.tensor([3.0])}, checkpoint)
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=str(checkpoint),
+        load_device="cpu",
+        **({} if conversion is None else {"allow_numpy_conversion": conversion}),
+    )
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], np.ndarray if conversion is True else torch.Tensor)
+
+
+def test_default_conversion_preserves_bfloat16_checkpoint(tmp_path):
+    import torch
+
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "weights.pt"
+    original = torch.tensor([1.5], dtype=torch.bfloat16)
+    torch.save({"weight": original}, checkpoint)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint), load_device="cpu")
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], torch.Tensor)
+    assert weights["weight"].dtype == torch.bfloat16
+    torch.testing.assert_close(weights["weight"], original)
+
+
+def test_gpu_checkpoint_weights_accept_cpu_diffs(tmp_path, monkeypatch):
+    import torch
+
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "initial.pt"
+    checkpoint.touch()
+    gpu_weight = Mock(spec=torch.Tensor)
+    gpu_weight.cpu.return_value = torch.tensor([1.5], dtype=torch.bfloat16)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def load(path, map_location, weights_only):
+        assert map_location == torch.device("cuda:0")
+        return {"weight": gpu_weight}
+
+    monkeypatch.setattr(torch, "load", load)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint))
+    weights = persistor.load_model(FLContext())["weights"]
+    delta = FLModel(params={"weight": torch.tensor([0.5], dtype=torch.bfloat16)}, params_type=ParamsType.DIFF)
+    updated = FLModelUtils.update_model(FLModel(params=weights), delta)
+    torch.testing.assert_close(updated.params["weight"], torch.tensor([2.0], dtype=torch.bfloat16))

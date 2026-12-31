@@ -5,43 +5,17 @@ This example demonstrates how to use NVIDIA FLARE with Flower to train an image 
 The complete example code can be found in the `hello-flower directory <https://github.com/NVIDIA/NVFlare/tree/main/examples/hello-world/hello-flower>`_.
 It is recommended to create a virtual environment and run everything within a virtualenv.
 
-Get NVFlare and the Example
----------------------------
+Install
+-------
 
-For the complete installation instructions, see `Installation <https://nvflare.readthedocs.io/en/main/installation.html>`_.
-
-Install a released NVFlare package:
-
-.. code-block:: bash
-
-   # Stable
-   python -m pip install nvflare
-
-Then download the matching example revision:
-
-.. code-block:: bash
-
-   nvflare examples get hello-flower
-   cd hello-flower
-
-For a source checkout, install that checkout before entering the example directory:
-
-.. code-block:: bash
-
-   git clone https://github.com/NVIDIA/NVFlare.git
-   cd NVFlare
-   git switch <release branch>
-   python -m pip install -e .
-   cd examples/hello-world/hello-flower
-
-Then install the remaining example dependencies:
+With NVFlare 2.10 or later, run ``nvflare examples get hello-flower`` and
+enter ``hello-flower``. If you already have the source, start in the example
+directory. In a virtual environment, install NVFlare and the example dependencies.
 
 .. code-block:: bash
 
    python -m pip install -r requirements.txt
 
-The requirements file intentionally does not install NVFlare. This preserves
-the release, local wheel, or editable installation that selected the example revision.
 
 .. important::
 

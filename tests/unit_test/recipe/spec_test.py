@@ -893,3 +893,59 @@ class TestClientPlacementHardening:
         recipe = self._make_recipe()
         with pytest.raises(ValueError, match="invalid client name"):
             recipe.add_client_config({"timeout": 600}, clients=[bad_site])
+
+
+@pytest.mark.parametrize("placement", ["server", "all_clients", "site-2"])
+def test_recipe_package_destination_and_cache_exclusion(tmp_path, placement):
+    from nvflare.recipe.fedavg import FedAvgRecipe
+
+    script = tmp_path / "train.py"
+    script.write_text("# no external dependencies\n")
+    package = tmp_path / "src" / "my_package"
+    nested = package / "nested"
+    nested.mkdir(parents=True)
+    (package / "__init__.py").write_text("from .nested import VALUE\n")
+    (nested / "__init__.py").write_text("VALUE = 42\n")
+    (nested / "data.json").write_text('{"value": 42}')
+    (nested / "__pycache__").mkdir()
+    (nested / "__pycache__" / "module.cpython-313.pyc").write_bytes(b"cache")
+    (package / "stale.pyc").write_bytes(b"cache")
+    (package / "stale.pyo").write_bytes(b"cache")
+    recipe = FedAvgRecipe(
+        name="package_job",
+        min_clients=1,
+        train_script=str(script),
+        model={"class_path": "model.DummyModel", "args": {}},
+    )
+    if placement == "server":
+        recipe.add_server_file(str(package), dest_dir="my_package")
+    else:
+        clients = None
+        if placement == "site-2":
+            set_per_site_config(recipe, {"site-1": {}, "site-2": {}})
+            clients = ["site-2"]
+        recipe.add_client_file(str(package), clients=clients, dest_dir="my_package")
+    recipe.export(str(tmp_path / "export"))
+    exported = tmp_path / "export" / "package_job"
+    copies = list(exported.rglob("custom/my_package"))
+    assert len(copies) == 1
+    copied = copies[0]
+    assert (copied / "__init__.py").read_text() == "from .nested import VALUE\n"
+    assert (copied / "nested" / "__init__.py").read_text() == "VALUE = 42\n"
+    assert (copied / "nested" / "data.json").read_text() == '{"value": 42}'
+    assert not list(copied.rglob("__pycache__"))
+    assert not list(copied.rglob("*.pyc"))
+    assert not list(copied.rglob("*.pyo"))
+    meta = json.loads((exported / "meta.json").read_text())
+    targets = meta["deploy_map"][copied.parent.parent.name]
+    assert targets == ["site-2" if placement == "site-2" else "@ALL"]
+
+
+@pytest.mark.parametrize("destination", ["../escape", "a/../../escape", "a\\..\\escape", "/absolute"])
+def test_recipe_rejects_unsafe_file_destination(tmp_path, destination):
+    from nvflare.recipe.spec import Recipe
+
+    script = tmp_path / "file.txt"
+    script.write_text("resource")
+    with pytest.raises(ValueError):
+        Recipe._prepare_file_source(str(script), destination)

@@ -1,28 +1,9 @@
+# Federated computing platform videos
 
-# Videos: NVIDIA FLARE's Federated Computing Platform
+> **Archived videos (NVFlare 2.6)**
+>
+> These videos accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use them to review concepts. The examples, APIs and commands may differ from the current lessons.
 
-## [Introduction](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.0-federated_compute_system.mp4)
+Use the [NVFlare 2.10 notebooks](README.md) to run a local federation, submit jobs and monitor the results.
 
-## [System Architecture](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.1-system_architecture.mp4)
-
-## Introduction Simulating Real-World Deployment
-
-* ### [POC Mode Part 1](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.2.1_deployment_simulation.mp4)
-    
-* ### [PoC Mode Part 2](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.2.2_deployment_simulation.mp4)
-
-* ### [POC Mode Part 3](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.2.3-deployment_simulation.mp4)
-
-## [Interactive with FL system](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.3-interact_with_system.mp4)
-
-## [FL System Monitoring](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3-03.4-system_monitoring.mp4)
-
-## [Chapter Recap](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter3/part2-chapter3_03.5_recap.mp4)
-
-
-
-
-
-
-
-
+[Watch the archived videos](https://github.com/NVIDIA/NVFlare/blob/2.9.0/examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/video.md)

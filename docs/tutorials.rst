@@ -77,14 +77,13 @@ Structured Training
 
 .. note::
 
-   The self-paced course was developed with NVFLARE 2.6, and the hosted DLI
-   courses are versioned independently of the current NVFLARE release and may
-   use earlier versions. Both remain useful structured paths, but not all
-   content reflects the latest APIs; some examples may need adjustments for
-   newer versions.
+   Follow the **NVFlare 2.10 notebooks** for setup, commands and code.
+   The archived videos accompany the
+   `original NVFlare 2.6 course <https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training>`_.
+   Use them to review concepts. The examples and APIs may differ.
 
-- :ref:`self_paced_training` — a five-part, 12-chapter course with over 100
-  notebooks and 80 videos covering federated learning with NVFLARE, from
+- :ref:`self_paced_training` — a five-part, 12-chapter course with
+  notebooks and videos covering federated learning with NVFLARE, from
   fundamentals to system architecture, privacy and security, advanced topics,
   and industry applications.
 - Hosted NVIDIA DLI courses for guided, hands-on FLARE training

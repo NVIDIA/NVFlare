@@ -22,6 +22,7 @@ import pytest
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.app_common.abstract.model_persistor import ModelPersistor
 from nvflare.app_common.abstract.persistor_filter import PersistorFilter
+from nvflare.app_common.app_constant import AppConstants
 from nvflare.fuel.sec import admin_audit, task_audit
 from nvflare.fuel.sec.audit import Auditor, AuditService
 from nvflare.private.fed.simulator.simulator_audit import SimulatorAuditor
@@ -38,7 +39,9 @@ class LocalContext:
     def get_job_id(self):
         return self.job
 
-    def get_prop(self, key, default):
+    def get_prop(self, key, default=None):
+        if key in (AppConstants.MODEL_HISTORY_INTERVAL, AppConstants.MODEL_HISTORY_ROUND, AppConstants.CURRENT_ROUND):
+            return default
         assert key == FLContextKey.EFFECTIVE_JOB_SCOPE_NAME
         return self.scope
 

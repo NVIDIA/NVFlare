@@ -201,8 +201,8 @@ the FLARE client job process.
     env = SimEnv(num_clients=2)
     recipe.execute(env)
 
-Use ``server_expected_format=ExchangeFormat.PYTORCH`` to keep PyTorch tensors
-and preserve tensor dtypes such as ``bfloat16``. Use
+The default ``server_expected_format=ExchangeFormat.PYTORCH`` keeps PyTorch tensors
+and preserves tensor dtypes such as ``bfloat16``. Use
 ``ExchangeFormat.NUMPY`` when the server-side workflow expects NumPy arrays;
 half-precision tensors are cast to ``float32`` before they are sent to a
 NumPy server.

@@ -14,15 +14,26 @@ installed skill from the request and available source files.
 Install the Skills
 ==================
 
-Install all skills from an NVFLARE checkout:
+Install Node.js 22.20.0 or later with ``npx`` to run the Skills CLI.
+
+For a Git checkout, run this command once from the NVFLARE repository root.
 
 .. code-block:: shell
 
    npx skills add ./skills --skill '*' -a codex -a claude-code -y
 
-The generated jobs also require NVFLARE 2.9.0 or later in the Python
-environment used by the coding agent. Install the package from PyPI or use an
-editable NVFLARE checkout.
+If you extracted the source ZIP, run the following command in each runnable
+example directory you use, such as ``examples/hello-world/agent-skills/pytorch-conversion``.
+This lets Codex find the skills when you open that directory.
+
+.. code-block:: shell
+
+   npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
+
+Install NVFLARE in the Python environment used by the coding agent.
+Federated statistics jobs require NVFLARE 2.10 or later for shared
+histogram edges. Training conversion jobs require NVFLARE 2.9.0 or later.
+Use the example's requirements file or an editable NVFLARE checkout.
 
 Choose a Workflow
 =================
@@ -80,7 +91,11 @@ for trying NVFLARE Agent Skills with Codex or Claude Code. Each includes
 starting source or synthetic data, an exact natural-language prompt, and a
 local validation path.
 
-Open one example directory in your coding agent and paste its prompt. The
-examples cover plain PyTorch, PyTorch Lightning, Hugging Face Trainer, tabular
-federated statistics, and image federated statistics. Review the proposed
-changes before running a simulation or applying a workflow to real data.
+Choose plain PyTorch, PyTorch Lightning, Hugging Face Trainer, tabular
+statistics, or image statistics. Follow the example's README to install
+dependencies and prepare the data. Review ``prompt.md`` and edit it if you want
+the agent to pause before local validation. Open the example directory in your
+coding agent. Either paste the full text of ``prompt.md`` into the chat or send
+``Follow the instructions in ./prompt.md`` to have the agent read the file.
+
+Review the generated code and validation results before using real data.

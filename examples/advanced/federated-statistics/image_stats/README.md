@@ -1,187 +1,117 @@
-# Calculate Image Histogram with NVIDIA FLARE
+# Calculate image histograms with NVIDIA FLARE
 
-Compute the local and global image statistics.
-You can also follow the [notebook](image_stats.ipynb) or the following:
+Use the Recipe API to count image files and aggregate pixel intensity
+histograms across simulated sites. This example uses MONAI and downloads
+chest X-rays from Kaggle. You can also use the [notebook](image_stats.ipynb).
+
+## Install
+
+Create and activate a virtual environment. To download the example with
+NVFLARE 2.10, run
+
+```bash
+python -m pip install "nvflare~=2.10.0"
+nvflare examples get stats-image
+cd stats-image
+```
+
+In a source checkout, the example directory is
+`examples/advanced/federated-statistics/image_stats`.
+Install the [requirements](requirements.txt) from the example directory.
+
+```bash
+python -m pip install -r requirements.txt
+```
 
 ## Code Structure
-First, get the example code from github:
 
-```
-git clone https://github.com/NVIDIA/NVFlare.git
-```
-Then navigate to the federated-statistics directory:
-
-```
-cd NVFlare
-git switch <release branch>
-cd examples/advanced/federated-statistics/image_stats
-
-```
-``` bash
-image_stats
-|
-|-- client.py             # client local training script
-|-- job.py                # job recipe that defines client and server configurations
-|-- download_data.py      # download dataset from Kaggle
-|-- prepare_data.py       # prepare dataset by splitting them into multiple sites
-|-- requirements.txt      # dependencies
-├── demo
-│   └── visualization.ipynb # Visualization Notebook
-
-```
-
-
-## Setup NVFLARE
-Follow the [Getting Started](https://nvflare.readthedocs.io/en/main/getting_started.html) to set up virtual environment and install NVFLARE
-
-Let's first install required packages.
-
-```
-pip install --upgrade pip
-
-pip install -r requirements.txt
-```
+- [download_data.py](download_data.py) downloads the dataset.
+- [prepare_data.py](prepare_data.py) creates each site's image list.
+- [client.py](client.py) computes local image statistics.
+- [job.py](job.py) configures and runs the federated statistics recipe.
 
 ## Data
 
-We use the dataset from the ["COVID-19 Radiography Database"](https://www.kaggle.com/tawsifurrahman/covid19-radiography-database).
-It contains png image files in four different classes: `COVID`, `Lung_Opacity`, `Normal`, and `Viral Pneumonia`.
+The example uses the ["COVID-19 Radiography Database"](https://www.kaggle.com/tawsifurrahman/covid19-radiography-database).
+Each PNG image class represents one simulated site. The four classes are `COVID`, `Lung_Opacity`, `Normal`, and `Viral Pneumonia`.
+
+## Client Code
+
+[ImageStatistics](client.py) loads the site's image list with MONAI. Its
+`count` is the number of files. The intensity histogram counts pixels from
+readable images. Add `"failure_count": {}` to the recipe's
+`statistic_configs` to include unreadable file counts in the report.
+
+The executor passes a float64 array to `histogram(..., *, bin_edges=None)`.
+Use that same array for every image, even when their pixel types differ.
+A direct call without `bin_edges` uses the SDK's shared edge generator.
+
+```python
+if bin_edges is None:
+    bin_edges = get_histogram_edges(num_of_bins, (global_min_value, global_max_value))
+else:
+    bin_edges = validate_histogram_edges(bin_edges, num_of_bins)
+```
+
+Inside the image loop, [client.py](client.py) counts on those boundaries.
+
+```python
+curr_histogram, _ = np.histogram(img, bins=bin_edges)
+histogram += curr_histogram
+```
+
+## Job Recipe Code
+
+[The FedStats recipe](job.py) requests 20 bins over the range 0 to 256.
+The controller checks the returned boundaries before adding pixel counts.
+
+```python
+statistic_configs = {"count": {}, "histogram": {"*": {"bins": 20, "range": [0, 256]}}}
+```
+
+The recipe keeps the default privacy filters. With the default 10% bin
+limit, a site needs at least 206 readable images to release 20 bins.
+
+## Prepare Data
+
 First, download and extract to `/tmp/nvflare/image_stats/data/`.
 
 ```
 python download_data.py
 ```
 
-Next, create the data lists simulating different clients with varying amounts and types of images. 
-The downloaded archive contains sub-folders for four different classes: `COVID`, `Lung_Opacity`, `Normal`, and `Viral Pneumonia`.
-Here we assume each class of image corresponds to a different site.
+Create one file list for each of the four sites.
 
-```shell
-prepare_data.sh
+```bash
+python prepare_data.py
 ```
 
-With this ratio setting, site-3 will have the largest number of images. You should see the following output
-```
-Created 4 data lists for ['COVID', 'Lung_Opacity', 'Normal', 'Viral Pneumonia'].
-Saved 3616 entries at /tmp/nvflare/image_stats/data/site-1_COVID.json
-Saved 6012 entries at /tmp/nvflare/image_stats/data/site-2_Lung_Opacity.json
-Saved 10192 entries at /tmp/nvflare/image_stats/data/site-3_Normal.json
-Saved 1345 entries at /tmp/nvflare/image_stats/data/site-4_Viral Pneumonia.json
-```
+## Run Job
 
+Run all four sites prepared above. Without `--n_clients`, the example runs three.
 
-## Client Side Code: Local statistics generator
-
-The local statistics generator implements the `Statistics` spec.
-
-Besides loading data methods, the class mainly implements a few functions
-
+```bash
+python job.py --n_clients 4
 ```
 
-    def features(self) -> Dict[str, List[Feature]]:
-        return {"train": [Feature("density", DataType.FLOAT)]}
+## Output
 
-    def count(self,
-              dataset_name: str,
-              feature_name: str) -> int:
-        image_paths = self.data_list[dataset_name]
-        return len(image_paths)
-
-    def histogram(self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float,
-                  global_max_value: float) -> Histogram:
-       ...
-```
-An additional optional failure_count method is used if you would like to ensure data privacy against the effective count (count - failure_count)
-
-```
-    def failure_count(self,
-              dataset_name: str,
-              feature_name: str) -> int:
-        return self.failure_images
-```
-
-If you would like to see failure_count as one statistic in reporting, you will need to add "failure_count" to the statistic_config
-arguments for the statistics controller.
-
-```
-class ImageStatistics(Statistics):
-    def __init__(self, data_root: str = "/tmp/nvflare/image_stats/data", data_list_key: str = "data"):
-        <skip code>
-        
-    def initialize(self, fl_ctx: FLContext):
-        self.fl_ctx = fl_ctx
-        self.client_name = fl_ctx.get_identity_name()
-        self.loader = LoadImage(image_only=True)
-        self.loader.register(ITKReader())
-        self._load_data_list(self.client_name, fl_ctx)
-
-    def _load_data_list(self, client_name, fl_ctx: FLContext) -> bool:
-        # load the data set json file for each training and test dataset
-         <skip code>
-         
-    def features(self) -> Dict[str, List[Feature]]:
-        return {"train": [Feature("intensity", DataType.FLOAT)]}
-
-    def count(self, dataset_name: str, feature_name: str) -> int:
-        image_paths = self.data_list[dataset_name]
-        return len(image_paths)
-
-    def failure_count(self, dataset_name: str, feature_name: str) -> int:
-        return self.failure_images
-
-    def histogram(
-        self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
-    ) -> Histogram:
-        <skip code>
-        for each filepath in the site's image list
-        load image and generate histogram
-        
-```
-
-## Server Code
-The server aggregation has already been implemented in Statistics Controller
-
-## Job Recipe
-
-For histogram, we specify the histogram range for all features ("*") to be [0,256) and bins = 255.
-
-**Privacy Filter**
-You can experiment with different privacy policies. For example, what if you set
-```min_count``` to 1000 to avoid leaking information
-
-```
-    statistic_configs = {"count": {}, "histogram": {"*": {"bins": 20, "range": [0, 256]}}}
-    # define local stats generator
-    stats_generator = ImageStatistics(data_root_dir)
-
-    sites = [f"site-{i + 1}" for i in range(n_clients)]
-    recipe = FedStatsRecipe(
-        name="stats_image",
-        stats_output_path=output_path,
-        sites=sites,
-        statistic_configs=statistic_configs,
-        stats_generator=stats_generator,
-        min_count = 10
-    )
-
-    env = SimEnv(clients=sites, num_threads=n_clients)
-    recipe.execute(env=env)
-
-
-```
-
-The results are stored in workspace "/tmp/nvflare/simulation/stats_image/server/simulate_job"
+The server writes the site and global statistics to the following JSON file.
 
 ```
 /tmp/nvflare/simulation/stats_image/server/simulate_job/statistics/image_statistics.json
 ```
 
-## Visualization
+## Next Steps
+
+Open the visualization notebook with the new report.
 
 ```bash
-    cp /tmp/nvflare/simulation/stats_image/server/simulate_job/statistics/image_statistics.json demo/.
-    cd demo
-    jupyter notebook  visualization.ipynb
+cp /tmp/nvflare/simulation/stats_image/server/simulate_job/statistics/image_statistics.json demo/.
+cd demo
+jupyter notebook visualization.ipynb
 ```
-You should see a histogram similar to this: 
+
+The plot compares the site and global histograms.
+
 ![compare all sites' histograms](figs/image_histogram.png)

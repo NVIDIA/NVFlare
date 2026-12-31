@@ -18,7 +18,7 @@ from typing import Optional
 
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME, JobMetaKey
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor, ExecutionMode
-from nvflare.client.config import ExchangeFormat, TransferType
+from nvflare.client.config import ExchangeFormat, TransferType, default_server_format
 from nvflare.fuel.utils.constants import FrameworkType  # noqa: F401 - public re-export
 from nvflare.fuel.utils.secret_utils import has_secret_refs, split_command_preserving_secret_refs
 from nvflare.utils.argv_utils import CommandArg, normalize_argv
@@ -82,7 +82,7 @@ class ScriptRunner:
         launch_external_process: bool = False,
         command: CommandArg = "python3 -u",
         framework: FrameworkType = FrameworkType.PYTORCH,
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: Optional[ExchangeFormat] = None,
         params_transfer_type: TransferType = TransferType.FULL,
         launch_once: bool = True,
         launch_timeout: Optional[float] = 300.0,
@@ -90,6 +90,7 @@ class ScriptRunner:
         memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
         execution_mode: Optional[str] = None,
+        auto_validate: bool = False,
     ):
         """Initializes the runner.
 
@@ -101,7 +102,8 @@ class ScriptRunner:
                 is omitted; otherwise select ``in_process``.
             command: Command prepended to the script in ``external_process`` mode.
             framework: Trainer-native parameter representation.
-            server_expected_format: Parameter representation expected by the server.
+            server_expected_format: Parameter representation expected by the server. Defaults to
+                PyTorch tensors for the PyTorch framework and NumPy arrays for other frameworks.
             params_transfer_type: Whether the trainer returns FULL parameters or a DIFF.
             launch_once: Launch once per job or once per task in ``external_process`` mode.
             launch_timeout: Maximum time for the external trainer to initialize and connect.
@@ -115,7 +117,11 @@ class ScriptRunner:
             execution_mode: Optional explicit ``in_process`` or ``external_process`` mode.
                 Use ``ClientAPIExecutor`` directly for an independently managed trainer
                 in ``attach`` mode.
+            auto_validate: Enable automatic global model scoring in Lightning step sync.
         """
+        if not isinstance(auto_validate, bool):
+            raise TypeError("auto_validate must be a bool")
+        self._auto_validate = auto_validate
         if execution_mode is None:
             execution_mode = ExecutionMode.EXTERNAL_PROCESS if launch_external_process else ExecutionMode.IN_PROCESS
         available_modes = (ExecutionMode.IN_PROCESS, ExecutionMode.EXTERNAL_PROCESS)
@@ -147,6 +153,8 @@ class ScriptRunner:
         assert normalized_command is not None
         self._command = normalized_command
         self._launch_external_process = execution_mode == ExecutionMode.EXTERNAL_PROCESS
+        if server_expected_format is None:
+            server_expected_format = default_server_format(params_exchange_format)
         self._server_expected_format = server_expected_format
         self._framework = framework
         self._params_transfer_type = params_transfer_type
@@ -197,6 +205,7 @@ class ScriptRunner:
             "params_transfer_type": self._params_transfer_type,
             "memory_gc_rounds": self._memory_gc_rounds,
             "cuda_empty_cache": self._cuda_empty_cache,
+            "auto_validate": self._auto_validate,
         }
         if self._execution_mode == ExecutionMode.EXTERNAL_PROCESS:
             command = self._external_process_argv(packaged_script_path)

@@ -37,6 +37,7 @@ from nvflare.app_common.ccwf.common import (
     make_task_name,
     topic_for_end_workflow,
 )
+from nvflare.app_common.widgets.model_history import model_history_round
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.sec import task_audit
 from nvflare.fuel.utils.validation_utils import check_non_empty_str, check_number_range, check_positive_number
@@ -573,7 +574,8 @@ class ClientSideController(Executor, TaskController):
         else:
             # last model
             assert isinstance(self.persistor, LearnablePersistor)
-            self.persistor.save(result, fl_ctx)
+            with model_history_round(fl_ctx, round_num):
+                self.persistor.save(result, fl_ctx)
         return make_reply(ReturnCode.OK)
 
     def _process_end_workflow(self, topic: str, request: Shareable, fl_ctx: FLContext) -> Shareable:
@@ -679,7 +681,8 @@ class ClientSideController(Executor, TaskController):
         fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, result, private=True, sticky=True)
         if self.persistor:
             self.log_info(fl_ctx, f"Saving result of round {round_num}")
-            self.persistor.save(result, fl_ctx)
+            with model_history_round(fl_ctx, round_num):
+                self.persistor.save(result, fl_ctx)
 
     def is_task_secure(self, fl_ctx: FLContext) -> bool:
         """

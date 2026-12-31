@@ -136,9 +136,15 @@ verifier mode. Use separate instances for profiles that require both modes at
 the same time.
 
 The Ubuntu package example above uses driver `580.196.07`, which requires
-NRAS claims 4.0. Use the NvRemote profile and Trustee settings below for
-acceptance with this driver. Check the [NVIDIA RIM index](https://rim.attestation.nvidia.com/v1/rim/ids)
-for the exact GPU architecture, driver, and VBIOS before qualifying a profile.
+NRAS claims 4.0. Trustee v0.22.0 requests claims 3.0 and receives NRAS
+error `4024` for this driver. Use the NvRemote profile and Trustee settings
+below to qualify a profile with these pins.
+
+Check the [NVIDIA RIM index](https://rim.attestation.nvidia.com/v1/rim/ids)
+for a Driver RIM that matches both the GPU architecture and driver version,
+and a VBIOS RIM that matches the installed firmware. For example,
+`NV_GPU_DRIVER_GH100_580.196.07` is the GH100 Driver RIM for this driver.
+A GB202 deployment needs a Driver RIM for GB202.
 
 On the Ubuntu 24.04 x86-64 Trustee build host, use Rust 1.95.0 or newer
 and the build dependencies from the [Trustee v0.23.0 KBS Dockerfile](https://github.com/confidential-containers/trustee/blob/v0.23.0/kbs/docker/Dockerfile),

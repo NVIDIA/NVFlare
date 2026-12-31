@@ -14,6 +14,8 @@
 
 """Server-only DFKD implementation for the FedRevive CIFAR-10 experiment."""
 
+import logging
+import math
 import os
 import time
 from collections import Counter
@@ -28,6 +30,8 @@ from model import StatTracker, create_model, get_model_diff, load_model_params, 
 from nvflare.app_opt.pt.distillation.classification import mean_class_probabilities
 from nvflare.app_opt.pt.distillation.features import feature_statistics_loss
 from nvflare.app_opt.pt.distillation.losses import kl_divergence
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -265,6 +269,34 @@ def _feature_loss(model: nn.Module, batch_features) -> torch.Tensor:
     return loss
 
 
+def _all_finite(tensors) -> bool:
+    checks = [torch.isfinite(tensor).all() for tensor in tensors]
+    return not checks or torch.stack(checks).all().item()
+
+
+def _step_with_finite_gradients(optimizer, name: str) -> bool:
+    gradients = [param.grad for group in optimizer.param_groups for param in group["params"] if param.grad is not None]
+    if not gradients:
+        return False
+    if not _all_finite(gradients):
+        logger.warning("Skipping FedRevive %s optimizer step with non-finite gradients", name)
+        optimizer.zero_grad(set_to_none=True)
+        return False
+    optimizer.step()
+    return True
+
+
+def _backward_and_step(loss: torch.Tensor, optimizer, name: str) -> bool:
+    if not loss.requires_grad:
+        return False
+    if not torch.isfinite(loss):
+        logger.warning("Skipping FedRevive %s optimizer step with non-finite loss", name)
+        return False
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    return _step_with_finite_gradients(optimizer, name)
+
+
 class DFKDReviver:
     """Persistent generator and fixed-size reusable models for one server.
 
@@ -304,20 +336,25 @@ class DFKDReviver:
         ).to(device)
         self._loss_windows = {name: [] for name in ("feature", "one_hot", "adversarial", "kd")}
 
-    def _stabilize(self, loss: torch.Tensor, name: str) -> torch.Tensor:
-        if not torch.isfinite(loss):
-            # Multiplying NaN by zero remains NaN, so replace non-finite values
-            # while retaining an autograd path with zero gradient at them.
-            return torch.nan_to_num(loss, nan=0.0, posinf=0.0, neginf=0.0)
-        values = self._loss_windows[name]
+    def _stabilize(self, loss: torch.Tensor, name: str, step_losses: dict[str, float]) -> torch.Tensor:
         value = loss.item()
+        if not math.isfinite(value):
+            # A zero gradient into an invalid graph can still become NaN upstream.
+            logger.warning("Discarding non-finite FedRevive %s loss", name)
+            return loss.new_zeros(())
+        values = self._loss_windows[name]
         if len(values) >= 10:
             mean = sum(values) / len(values)
             if mean > 0 and value > 3 * mean:
                 return loss * 0.0
-        values.append(value)
-        del values[:-20]
+        step_losses[name] = value
         return loss
+
+    def _record_losses(self, step_losses: dict[str, float]) -> None:
+        for name, value in step_losses.items():
+            values = self._loss_windows[name]
+            values.append(value)
+            del values[:-20]
 
     def _load_teachers(self, teachers: list[TeacherState]):
         models = []
@@ -363,6 +400,9 @@ class DFKDReviver:
         components = {}
         for _ in range(self.config.generator_steps):
             inputs = fast_generator(noise, targets, embeddings, self.config.class_embedding_weight)
+            if not torch.isfinite(inputs).all():
+                logger.warning("Skipping FedRevive synthesis step with non-finite images")
+                continue
             augmented = self.augmentation(inputs)
             outputs = []
             features = []
@@ -372,13 +412,14 @@ class DFKDReviver:
                 features.append(feature)
             stacked_outputs = torch.stack(outputs)
 
+            step_losses = {}
             feature_loss = torch.zeros((), device=self.device)
             for index, teacher in enumerate(teachers):
                 feature_loss = feature_loss + sample_weights[:, index].sum() * _feature_loss(teacher, features[index])
-            feature_loss = self._stabilize(feature_loss / batch_size, "feature")
+            feature_loss = self._stabilize(feature_loss / batch_size, "feature", step_losses)
 
             ce_losses = torch.stack([F.cross_entropy(output, targets, reduction="none") for output in outputs])
-            one_hot_loss = self._stabilize((sample_weights * ce_losses.T).sum() / batch_size, "one_hot")
+            one_hot_loss = self._stabilize((sample_weights * ce_losses.T).sum() / batch_size, "one_hot", step_losses)
 
             adversarial_loss = torch.zeros((), device=self.device)
             # The generator has its own warmup, measured in synthesis calls.
@@ -391,31 +432,35 @@ class DFKDReviver:
                 adversarial_loss = self._stabilize(
                     (sample_weights * torch.stack(per_teacher).T).sum() / batch_size,
                     "adversarial",
+                    step_losses,
                 )
 
-            loss = (
-                self.config.feature_weight * feature_loss
-                + self.config.one_hot_weight * one_hot_loss
-                + self.config.adversarial_weight * adversarial_loss
+            weighted_terms = (
+                (self.config.feature_weight, feature_loss),
+                (self.config.one_hot_weight, one_hot_loss),
+                (self.config.adversarial_weight, adversarial_loss),
             )
-            if loss.item() < best_cost:
-                best_cost = loss.item()
+            loss = sum((weight * term for weight, term in weighted_terms if weight), inputs.new_zeros(()))
+            if not _backward_and_step(loss, optimizer, "synthesis"):
+                continue
+            self._record_losses(step_losses)
+            cost = loss.item()
+            if cost < best_cost:
+                best_cost = cost
                 best_inputs = inputs.detach().clone()
             components = {
                 "feature_loss": feature_loss.item(),
                 "one_hot_loss": one_hot_loss.item(),
                 "adversarial_loss": adversarial_loss.item(),
             }
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-
-        self.meta_optimizer.zero_grad()
-        for parameter, fast_parameter in zip(self.generator.parameters(), fast_generator.parameters()):
-            parameter.grad = parameter.detach() - fast_parameter.detach()
-        self.meta_optimizer.step()
-        self.pool.add(best_inputs, targets)
-        components.update({"synthesis_loss": best_cost, "synthesis_time": time.time() - started})
+        if best_inputs is not None:
+            self.meta_optimizer.zero_grad(set_to_none=True)
+            for parameter, fast_parameter in zip(self.generator.parameters(), fast_generator.parameters()):
+                parameter.grad = parameter.detach() - fast_parameter.detach()
+            _step_with_finite_gradients(self.meta_optimizer, "meta-generator")
+            self.pool.add(best_inputs, targets)
+            components["synthesis_loss"] = best_cost
+        components["synthesis_time"] = time.time() - started
         return components
 
     def revive(
@@ -449,6 +494,7 @@ class DFKDReviver:
                 parameter.requires_grad_(True)
             self.student_model.train()
             optimizer = torch.optim.Adam(self.student_model.parameters(), lr=self.config.kd_lr, weight_decay=1e-5)
+            buffers = tuple(self.student_model.buffers())
             losses = []
             # Plan every KD batch teacher by teacher. Each optimizer step
             # still uses one minibatch from each teacher.
@@ -457,6 +503,7 @@ class DFKDReviver:
                 for distribution in distributions
             ]
             for step_batches in zip(*batches):
+                previous_buffers = [buffer.clone() for buffer in buffers]
                 loss = torch.zeros((), device=self.device)
                 samples = 0
                 for teacher, indices in zip(teachers, step_batches):
@@ -471,13 +518,25 @@ class DFKDReviver:
                         reduction="sum",
                     )
                     samples += images.size(0)
-                loss = self._stabilize(loss / samples, "kd")
-                optimizer.zero_grad()
-                loss.backward()
-                optimizer.step()
-                losses.append(loss.item())
-            metrics["kd_loss"] = sum(losses) / len(losses)
-            distilled_update = get_model_diff(self.student_model, global_model, target_device="cpu")
+                step_losses = {}
+                loss = self._stabilize(loss / samples, "kd", step_losses)
+                if not _all_finite(buffers):
+                    logger.warning("Skipping FedRevive KD optimizer step with non-finite student buffers")
+                elif _backward_and_step(loss, optimizer, "KD"):
+                    self._record_losses(step_losses)
+                    losses.append(loss.item())
+                    continue
+                # StatTracker updates running statistics during the forward pass.
+                with torch.no_grad():
+                    for buffer, previous in zip(buffers, previous_buffers):
+                        buffer.copy_(previous)
+            metrics["kd_loss"] = sum(losses) / len(losses) if losses else 0.0
+            if losses:
+                delta = get_model_diff(self.student_model, global_model, target_device="cpu")
+                if _all_finite(delta.values()):
+                    distilled_update = delta
+                else:
+                    logger.warning("Discarding non-finite FedRevive KD delta")
         else:
             metrics["kd_loss"] = 0.0
 

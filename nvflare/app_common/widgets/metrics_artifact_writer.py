@@ -86,6 +86,7 @@ class MetricsArtifactWriter(Widget):
         self._final_round = None
         self._final_aggregated_metrics = []
         self._best_selection = None
+        self._final_model_evaluation = None
         self._key_metric = None
         self._aggregation = None
         self._metric_source = None
@@ -133,6 +134,20 @@ class MetricsArtifactWriter(Widget):
             self._handle_round_done(fl_ctx)
         elif event_type == AppEventType.GLOBAL_BEST_MODEL_AVAILABLE:
             self._handle_global_best_model_available(fl_ctx)
+        elif event_type == AppEventType.FINAL_MODEL_EVALUATION_COMPLETED:
+            evaluation = fl_ctx.get_prop(AppConstants.FINAL_MODEL_EVALUATION)
+            if isinstance(evaluation, dict):
+                evaluated_sites = evaluation.get("sites") or []
+                sites = self._normalize_sites(evaluated_sites, [])
+                fitted_sites = self._fit_json_list(sites, self.max_summary_bytes // 4)
+                self._final_model_evaluation = {
+                    "model_round": self._safe_round(evaluation.get("model_round")),
+                    "site_count": len(evaluated_sites),
+                    "omitted_site_count": len(evaluated_sites) - len(fitted_sites),
+                    "sites": fitted_sites,
+                }
+                # Keep evaluation counts and best-model metadata even if every site metric was filtered out.
+                self._has_metrics = self._has_metrics or bool(evaluated_sites)
 
     @staticmethod
     def _is_progress_owner(fl_ctx: FLContext) -> bool:
@@ -634,12 +649,13 @@ class MetricsArtifactWriter(Widget):
             "status": "metrics_reported",
             "final_round": self._final_round,
             "final_aggregated_metrics": self._final_aggregated_metrics,
-            "round_metrics_file": self.round_file_name,
             "notes": [
                 "Aggregated metrics are weighted averages of client-reported metric values.",
                 "Nonlinear metrics are not recomputed from pooled predictions.",
             ],
         }
+        if os.path.isfile(self._round_file_path):
+            summary["round_metrics_file"] = self.round_file_name
         job_name = self._get_job_name(fl_ctx)
         if job_name:
             summary["job_name"] = job_name
@@ -661,6 +677,8 @@ class MetricsArtifactWriter(Widget):
             ):
                 if field in self._best_selection:
                     summary[field] = self._best_selection[field]
+        if self._final_model_evaluation:
+            summary["final_model_evaluation"] = self._final_model_evaluation
         if self._aggregation:
             summary["aggregation"] = self._sanitize_json_object(self._aggregation)
 
@@ -669,6 +687,12 @@ class MetricsArtifactWriter(Widget):
             return
         if len(data.encode("utf-8")) > self.max_summary_bytes:
             summary.pop("notes", None)
+            if self._final_model_evaluation:
+                summary["final_model_evaluation"] = {
+                    **self._final_model_evaluation,
+                    "omitted_site_count": self._final_model_evaluation["site_count"],
+                    "sites": [],
+                }
             data = self._safe_json_dumps(summary, indent=2)
         if data is None or len(data.encode("utf-8")) > self.max_summary_bytes:
             return

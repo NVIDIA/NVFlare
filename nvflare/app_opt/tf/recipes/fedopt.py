@@ -67,6 +67,8 @@ class FedOptRecipe(Recipe):
     - Model selector for tracking best model
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedopt".
         model: Initial TensorFlow model to start federated training with. Can be:
             - tf.keras.Model instance
@@ -77,6 +79,9 @@ class FedOptRecipe(Recipe):
             Note: TensorFlow can load full models from .h5/SavedModel without model.
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
+        evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
+            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+        final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         train_script: Path to the training script that will be executed on each client.
         train_args: Command line arguments to pass to the training script. Defaults to "".
         launch_external_process: Whether to launch the script in external process. Defaults to False.
@@ -137,6 +142,10 @@ class FedOptRecipe(Recipe):
         lr_scheduler_args: Optional[dict] = None,
         server_memory_gc_rounds: int = 0,
         client_memory_gc_rounds: int = 0,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _FedOptValidator(
@@ -196,6 +205,8 @@ class FedOptRecipe(Recipe):
             "num_clients": self.min_clients,
             "num_rounds": self.num_rounds,
             "memory_gc_rounds": self.server_memory_gc_rounds,
+            "evaluate_final_model": evaluate_final_model,
+            "final_evaluation_timeout": final_evaluation_timeout,
         }
         if self.optimizer_args is not None:
             controller_kwargs["optimizer_args"] = self.optimizer_args
@@ -221,4 +232,4 @@ class FedOptRecipe(Recipe):
         )
         job.to_clients(executor)
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)

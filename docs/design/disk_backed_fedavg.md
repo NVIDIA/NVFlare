@@ -34,7 +34,7 @@ option controls incoming streamed tensors only:
 | `True` | `False` | Configuration error |
 
 Incoming offload requires streamed PyTorch exchange. When enabling incoming offload
-alone, also set `server_expected_format=ExchangeFormat.PYTORCH`. Disk aggregation
+alone, keep the default `server_expected_format=ExchangeFormat.PYTORCH`. Disk aggregation
 selects that format automatically and rejects incompatible formats.
 
 Clients may train with NumPy while exchanging PyTorch tensors through the existing

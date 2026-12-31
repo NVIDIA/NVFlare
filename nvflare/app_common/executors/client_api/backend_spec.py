@@ -58,9 +58,6 @@ class ClientAPIBackendContext:
 
     - call ``executor.fire_log_analytics(fl_ctx, dxo)`` for every trainer LOG message (the single
       LOG-to-analytics ownership point; see design "Configuration Surface"), and
-    - select the federation-scoped analytics path when appropriate by calling
-      ``executor.set_analytics_fire_fed_event(True)`` in ``initialize()`` (Cell backends do this
-      when no ConvertToFedEvent widget is configured), and
     - use the executor's FLComponent logging helpers.
     """
 
@@ -98,6 +95,8 @@ class ClientAPIBackendContext:
     # memory management (all modes)
     memory_gc_rounds: int = 0
     cuda_empty_cache: bool = False
+    # Lightning step sync can answer validation requests after training.
+    auto_validate: bool = False
 
     def build_task_metadata(self, site_name, job_id, task_name) -> dict:
         """Build Client API metadata from this validated configuration."""
@@ -107,6 +106,7 @@ class ClientAPIBackendContext:
             ConfigKey.TASK_NAME: task_name,
             ConfigKey.TASK_EXCHANGE: {
                 ConfigKey.TRAIN_WITH_EVAL: self.train_with_evaluation,
+                ConfigKey.AUTO_VALIDATE: self.auto_validate,
                 ConfigKey.EXCHANGE_FORMAT: self.params_exchange_format,
                 ConfigKey.SERVER_EXPECTED_FORMAT: self.server_expected_format,
                 ConfigKey.TRANSFER_TYPE: self.params_transfer_type,
@@ -115,6 +115,19 @@ class ClientAPIBackendContext:
                 ConfigKey.SUBMIT_MODEL_TASK_NAME: self.submit_model_task_name,
             },
         }
+
+    def set_result_round(self, task_name: str, request: Shareable, result: Shareable) -> None:
+        """Return the requested round on the result for workflow bookkeeping.
+
+        An evaluation result keeps a round the trainer set explicitly, so the server
+        can reject metrics that were computed on another round's model.
+        """
+        current_round = request.get_header(AppConstants.CURRENT_ROUND)
+        if current_round is None:
+            return
+        if task_name == self.evaluate_task_name and result.get_header(AppConstants.CURRENT_ROUND) is not None:
+            return
+        result.set_header(AppConstants.CURRENT_ROUND, current_round)
 
 
 class ClientAPIBackendSpec(ABC):
