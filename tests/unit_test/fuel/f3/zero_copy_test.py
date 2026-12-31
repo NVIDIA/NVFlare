@@ -687,6 +687,161 @@ def test_aio_conn_releases_pending_bytes_when_handshake_completes_mid_frame(monk
     assert aio_conn_module._pending_bytes == 0
 
 
+def _make_pre_handshake_data_frame(size: int) -> bytes:
+    buf = bytearray(size)
+    Prefix(length=size, type=Types.DATA, app_id=1).to_buffer(buf, 0)
+    return bytes(buf)
+
+
+def _make_paused_conn_manager():
+    from concurrent.futures import ThreadPoolExecutor
+
+    cm = ConnManager(Endpoint("local"))
+    cm.frame_mgr_executor.shutdown(wait=True)
+    cm.frame_mgr_executor = ThreadPoolExecutor(max_workers=1)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _block():
+        started.set()
+        release.wait(timeout=5)
+
+    blocker = cm.frame_mgr_executor.submit(_block)
+    assert started.wait(timeout=5)
+    return cm, release, blocker
+
+
+def _run_read_loop(data: bytes, cm: ConnManager):
+    from nvflare.fuel.f3.connection import ConnState
+    from nvflare.fuel.f3.sfm.conn_manager import SfmFrameReceiver
+
+    async def _run():
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = reader
+        conn.closing = False
+        conn.name = "test-aio"
+        conn.state = ConnState.IDLE
+        sfm_conn = SfmConnection(conn, Endpoint("local"))
+        conn.register_frame_receiver(SfmFrameReceiver(cm, sfm_conn))
+        await conn.read_loop()
+
+    asyncio.run(_run())
+
+
+def test_aio_conn_pre_handshake_queued_frames_stay_within_pending_budget(monkeypatch):
+    monkeypatch.setattr(aio_conn_module, "_PENDING_BYTES_LIMIT", 1024)
+    frame = _make_pre_handshake_data_frame(512)
+    cm, release_worker, blocker = _make_paused_conn_manager()
+    submitted = []
+    real_submit = cm.frame_mgr_executor.submit
+
+    def _record_submit(*args, **kwargs):
+        fut = real_submit(*args, **kwargs)
+        submitted.append(fut)
+        return fut
+
+    monkeypatch.setattr(cm.frame_mgr_executor, "submit", _record_submit)
+    try:
+        _run_read_loop(frame * 8, cm)
+
+        assert len(submitted) == 2
+        assert aio_conn_module._pending_bytes == 1024
+
+        release_worker.set()
+        blocker.result(timeout=5)
+        for fut in submitted:
+            fut.result(timeout=5)
+
+        assert aio_conn_module._pending_bytes == 0
+    finally:
+        release_worker.set()
+        cm.stop()
+
+
+def test_aio_conn_pre_handshake_cancelled_and_failed_submit_release_pending_bytes(monkeypatch):
+    monkeypatch.setattr(aio_conn_module, "_PENDING_BYTES_LIMIT", 1024)
+    frame = _make_pre_handshake_data_frame(512)
+
+    cm, release_worker, blocker = _make_paused_conn_manager()
+    submitted = []
+    real_submit = cm.frame_mgr_executor.submit
+
+    def _record_submit(*args, **kwargs):
+        fut = real_submit(*args, **kwargs)
+        submitted.append(fut)
+        return fut
+
+    monkeypatch.setattr(cm.frame_mgr_executor, "submit", _record_submit)
+    try:
+        _run_read_loop(frame, cm)
+        assert len(submitted) == 1
+        assert aio_conn_module._pending_bytes == 512
+        assert submitted[0].cancel()
+        assert aio_conn_module._pending_bytes == 0
+
+        release_worker.set()
+        blocker.result(timeout=5)
+    finally:
+        release_worker.set()
+        cm.stop()
+
+    for exc in (RuntimeError("executor down"), OSError("submit boom")):
+        cm = ConnManager(Endpoint("local"))
+        try:
+            monkeypatch.setattr(cm.frame_mgr_executor, "submit", Mock(side_effect=exc))
+            _run_read_loop(frame, cm)
+            assert aio_conn_module._pending_bytes == 0
+        finally:
+            cm.stop()
+
+    cm = ConnManager(Endpoint("local"))
+    try:
+        from nvflare.fuel.f3.connection import ConnState
+        from nvflare.fuel.f3.sfm.conn_manager import SfmFrameReceiver
+
+        conn = AioConnection.__new__(AioConnection)
+        conn.name = "test-aio"
+        conn.state = ConnState.IDLE
+        sfm_conn = SfmConnection(conn, Endpoint("local"))
+        reservation = aio_conn_module._PendingReservation()
+        reservation.reserve(512)
+        assert aio_conn_module._pending_bytes == 512
+        monkeypatch.setattr(sfm_conn, "record_receive_activity", Mock(side_effect=RuntimeError("activity boom")))
+        SfmFrameReceiver(cm, sfm_conn).process_frame_with_release(frame, reservation.release)
+        assert aio_conn_module._pending_bytes == 0
+    finally:
+        cm.stop()
+
+    async def cancel_stalled_read_loop():
+        stalled = asyncio.Event()
+        chunks = [frame[:PREFIX_LEN], frame[PREFIX_LEN : PREFIX_LEN + 100]]
+
+        class _StallReader:
+            async def read(self, _n: int) -> bytes:
+                if chunks:
+                    return chunks.pop(0)
+                stalled.set()
+                await asyncio.Event().wait()
+
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = _StallReader()
+        conn.closing = False
+        conn.name = "test-aio"
+        conn.state = ConnState.IDLE
+        conn.frame_receiver = None
+        task = asyncio.create_task(conn.read_loop())
+        await stalled.wait()
+        assert aio_conn_module._pending_bytes == PREFIX_LEN + 100
+        task.cancel()
+        await task
+
+    asyncio.run(cancel_stalled_read_loop())
+    assert aio_conn_module._pending_bytes == 0
+
+
 @pytest.mark.parametrize("use_parts", [False, True])
 def test_socket_conn_send_frame_parts_backpressure_timeout(monkeypatch, use_parts):
     class _WouldBlockSock:

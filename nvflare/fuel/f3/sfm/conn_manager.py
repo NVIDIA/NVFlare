@@ -418,9 +418,11 @@ class ConnManager(ConnMonitor):
             log.error(f"Error handling state change: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
 
-    def process_frame_task(self, sfm_conn: SfmConnection, frame: BytesAlike):
+    def process_frame_task(self, sfm_conn: SfmConnection, frame: BytesAlike, on_done=None):
 
         if self.stopped:
+            if on_done:
+                on_done()
             return
 
         try:
@@ -502,16 +504,23 @@ class ConnManager(ConnMonitor):
         except Exception as ex:
             log.error(f"Error processing frame: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
+        finally:
+            if on_done:
+                on_done()
 
-    def process_frame(self, sfm_conn: SfmConnection, frame: BytesAlike):
+    def process_frame(self, sfm_conn: SfmConnection, frame: BytesAlike, on_done=None):
         if self.stopped:
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            if on_done:
+                on_done()
             return
 
         try:
             prefix = Prefix.from_bytes(frame)
         except RuntimeError:
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            if on_done:
+                on_done()
             return
         except Exception:
             # Keep malformed-frame reporting in process_frame_task, which owns
@@ -519,16 +528,30 @@ class ConnManager(ConnMonitor):
             prefix = None
 
         if prefix is not None and prefix.type == Types.PING:
+            if on_done:
+                on_done()
             sfm_conn.send_heartbeat_async(Types.PONG)
             return
         if prefix is not None and prefix.type == Types.PONG:
+            if on_done:
+                on_done()
             log.debug(f"PONG received for {sfm_conn.conn}")
             return
 
         try:
-            self.frame_mgr_executor.submit(self.process_frame_task, sfm_conn, frame)
+            future = self.frame_mgr_executor.submit(self.process_frame_task, sfm_conn, frame, on_done)
         except RuntimeError:
+            if on_done:
+                on_done()
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            return
+        except BaseException:
+            if on_done:
+                on_done()
+            raise
+
+        if on_done:
+            future.add_done_callback(lambda _fut: on_done())
 
     def update_endpoint(self, sfm_conn: SfmConnection, data: dict):
 
@@ -728,13 +751,21 @@ class SfmFrameReceiver(FrameReceiver):
         self.conn = conn
 
     def process_frame(self, frame: BytesAlike):
-        self.conn.record_receive_activity()
+        self.process_frame_with_release(frame, None)
 
+    def process_frame_with_release(self, frame: BytesAlike, release):
         try:
-            self.conn_manager.process_frame(self.conn, frame)
+            self.conn.record_receive_activity()
+            self.conn_manager.process_frame(self.conn, frame, on_done=release)
         except Exception as ex:
+            if release:
+                release()
             log.error(f"Error processing frame: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
+        except BaseException:
+            if release:
+                release()
+            raise
 
     def on_receive_progress(self):
         self.conn.record_receive_activity()
