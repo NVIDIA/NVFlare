@@ -20,7 +20,8 @@ FedAvg is the foundational federated learning algorithm that trains models acros
 
 ### Basic Usage
 
-Run FedAvg with 8 clients, 50 rounds, and uniform data distribution (α=1.0):
+Follow the [simulator setup and dataset preparation](../README.md) first. From the `cifar10_fedavg` directory,
+run FedAvg with 8 clients, 50 rounds and α = 1.0.
 
 ```bash
 python job.py --n_clients 8 --num_rounds 50 --alpha 1.0
@@ -31,34 +32,57 @@ python job.py --n_clients 8 --num_rounds 50 --alpha 1.0
 #### Federated Learning Parameters
 - `--n_clients` - Number of FL clients (default: `8`)
 - `--num_rounds` - Number of FL rounds (default: `50`)
+- `--partition_seed` - Seed for the Dirichlet split (default: `0`)
 - `--alpha` - Data heterogeneity parameter (default: `0.5`)
-  - Higher values (e.g., 1.0) = more uniform/IID data distribution
+  - Higher values (e.g., 1.0) tend to give clients more similar class distributions
   - Lower values (e.g., 0.1) = more heterogeneous/non-IID distribution
 
 #### Training Parameters
 - `--aggregation_epochs` - Local epochs per round (default: `4`)
-- `--lr` - Learning rate (default: `0.01`)
+- `--lr` - Initial learning rate (default: `0.05`)
+- `--training_seed` - Optional base seed for shuffling, augmentation and dropout
+- `--max_grad_norm` - Positive limit on the joint L2 norm of local gradients (default: `10`)
+- `--no_grad_clip` - Disable clipping to reproduce the original optimizer settings
 - `--batch_size` - Training batch size (default: `64`)
 - `--num_workers` - Data loading workers (default: `2`)
 
-#### Learning Rate Scheduler
-- `--no_lr_scheduler` - Disable cosine annealing LR scheduler (enabled by default)
-- `--cosine_lr_eta_min_factor` - Minimum LR as factor of initial LR (default: `0.01`)
-
 #### Other Options
-- `--train_idx_root` - Root directory for data splits (default: `/tmp/cifar10_splits`)
-- `--evaluate_local` - Evaluate local model on validation set after each epoch
 - `--name` - Custom job name (default: auto-generated)
+
+### Reproducibility and numerical checks
+
+The model initializes with seed 42. By default each client continues from the random state left by initialization.
+Setting `--training_seed` starts a new random sequence for each client without changing the initial model or partition.
+For example, the following command gives sites 1 through 8 training seeds 143 through 150.
+
+```bash
+python job.py --alpha 0.1 --partition_seed 1 --training_seed 143
+```
+
+The simulator assigns site 1 the base seed and adds one for each subsequent site. Zero is a valid base seed.
+Even with fixed seeds, GPU algorithms and the order in which the server receives updates can affect results.
+
+With heterogeneous data, a large gradient on one client can trigger a sequence of increasingly large
+SGD updates and eventually a NaN loss (see [issue #5890](https://github.com/NVIDIA/NVFlare/issues/5890)).
+By default each client clips gradients to a joint L2 norm of 10 after backpropagation and before each
+SGD step. The initial learning rate stays at 0.05. Use `--no_grad_clip` for the original settings, or
+`--max_grad_norm` to set a different limit.
+
+If a loss or gradient becomes nonfinite, the client stops before the optimizer step and reports the site,
+round, local epoch, batch and learning rate. Round, epoch and batch indices start at zero.
+
+The cosine schedule spans `num_rounds × aggregation_epochs` local epochs and ends at 1% of the initial rate.
+Reducing the round count also changes the early learning rates.
 
 ## Examples
 
-### Uniform Data Distribution (α=1.0)
+### Lower heterogeneity (α=1.0)
 
 ```bash
 python job.py --n_clients 8 --num_rounds 50 --alpha 1.0
 ```
 
-**Expected Result:** ~89.4% validation accuracy
+Historical validation accuracy was about 89.4%.
 
 ### Moderate Heterogeneity (α=0.5)
 
@@ -66,7 +90,7 @@ python job.py --n_clients 8 --num_rounds 50 --alpha 1.0
 python job.py --n_clients 8 --num_rounds 50 --alpha 0.5
 ```
 
-**Expected Result:** ~88.5% validation accuracy
+Historical validation accuracy was about 88.5%.
 
 ### High Heterogeneity (α=0.1)
 
@@ -74,12 +98,12 @@ python job.py --n_clients 8 --num_rounds 50 --alpha 0.5
 python job.py --n_clients 8 --num_rounds 50 --alpha 0.1
 ```
 
-**Expected Result:** ~80.7% validation accuracy
+Historical validation accuracy was about 80.7%.
 
 ### Custom Learning Rate
 
 ```bash
-python job.py --n_clients 8 --num_rounds 50 --alpha 0.1 --lr 0.05
+python job.py --n_clients 8 --num_rounds 50 --alpha 0.1 --lr 0.03
 ```
 
 ### More Clients, Shorter Rounds
@@ -120,23 +144,23 @@ The server uses NVFlare's default Aggregator:
 ### Data Heterogeneity
 
 The `alpha` parameter controls data heterogeneity via Dirichlet sampling:
-- **α = 1.0**: Near-uniform distribution (IID)
+- **α = 1.0**: Lower heterogeneity
 - **α = 0.5**: Moderate non-IID distribution
 - **α = 0.3**: High non-IID distribution
 - **α = 0.1**: Very high non-IID distribution
 
 Lower alpha values make the federated learning task more challenging.
 
-## Performance Comparison
+## Historical Performance Comparison
 
 | Alpha | Val Accuracy | Description |
 |-------|-------------|-------------|
-| 1.0 | 89.4% | Uniform distribution, best performance |
+| 1.0 | 89.4% | Lower heterogeneity |
 | 0.5 | 88.5% | Moderate heterogeneity |
 | 0.3 | 85.1% | High heterogeneity |
 | 0.1 | 80.7% | Very high heterogeneity, challenging |
 
-*Results from 8 clients, 50 rounds, 4 local epochs per round.*
+*These historical results predate default gradient clipping. They used 8 clients, 50 rounds and 4 local epochs per round.*
 
 ## Viewing Results
 

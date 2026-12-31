@@ -14,12 +14,13 @@
 
 import argparse
 import copy
+import math
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from data.cifar10_data_utils import create_data_loaders, create_datasets
-from model import ModerateCNN
+from model import ModerateCNN, set_seed
 from train_utils import compute_model_diff, evaluate, get_lr_values
 
 # Import nvflare client API
@@ -37,6 +38,32 @@ if torch.cuda.is_available():
     torch.backends.cudnn.benchmark = True
 
 
+def set_training_seed(site_name, training_seed):
+    """Optionally start a distinct random sequence for each simulated site after model initialization."""
+    if training_seed is None:
+        return None
+
+    # The splitter names the sites site-1 through site-N.
+    site_seed = training_seed + int(site_name.removeprefix("site-")) - 1
+    set_seed(site_seed)
+    return site_seed
+
+
+def check_gradients(model, max_grad_norm, context):
+    """Reject nonfinite gradients before SGD can update weights or momentum."""
+    if max_grad_norm is not None:
+        try:
+            nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm, error_if_nonfinite=True)
+        except RuntimeError as exc:
+            raise RuntimeError(f"Gradient clipping failed ({context}): {exc}") from exc
+    else:
+        # Check all gradients with one device synchronization. The infinity norm
+        # avoids overflow from squaring large but finite values.
+        norms = [torch.linalg.vector_norm(p.grad, ord=torch.inf) for p in model.parameters() if p.grad is not None]
+        if not torch.isfinite(torch.stack(norms)).all():
+            raise FloatingPointError(f"Nonfinite gradient ({context})")
+
+
 def main(args):
     model = ModerateCNN()
 
@@ -51,6 +78,8 @@ def main(args):
     # Initializes NVFlare client API
     flare.init()
     site_name = flare.get_site_name()
+    site_seed = set_training_seed(site_name, args.training_seed)
+    print(f"{site_name}: training_seed={site_seed} lr={args.lr} max_grad_norm={args.max_grad_norm}")
 
     print(f"Create datasets for site {site_name}")
     train_dataset, valid_dataset = create_datasets(site_name, train_idx_root=args.train_idx_root)
@@ -95,10 +124,10 @@ def main(args):
 
         # Calculate total steps
         steps = args.aggregation_epochs * len(train_loader)
-        curr_lr = get_lr_values(optimizer)[0]  # Initialize learning rate before training loop
         for epoch in range(args.aggregation_epochs):  # loop over the dataset multiple times
             model.train()
             running_loss = 0.0
+            curr_lr = get_lr_values(optimizer)[0]
             for i, data in enumerate(train_loader, 0):
                 # get the inputs; data is a list of [inputs, labels]
                 # (optional) use GPU to speed things up
@@ -110,12 +139,17 @@ def main(args):
                 # forward + backward + optimize
                 outputs = model(inputs)
                 loss = criterion(outputs, labels)
+                context = f"site={site_name} round={input_model.current_round} epoch={epoch} batch={i} lr={curr_lr}"
+                loss_value = loss.item()
+                if not math.isfinite(loss_value):
+                    raise FloatingPointError(f"Nonfinite loss {loss_value} ({context})")
 
                 loss.backward()
+                check_gradients(model, args.max_grad_norm, context)
                 optimizer.step()
 
                 # accumulate loss
-                running_loss += loss.item()
+                running_loss += loss_value
 
             # Report loss at the end of each epoch
             avg_loss = running_loss / len(train_loader)
@@ -123,7 +157,6 @@ def main(args):
             summary_writer.add_scalar(tag="global_round", scalar=input_model.current_round, global_step=global_epoch)
             summary_writer.add_scalar(tag="global_epoch", scalar=global_epoch, global_step=global_epoch)
             summary_writer.add_scalar(tag="train_loss", scalar=avg_loss, global_step=global_epoch)
-            curr_lr = get_lr_values(optimizer)[0]  # Get current learning rate
             print(
                 f"{site_name}: Epoch [{epoch + 1}/{args.aggregation_epochs}] - Average Loss: {avg_loss:.4f} - Learning Rate: {curr_lr:.6f}"
             )
@@ -176,6 +209,8 @@ if __name__ == "__main__":
         help="Number of local training epochs per client and FL round. Default is 4.",
     )
     parser.add_argument("--lr", type=float, default=1e-2, help="Learning rate. Default is 1e-2.")
+    parser.add_argument("--training_seed", type=int, help="Base seed for client training")
+    parser.add_argument("--max_grad_norm", type=float, help="Maximum L2 norm for local gradients")
     parser.add_argument(
         "--no_lr_scheduler",
         action="store_true",
@@ -195,5 +230,7 @@ if __name__ == "__main__":
         help="Whether to evaluate the local model on the validation set. Default is False.",
     )
     args = parser.parse_args()
+    if args.max_grad_norm is not None and (not math.isfinite(args.max_grad_norm) or args.max_grad_norm <= 0):
+        parser.error("--max_grad_norm must be finite and positive")
 
     main(args)
