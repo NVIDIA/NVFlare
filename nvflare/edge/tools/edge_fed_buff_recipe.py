@@ -227,11 +227,16 @@ class EdgeFedBuffRecipe(Recipe):
         simulation_config: Configuration for simulated devices settings (optional).
         custom_source_root: Path to custom source code (optional).
         device_wait_timeout: Timeout in seconds for waiting for sufficient devices
-            to join before stopping the job. None means wait indefinitely.
+            to join or refill the selection before stopping the job.
+            None means wait indefinitely.
             WARNING: when device_reuse=False with a finite device pool, leaving this
             as None can cause the job to hang indefinitely once the pool is exhausted.
             In that case, set an explicit timeout (e.g., 300.0 seconds).
             Default: None
+        selection_progress_timeout: Optional global timeout in seconds for waiting
+            for any selected device to report an update while a selection is
+            non-empty. When None, the workflow can stall if selected devices
+            stop reporting. Default: None
     """
 
     def __init__(
@@ -245,6 +250,7 @@ class EdgeFedBuffRecipe(Recipe):
         simulation_config: SimulationConfig = None,
         custom_source_root: str = None,
         device_wait_timeout: Optional[float] = None,
+        selection_progress_timeout: Optional[float] = None,
     ):
         # Validate initial_ckpt
         _EdgeFedBuffValidator(initial_ckpt=initial_ckpt)
@@ -270,6 +276,12 @@ class EdgeFedBuffRecipe(Recipe):
         if device_wait_timeout is not None and device_wait_timeout <= 0:
             raise ValueError(f"device_wait_timeout must be a positive number or None, got {device_wait_timeout}")
         self.device_wait_timeout = device_wait_timeout
+
+        if selection_progress_timeout is not None and selection_progress_timeout <= 0:
+            raise ValueError(
+                f"selection_progress_timeout must be a positive number or None, got {selection_progress_timeout}"
+            )
+        self.selection_progress_timeout = selection_progress_timeout
 
         # Determine model instance for evaluation (handle dict config vs model instance)
         if isinstance(model, dict):
@@ -378,6 +390,7 @@ class EdgeFedBuffRecipe(Recipe):
             device_manager_id=device_manager_id,
             max_model_version=self.model_manager_config.max_model_version,
             device_wait_timeout=self.device_wait_timeout,
+            selection_progress_timeout=self.selection_progress_timeout,
         )
         job.configure_server(
             assessor=assessor,
