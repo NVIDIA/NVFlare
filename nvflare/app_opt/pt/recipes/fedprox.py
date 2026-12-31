@@ -41,6 +41,9 @@ class FedProxRecipe(FedAvgRecipe):
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
         keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
         model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
+        auto_validate: Enable automatic evaluation in Lightning step sync. With compute_metrics(batch),
+            score each incoming model and answer validation requests. With validation_step() alone,
+            answer standalone requests only. Defaults to False. Set evaluate_final_model separately.
         name: Name of the federated learning job. Defaults to "fedprox".
         model: Initial PyTorch model, model configuration dictionary, or None.
         initial_ckpt: Absolute path to a pre-trained checkpoint.
@@ -125,6 +128,7 @@ class FedProxRecipe(FedAvgRecipe):
         final_evaluation_timeout: int = 6000,
         keep_model_history: bool = False,
         model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         # FedAvgRecipe builds the controller through _get_controller_kwargs(), so this must precede super().__init__.
         self.fedprox_mu = validate_fedprox_mu(fedprox_mu)
@@ -167,6 +171,7 @@ class FedProxRecipe(FedAvgRecipe):
             final_evaluation_timeout=final_evaluation_timeout,
             keep_model_history=keep_model_history,
             model_history_interval=model_history_interval,
+            auto_validate=auto_validate,
         )
 
     def _get_controller_kwargs(self) -> dict[str, Any]:

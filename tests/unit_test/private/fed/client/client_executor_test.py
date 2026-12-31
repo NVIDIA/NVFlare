@@ -3508,19 +3508,24 @@ def test_cleanup_pending_age_and_reminders_are_rate_limited(tmp_path, monkeypatc
     executor.run_processes["job-1"] = {RunProcessKey.JOB_HANDLE: _PendingJobHandle()}
     executor._retain_cleanup_owner("job-1")
     caplog.clear()
+
+    def reminders():
+        # Background threads left by other tests can log through the root logger too.
+        return [record for record in caplog.records if record.name == executor.logger.name]
+
     with caplog.at_level(logging.WARNING):
         now[0] = 399.0
         assert executor.get_run_processes_keys() == ["job-1"]
         assert executor.check_status("job-1") == "cleanup pending (age 299s)"
-        assert not caplog.records
+        assert not reminders()
         now[0] = 400.0
         for _ in range(5):
             executor.get_run_processes_keys()
-        assert len(caplog.records) == 1
+        assert len(reminders()) == 1
         assert "age 300s" in caplog.text
         now[0] = 700.0
         executor.get_run_processes_keys()
-        assert len(caplog.records) == 2
+        assert len(reminders()) == 2
         assert "age 600s" in caplog.text
 
 

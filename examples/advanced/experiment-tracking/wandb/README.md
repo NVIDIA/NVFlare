@@ -8,7 +8,7 @@ with **Weights & Biases (WandB)** experiment tracking.
 
 ## Overview
 
-This example demonstrates Weights & Biases tracking with flexible options for server-side or client-side metric collection:
+This example demonstrates Weights & Biases tracking. Clients stream their metrics to the server, which logs them to W&B:
 
 ```python
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
@@ -40,7 +40,7 @@ wandb_config = {
     }
 }
 
-# Server-side tracking (centralized)
+# Stream client metrics to the server
 add_experiment_tracking(recipe, "wandb", tracking_config=wandb_config)
 
 env = SimEnv(num_clients=2)
@@ -85,26 +85,15 @@ another `wandb_args.settings.base_url` require that complete URL in `wandb_base_
 {"wandb_base_urls": ["https://tracking.example.org"]}
 ```
 
-Apply the setting at the server or each client running a receiver. Job-local
+Apply the setting at the server, which runs the receiver. Job-local
 resources cannot grant approval. Only approve backends trusted with the site's
 W&B key and tracking data. Configure proxies in the site process environment;
 job settings cannot override proxies or disable TLS verification.
 
 ### 4. Run the Experiment
 
-**Server-side tracking** (default - centralized metrics):
 ```bash
 python job.py
-```
-
-**Client-side tracking** (decentralized - each site separate):
-```bash
-python job.py --streamed_to_clients --disable_server_tracking
-```
-
-**Both server and client tracking**:
-```bash
-python job.py --streamed_to_clients
 ```
 
 ---
@@ -131,8 +120,6 @@ With `mode: "online"`, these files sync automatically to the WandB cloud.
 
 ## How It Works
 
-This example supports both **server-side** and **client-side** tracking modes.
-
 ### Logging Metrics (in `client.py`)
 
 Your training script logs metrics using NVFlare's tracking API:
@@ -146,7 +133,7 @@ wandb.log({"train/loss": loss, "train/accuracy": accuracy}, step=epoch)
 
 This creates a **local event** (`analytix_log_stats`) on the **NVFlare Client** side.
 
-### Mode 1: Server-Side Tracking (Centralized)
+### Streaming to the Server
 
 ```python
 # All clients stream to server, server logs to WandB
@@ -163,35 +150,13 @@ add_experiment_tracking(recipe, "wandb", tracking_config=wandb_config)
 
 **Result**: Single centralized WandB run with all clients' metrics combined.
 
-### Mode 2: Client-Side Tracking (Decentralized)
-
-```python
-# Each client logs to its own WandB run
-add_experiment_tracking(
-    recipe,
-    "wandb",
-    tracking_config=client_config,
-    client_side=True,
-    server_side=False,
-)
-```
-
-**Event Flow**:
-1. User's training script (`client.py`) logs metrics via `WandBWriter`
-2. NVFlare Client creates local event: `analytix_log_stats`
-3. `WandBReceiver` on NVFlare Client listens for `analytix_log_stats` (no conversion to federated event)
-4. Receiver writes to WandB
-
-**Result**: Each client has its own separate WandB run. Metrics never leave the client.
-
 ### Key Terminology
 
 To avoid confusion:
 - **`client.py`**: Your training script (user code that logs metrics)
 - **NVFlare Client**: The FL client runtime that executes your training script
 - **NVFlare Server**: The FL server that coordinates training
-- **Server-Side Tracking**: Receiver on NVFlare Server (listens for `fed.analytix_log_stats`)
-- **Client-Side Tracking**: Receiver on NVFlare Client (listens for `analytix_log_stats`)
+- **Receiver**: Component on the NVFlare Server that listens for `fed.analytix_log_stats`
 
 ---
 
@@ -239,33 +204,19 @@ The example supports several CLI arguments:
 python job.py \
     --n_clients 3 \
     --num_rounds 10 \
-    --script client.py \
-    --streamed_to_clients \
-    --disable_server_tracking
+    --script client.py
 ```
 
 - `--n_clients`: Number of clients (default: 2)
 - `--num_rounds`: Training rounds (default: 5)
 - `--script`: Training script path (default: client.py)
 - `--launch_external_process`: Run training in external process
-- `--streamed_to_clients`: Enable client-side tracking (default: disabled)
-- `--disable_server_tracking`: Disable server-side tracking (default: enabled)
 
 To export the Recipe job without running it:
 
 ```bash
 python job.py --export --export-dir /tmp/nvflare/jobs/job_config
 ```
-
----
-
-## Tracking Modes Comparison
-
-| Mode | Command | Use Case | WandB Runs |
-|------|---------|----------|------------|
-| **Server-only** | `python job.py` | Centralized monitoring | 1 run (all clients combined) |
-| **Client-only** | `python job.py --streamed_to_clients --disable_server_tracking` | Site-specific analysis | N runs (1 per client) |
-| **Both** | `python job.py --streamed_to_clients` | Complete visibility | N+1 runs (1 per client + 1 aggregated) |
 
 ---
 
@@ -347,13 +298,6 @@ python3 -c "import wandb; wandb.login()"
 Check that WandB mode is "online":
 ```python
 wandb_config = {"mode": "online", ...}
-```
-
-### Multiple Clients Same Run
-
-Ensure client-side tracking uses unique run names:
-```python
-"name": f"nvflare-{site_name}",  # Different per client
 ```
 
 ---

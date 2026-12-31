@@ -16,7 +16,9 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Union
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.filter import Filter
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
 from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
 from nvflare.fuel.utils.fobs import Decomposer
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
@@ -28,6 +30,7 @@ from nvflare.fuel.utils.secret_utils import (
 )
 from nvflare.job_config.api import FedJob
 from nvflare.job_config.defs import FilterType
+from nvflare.job_config.fed_app_config import ClientAppConfig
 from nvflare.recipe import _args, _run_summary
 
 # Preserve the existing public default while keeping argument handling private.
@@ -203,6 +206,7 @@ class Recipe(ABC):
         self._configured_site_names = None
         self._client_apps_prepared = False
         self._cse_added = False
+        self._stream_client_metrics = False
         warn_on_potential_secrets(getattr(job, "name", None), context="recipe parameter 'name'")
 
     def _warn_potential_secrets_in_params(self):
@@ -305,6 +309,27 @@ class Recipe(ABC):
 
         self._prepare_client_apps()
         self._client_apps_prepared = True
+
+    def _add_client_metric_streaming(self) -> None:
+        """Make every client app stream its metrics to the server when experiment tracking is enabled.
+
+        Runs after finalize(), when all client apps exist. Client apps that already convert metric
+        events for the receiver are left alone, because a second converter would record every metric twice.
+        """
+        if not self._stream_client_metrics:
+            return
+
+        for target, app in self._job._deploy_map.items():
+            if not isinstance(app.app_config, ClientAppConfig):
+                continue
+            if any(
+                isinstance(component, ConvertToFedEvent)
+                and ANALYTIC_EVENT_TYPE in component.events_to_convert
+                and component.fed_event_prefix == FED_EVENT_PREFIX
+                for component in app.app_config.components.values()
+            ):
+                continue
+            self._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), target, id="event_to_fed")
 
     def _validate_before_use(self) -> None:
         """Validate recipe state immediately before export or execution."""
@@ -711,6 +736,7 @@ class Recipe(ABC):
         self._validate_before_use()
         self._ensure_client_apps_prepared()
         self.finalize()
+        self._add_client_metric_streaming()
         self._warn_potential_secrets_in_params()
         with self._temporary_exec_params(server_exec_params=server_exec_params, client_exec_params=client_exec_params):
             if env is not None:
@@ -734,6 +760,7 @@ class Recipe(ABC):
         self._validate_before_use()
         self._ensure_client_apps_prepared()
         self.finalize()
+        self._add_client_metric_streaming()
         self._warn_potential_secrets_in_params()
         with self._temporary_exec_params(server_exec_params=server_exec_params, client_exec_params=client_exec_params):
             self.process_env(env)

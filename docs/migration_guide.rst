@@ -96,6 +96,73 @@ as of NVFlare 2.10. This covers horizontal/vertical federated histogram
 training and encryption plugins. Existing APIs remain available in 2.10.
 Tree-based bagging/cyclic with standard XGBoost remains supported.
 
+Experiment Tracking Always Streams to the Server
+------------------------------------------------
+
+``add_experiment_tracking()`` no longer accepts ``client_side``,
+``server_side``, or ``clients``. Passing any of them raises ``TypeError``.
+It always streams client metrics to the server and records them there, which was
+already the default:
+
+.. code-block:: python
+
+   add_experiment_tracking(recipe, "mlflow")
+
+Remove these arguments from your job scripts. If you used ``client_side=True``
+with ``server_side=False`` to keep metrics at each site, remove the whole call
+instead. Removing only the arguments turns on streaming to the server.
+
+This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did not
+send metrics from in-process training scripts, and Flower jobs recorded nothing
+in MLflow. If those jobs already call this function, their metrics now reach the
+server.
+
+Without this function, metrics that training scripts log stay at the site. In 2.9, FedAvg-style
+recipes, external-process scripts, and Flower jobs sent metrics to the server
+even when nothing there recorded them. Logged metrics now leave a site only through a
+``ConvertToFedEvent`` client component, which this function adds. The
+histogram-based XGBoost recipes still include that component and a TensorBoard
+receiver by default.
+
+This covers metrics logged with a tracking writer, such as ``SummaryWriter``.
+Metrics that a script returns in ``FLModel.metrics`` are part of the training
+result and still go to the server, with or without experiment tracking.
+
+If you set ``{"events": ["analytix_log_stats"]}`` to make MLflow record Flower
+metrics in 2.9, remove ``events``. The default now works, and the old setting
+records nothing.
+
+If your job adds a tracking receiver to the server itself, add that component to
+each client target too. Otherwise the receiver gets no metrics:
+
+.. code-block:: python
+
+   job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), "site-1", id="event_to_fed")
+
+``BaseFedJob`` automatically adds the converter when ``analytics_receiver``
+subscribes to client metrics, unless you supply your own ``convert_to_fed_event``.
+If you supply one, make sure it forwards ``analytix_log_stats`` with the default
+``fed.`` prefix.
+
+``ConvertToFedEvent`` with an empty ``fed_event_prefix`` no longer sends events to
+the server, because an event without a prefix is a local event. Use the default
+``fed.`` prefix.
+
+Keeping metrics at the site by default applies to jobs you create or export with
+2.10. Jobs exported with 2.9 keep their configuration, so FedAvg-style jobs still
+include ``ConvertToFedEvent`` and Flower jobs still send metrics to the server.
+Export them again to get the new behavior.
+
+One kind of 2.9 export does change: a job that uses ``ClientAPIExecutor`` in
+``external_process`` or ``attach`` mode without ``ConvertToFedEvent`` no longer
+sends metrics. If it has a tracking receiver on the server, export it again with
+2.10 or add the component to ``config_fed_client.json``.
+
+To record metrics at each site instead, do not call this function. Export the
+job and add a receiver to each client configuration, as described in
+:ref:`streaming_metrics_to_clients`. This now works for external-process scripts
+too.
+
 MLflow Tracking Backend by Study
 --------------------------------
 

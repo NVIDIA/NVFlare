@@ -49,6 +49,7 @@ class ConfigKey:
     SERVER_EXPECTED_FORMAT = "server_expected_format"
     TRANSFER_TYPE = "transfer_type"
     TRAIN_WITH_EVAL = "train_with_eval"
+    AUTO_VALIDATE = "auto_validate"
     TRAIN_TASK_NAME = "train_task_name"
     EVAL_TASK_NAME = "eval_task_name"
     SUBMIT_MODEL_TASK_NAME = "submit_model_task_name"
