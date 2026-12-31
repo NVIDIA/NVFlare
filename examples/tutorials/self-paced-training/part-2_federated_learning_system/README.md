@@ -21,6 +21,8 @@ For **development notebooks**, install the local source with the PyTorch and mon
 NVFL_BASE_VERSION=2.10.0 python -m pip install -e ".[PT,MONITORING]"
 ```
 
+An editable install can print a setuptools `BuildBackendWarning`. If pip finishes successfully and [the kernel check in the introduction](part-2_introduction.ipynb) finds the expected versions, you can continue.
+
 For a **published 2.10 release**, use the matching release notebooks and run `python -m pip install -r "$course/requirements.txt"` in place of the development install. The requirements include NVFlare. Keep the matching source and package together when switching versions.
 
 Each training section includes its own `code/job.py`, `client.py`, `model.py`, `prepare_data.py` and `requirements.txt`. Keep the files together. From a training section’s `code/` directory, run `python job.py` for simulation or `python job.py --export --export-dir ./exports` to build the job package. Both commands work without Jupyter.
