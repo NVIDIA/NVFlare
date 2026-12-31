@@ -187,6 +187,20 @@ def _parquet(dataset, budget):
     return objects
 
 
+def _sqlite_type(declared):
+    """Keep type names and numeric modifiers only. SQLite also accepts arbitrary quoted declarations."""
+    name = _TYPE_LABELS.sub(r"\1", declared)
+    name = re.sub(r"/\*.*?\*/|--[^\n]*", " ", name, flags=re.DOTALL).strip()
+    # Permit ordinary identifiers and common multi-word SQL types, not arbitrary prose.
+    match = re.fullmatch(
+        r"([A-Z_]\w*|DOUBLE PRECISION|UNSIGNED BIG INT|VARYING CHARACTER|NATIVE CHARACTER|CHARACTER VARYING)"
+        r"\s*(\(\s*\d+\s*(?:,\s*\d+\s*)?\))?",
+        " ".join(name.split()),
+        re.IGNORECASE | re.ASCII,
+    )
+    return "".join(match.groups("")) if match else None
+
+
 def _database_file(dataset, budget):
     """The upstream SQL importer reads DDL. Extract definitions from the read-only file catalog."""
     from datacontract.imports.sql_importer import map_type_from_sql
@@ -263,8 +277,14 @@ def _database_file(dataset, budget):
             # The importer rewrites SQLite types, e.g. BOOLEAN as INTEGER. Publish the declared type.
             declared = native_types[obj["name"], prop["name"]]
             if declared:
-                prop["physicalType"] = declared
-                prop["logicalType"] = map_type_from_sql(declared)[0]
+                physical = _sqlite_type(declared)
+                if not physical:
+                    # The importer may have copied the same free text. Keep the column without a type.
+                    prop.pop("physicalType", None)
+                    prop.pop("logicalType", None)
+                    continue
+                prop["physicalType"] = physical
+                prop["logicalType"] = map_type_from_sql(physical)[0]
                 if prop["logicalType"] is None:
                     del prop["logicalType"]
     # The DDL of a selected table can reference a table outside the publication scope. ODCS also cannot

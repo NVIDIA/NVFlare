@@ -211,6 +211,9 @@ class TestValidation:
             "s3://bucket/key?X-Amz-Signature=SECRET",  # presigned
             "https://storage.googleapis.com/b/o?X-Goog-Signature=SECRET",
             "jdbc:postgresql://db:5432/x?user=u&password=SECRET",
+            "postgresql://db/x?sslpassword=SECRET",
+            "postgresql+psycopg://db/x?sslmode=require&SSL%50assword=SECRET",
+            "mssql+pyodbc:///?odbc_connect=DSN%3Dapproved%3Bsslpassword%3DSECRET",
             "https://api.example/v1?api_key=SECRET",
             "https://api.example/v1?Token=SECRET",
             "mssql+pyodbc:///?odbc_connect=DRIVER%3D%7BODBC+Driver+18%7D%3BPwD%3DSECRET",
