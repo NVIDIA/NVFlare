@@ -107,7 +107,7 @@ Unknown keys outside `usage` sections, wrong value types, a missing `type` or `u
 - is missing;
 - is not absolute (it has no scheme);
 - is a `file` URI with a host, a query or a fragment, or a path that is not absolute;
-- contains a password (`user:password@`), or a query parameter that carries a credential, by name and case-insensitively: `password`, `pwd`, `secret`, `token`, `api_key`, `sig`, `signature`, `X-Amz-Signature`, `X-Goog-Signature` and similar (signed and SAS URLs, connection strings with passwords). A URI is not secret; credentials go in `secrets`.
+- contains a password (`user:password@`), or a query parameter that carries a credential, by name and case-insensitively: `password`, `sslpassword`, `pwd`, `secret`, `token`, `api_key`, `sig`, `signature`, `X-Amz-Signature`, `X-Goog-Signature` and similar (signed and SAS URLs, connection strings with passwords). A URI is not secret; credentials go in `secrets`.
 
 **Other consumers of the Config API.** For ODBC authentication using a database account, declare a DSN such as `mssql+pyodbc://study_dsn`
 and map `secrets.username` and `secrets.password` to the site's environment variable names. At connection

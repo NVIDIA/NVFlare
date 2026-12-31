@@ -201,8 +201,15 @@ class TestWorkspaceTransferManager:
             assert set(part["studies"]) <= {study}
             assert part["usage"] == {"catalog": {"limits": {"max_records": 5}}}
 
-    @pytest.mark.parametrize("uri", ["jdbc:sqlserver://db:1433;password=SECRET", "jdbc:mysql://user:SECRET@db/study"])
-    def test_jdbc_password_is_not_bundled(self, tmp_path, uri, caplog):
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "jdbc:sqlserver://db:1433;password=SECRET",
+            "jdbc:mysql://user:SECRET@db/study",
+            "postgresql://db/study?sslpassword=SECRET",
+        ],
+    )
+    def test_database_password_is_not_bundled(self, tmp_path, uri, caplog):
         root = tmp_path / "site"
         _make_workspace(str(root), JOB_ID)
         dataset = {"type": "sql", "uri": uri}
