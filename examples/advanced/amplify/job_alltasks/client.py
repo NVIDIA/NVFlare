@@ -227,16 +227,26 @@ def main():
         # (5) Evaluate the global model on all test sets
         global_metrics = []
         for regressor_idx, (dataloader_test, task_name) in enumerate(zip(dataloaders_test, args.tasks)):
-            global_mean_test_loss, global_rmse_test_loss, global_pearson_corr = evaluate_model(
+            global_result = evaluate_model(
                 model, dataloader_test, loss_fn, device, regressor_idx=regressor_idx, task_name=task_name
             )
-            global_metrics.append(
-                {"mean_loss": global_mean_test_loss, "rmse": global_rmse_test_loss, "pearson": global_pearson_corr}
+            global_metrics.append(global_result)
+            # Log test metrics and prediction spread to TensorBoard
+            writer.add_scalar(f"{client_name}/Loss/global_test_{task_name}", global_result["mean_loss"], global_step)
+            writer.add_scalar(f"{client_name}/RMSE/global_test_{task_name}", global_result["rmse"], global_step)
+            writer.add_scalar(f"{client_name}/Pearson/global_test_{task_name}", global_result["pearson"], global_step)
+            writer.add_scalar(f"{client_name}/PredStd/global_test_{task_name}", global_result["pred_std"], global_step)
+            writer.add_scalar(
+                f"{client_name}/LabelStd/global_test_{task_name}", global_result["label_std"], global_step
             )
-            # Log test metrics to TensorBoard
-            writer.add_scalar(f"{client_name}/Loss/global_test_{task_name}", global_mean_test_loss, global_step)
-            writer.add_scalar(f"{client_name}/RMSE/global_test_{task_name}", global_rmse_test_loss, global_step)
-            writer.add_scalar(f"{client_name}/Pearson/global_test_{task_name}", global_pearson_corr, global_step)
+            writer.add_scalar(
+                f"{client_name}/SpreadRatio/global_test_{task_name}", global_result["spread_ratio"], global_step
+            )
+            writer.add_scalar(
+                f"{client_name}/PearsonValid/global_test_{task_name}",
+                int(global_result["pearson_valid"]),
+                global_step,
+            )
 
         # Training loop
         for epoch in range(args.n_epochs):
@@ -290,16 +300,28 @@ def main():
             # Evaluate the local model after each epoch
             local_metrics = []
             for regressor_idx, (dataloader_test, task_name) in enumerate(zip(dataloaders_test, args.tasks)):
-                local_mean_test_loss, local_rmse_test_loss, local_pearson_corr = evaluate_model(
+                local_result = evaluate_model(
                     model, dataloader_test, loss_fn, device, regressor_idx=regressor_idx, task_name=task_name
                 )
-                local_metrics.append(
-                    {"mean_loss": local_mean_test_loss, "rmse": local_rmse_test_loss, "pearson": local_pearson_corr}
+                local_metrics.append(local_result)
+                # Log test metrics and prediction spread to TensorBoard
+                writer.add_scalar(f"{client_name}/Loss/local_test_{task_name}", local_result["mean_loss"], global_step)
+                writer.add_scalar(f"{client_name}/RMSE/local_test_{task_name}", local_result["rmse"], global_step)
+                writer.add_scalar(f"{client_name}/Pearson/local_test_{task_name}", local_result["pearson"], global_step)
+                writer.add_scalar(
+                    f"{client_name}/PredStd/local_test_{task_name}", local_result["pred_std"], global_step
                 )
-                # Log test metrics to TensorBoard
-                writer.add_scalar(f"{client_name}/Loss/local_test_{task_name}", local_mean_test_loss, global_step)
-                writer.add_scalar(f"{client_name}/RMSE/local_test_{task_name}", local_rmse_test_loss, global_step)
-                writer.add_scalar(f"{client_name}/Pearson/local_test_{task_name}", local_pearson_corr, global_step)
+                writer.add_scalar(
+                    f"{client_name}/LabelStd/local_test_{task_name}", local_result["label_std"], global_step
+                )
+                writer.add_scalar(
+                    f"{client_name}/SpreadRatio/local_test_{task_name}", local_result["spread_ratio"], global_step
+                )
+                writer.add_scalar(
+                    f"{client_name}/PearsonValid/local_test_{task_name}",
+                    int(local_result["pearson_valid"]),
+                    global_step,
+                )
 
         # End of training
 

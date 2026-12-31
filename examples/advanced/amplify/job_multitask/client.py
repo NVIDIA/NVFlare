@@ -201,13 +201,15 @@ def main():
         model = model.to(device)
 
         # (5) Evaluate the global model on the test set
-        global_mean_test_loss, global_rmse_test_loss, global_pearson_corr = evaluate_model(
-            model, dataloader_test, loss_fn, device
-        )
-        # Log test loss to TensorBoard
-        writer.add_scalar(f"{client_name}/Loss/global_test", global_mean_test_loss, global_step)
-        writer.add_scalar(f"{client_name}/RMSE/global_test", global_rmse_test_loss, global_step)
-        writer.add_scalar(f"{client_name}/Pearson/global_test", global_pearson_corr, global_step)
+        global_metrics = evaluate_model(model, dataloader_test, loss_fn, device)
+        # Log test loss and prediction spread to TensorBoard
+        writer.add_scalar(f"{client_name}/Loss/global_test", global_metrics["mean_loss"], global_step)
+        writer.add_scalar(f"{client_name}/RMSE/global_test", global_metrics["rmse"], global_step)
+        writer.add_scalar(f"{client_name}/Pearson/global_test", global_metrics["pearson"], global_step)
+        writer.add_scalar(f"{client_name}/PredStd/global_test", global_metrics["pred_std"], global_step)
+        writer.add_scalar(f"{client_name}/LabelStd/global_test", global_metrics["label_std"], global_step)
+        writer.add_scalar(f"{client_name}/SpreadRatio/global_test", global_metrics["spread_ratio"], global_step)
+        writer.add_scalar(f"{client_name}/PearsonValid/global_test", int(global_metrics["pearson_valid"]), global_step)
 
         # Training loop
         for epoch in range(args.n_epochs):
@@ -254,13 +256,17 @@ def main():
                 global_step += 1
 
             # Evaluate the local model after each epoch
-            local_mean_test_loss, local_rmse_test_loss, local_pearson_corr = evaluate_model(
-                model, dataloader_test, loss_fn, device
+            local_metrics = evaluate_model(model, dataloader_test, loss_fn, device)
+            # Log test loss and prediction spread to TensorBoard
+            writer.add_scalar(f"{client_name}/Loss/local_test", local_metrics["mean_loss"], global_step)
+            writer.add_scalar(f"{client_name}/RMSE/local_test", local_metrics["rmse"], global_step)
+            writer.add_scalar(f"{client_name}/Pearson/local_test", local_metrics["pearson"], global_step)
+            writer.add_scalar(f"{client_name}/PredStd/local_test", local_metrics["pred_std"], global_step)
+            writer.add_scalar(f"{client_name}/LabelStd/local_test", local_metrics["label_std"], global_step)
+            writer.add_scalar(f"{client_name}/SpreadRatio/local_test", local_metrics["spread_ratio"], global_step)
+            writer.add_scalar(
+                f"{client_name}/PearsonValid/local_test", int(local_metrics["pearson_valid"]), global_step
             )
-            # Log test loss to TensorBoard
-            writer.add_scalar(f"{client_name}/Loss/local_test", local_mean_test_loss, global_step)
-            writer.add_scalar(f"{client_name}/RMSE/local_test", local_rmse_test_loss, global_step)
-            writer.add_scalar(f"{client_name}/Pearson/local_test", local_pearson_corr, global_step)
 
         # End of training
 
@@ -269,10 +275,10 @@ def main():
             params=model.cpu().state_dict(),
             # Return global model performance metrics. Use negative RMSE as accuracy for global model selection.
             metrics={
-                "Loss": global_mean_test_loss,
-                "RMSE": global_rmse_test_loss,
-                "Pearson": global_pearson_corr,
-                "accuracy": -1 * global_rmse_test_loss,
+                "Loss": global_metrics["mean_loss"],
+                "RMSE": global_metrics["rmse"],
+                "Pearson": global_metrics["pearson"],
+                "accuracy": -1 * global_metrics["rmse"],
             },
             meta={"NUM_STEPS_CURRENT_ROUND": args.n_epochs * len(dataloader_train)},
         )

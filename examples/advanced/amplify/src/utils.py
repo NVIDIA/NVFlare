@@ -23,6 +23,10 @@ import numpy as np
 import torch
 from datasets import Features, Value, load_dataset
 
+# Predictions spanning less than 1% of the label spread are effectively constant for this
+# example. Pearson's r is invariant to that scale, so it is not interpretable below this ratio.
+MIN_SPREAD_RATIO = 0.01
+
 
 def load_and_validate_csv(train_csv, test_csv, verbose=True, max_samples=None, seed=42):
     """
@@ -196,6 +200,15 @@ def load_and_validate_csv(train_csv, test_csv, verbose=True, max_samples=None, s
     return dataset
 
 
+def _standard_deviation(values):
+    """Return 0 for exact constant arrays, nan for empty/non-finite arrays, else np.std."""
+    if values.size == 0 or not np.all(np.isfinite(values)):
+        return float("nan")
+    if np.ptp(values) == 0:
+        return 0.0
+    return float(np.std(values))
+
+
 def evaluate_model(model, dataloader_test, loss_fn, device, regressor_idx=None, task_name=None):
     """
     Evaluate model on test data and compute metrics.
@@ -209,7 +222,13 @@ def evaluate_model(model, dataloader_test, loss_fn, device, regressor_idx=None, 
         task_name (str, optional): Name of task for logging. Default: None
 
     Returns:
-        tuple: (mean_test_loss, rmse_test_loss, pearson_corr)
+        dict: Evaluation metrics with keys ``mean_loss``, ``rmse``, ``pearson``,
+        ``pred_std``, ``label_std``, ``spread_ratio``, and ``pearson_valid``.
+        ``spread_ratio`` is 0 for constant predictions and ``nan`` when the
+        label spread is zero or the inputs are non-finite. ``pearson_valid`` is
+        ``False`` when the correlation or spread ratio is non-finite, or when
+        ``spread_ratio`` is below ``MIN_SPREAD_RATIO``; the raw ``pearson`` value
+        is still returned in that case.
 
     Raises:
         ValueError: If dataloader is empty, indicating a data preparation issue
@@ -253,24 +272,45 @@ def evaluate_model(model, dataloader_test, loss_fn, device, regressor_idx=None, 
                 f"  3. Data preprocessing is not filtering out all samples"
             )
 
-        mean_test_loss = np.mean(test_loss)
-        rmse_test_loss = np.sqrt(np.mean(test_loss))
+        mean_test_loss = float(np.mean(test_loss))
+        rmse_test_loss = float(np.sqrt(np.mean(test_loss)))
 
-        # Calculate Pearson correlation
-        all_predictions = np.array(all_predictions)
-        all_labels = np.array(all_labels)
-        pearson_corr = np.corrcoef(all_predictions, all_labels)[0, 1]
+        # Calculate Pearson correlation and prediction/label spread. Pearson's r is
+        # invariant to affine rescaling, so a collapsed prediction head with a tiny
+        # nonzero spread can still report a large correlation.
+        all_predictions = np.asarray(all_predictions)
+        all_labels = np.asarray(all_labels)
+        pred_std = _standard_deviation(all_predictions)
+        label_std = _standard_deviation(all_labels)
+        if np.isfinite(pred_std) and np.isfinite(label_std) and label_std > 0:
+            spread_ratio = pred_std / label_std
+        else:
+            spread_ratio = float("nan")
+        if np.isfinite(pred_std) and np.isfinite(label_std) and pred_std > 0 and label_std > 0:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                pearson_corr = float(np.corrcoef(all_predictions, all_labels)[0, 1])
+        else:
+            pearson_corr = float("nan")
+        pearson_valid = bool(
+            np.isfinite(pearson_corr) and np.isfinite(spread_ratio) and spread_ratio >= MIN_SPREAD_RATIO
+        )
 
         # Print results
-        if task_name:
-            print(
-                f"\n>>> Task {task_name} - Test MSE loss: {mean_test_loss:.3f} "
-                f"Test RMSE loss: {rmse_test_loss:.3f} Pearson correlation: {pearson_corr:.3f}"
-            )
-        else:
-            print(
-                f"\n>>> Test MSE loss: {mean_test_loss:.3f} "
-                f"Test RMSE loss: {rmse_test_loss:.3f} Pearson correlation: {pearson_corr:.3f}"
-            )
+        task_prefix = f"Task {task_name} - " if task_name else ""
+        validity_note = "" if pearson_valid else " (predictions effectively constant or spread undefined)"
+        print(
+            f"\n>>> {task_prefix}Test MSE loss: {mean_test_loss:.3f} "
+            f"Test RMSE loss: {rmse_test_loss:.3f} Pearson correlation: {pearson_corr:.3f} "
+            f"Pred std: {pred_std:.3g} Label std: {label_std:.3g} "
+            f"Spread ratio: {spread_ratio:.3g}{validity_note}"
+        )
 
-    return mean_test_loss, rmse_test_loss, pearson_corr
+    return {
+        "mean_loss": mean_test_loss,
+        "rmse": rmse_test_loss,
+        "pearson": pearson_corr,
+        "pred_std": pred_std,
+        "label_std": label_std,
+        "spread_ratio": spread_ratio,
+        "pearson_valid": pearson_valid,
+    }
