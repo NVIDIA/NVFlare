@@ -1,15 +1,47 @@
 ---
 import { Image } from "astro:assets";
 import Layout from "@layouts/Layout.astro";
-import { researchProjects } from "../data/research";
+import researchReadme from "../../../research/README.md?raw";
+import { researchDetails } from "../data/research";
+import {
+  parseResearchCatalog,
+  resolveResearchUrl,
+} from "../data/research-catalog";
 
 const baseUrl = import.meta.env.BASE_URL;
 const docsBranch = import.meta.env.VITE_PUBLIC_GH_BRANCH || "main";
 // This catalog includes projects absent from release branches; examples link to main.
 const researchUrl = "https://github.com/NVIDIA/NVFlare/tree/main/research";
 const docsUrl = `https://nvflare.readthedocs.io/en/${docsBranch}`;
-const highlights = researchProjects.flatMap((project) =>
-  project.highlight ? [{ ...project, highlight: project.highlight }] : [],
+const detailsByUrl = new Map(
+  researchDetails.map((details) => [
+    resolveResearchUrl(details.listing).href,
+    details,
+  ]),
+);
+const researchProjects = parseResearchCatalog(researchReadme).map((entry) => {
+  const details = detailsByUrl.get(entry.url);
+  const topic = details?.topic ?? "Other research";
+  const search = [
+    entry.name,
+    entry.url,
+    topic,
+    details?.name,
+    details?.publication,
+    details?.paperTitle,
+    details?.highlight?.description,
+    details?.highlight?.example,
+    entry.description.map((part) => part.text).join(""),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return { ...entry, details, topic, search };
+});
+const listedUrls = new Set(researchProjects.map((entry) => entry.url));
+const highlights = [...detailsByUrl].flatMap(([url, details]) =>
+  listedUrls.has(url) && details.highlight
+    ? [{ ...details, url, highlight: details.highlight }]
+    : [],
 );
 const topics = [
   ...new Set(researchProjects.map((project) => project.topic)),
@@ -113,7 +145,7 @@ const tools = [
       </div>
       <div class="highlights">
         {highlights.map((project) => (
-          <article class="highlight" id={`highlight-${project.directory}`}>
+          <article class="highlight" id={`highlight-${project.highlight.id}`}>
             <div class="highlight-copy">
               <p class="project-meta">
                 {project.topic} <span aria-hidden="true"> / </span>{" "}
@@ -128,7 +160,7 @@ const tools = [
               </p>
               <div class="resource-links">
                 <a
-                  href={`${researchUrl}/${project.directory}`}
+                  href={project.url}
                   aria-label={`Explore ${project.name} example`}>
                   Explore example <span aria-hidden="true">&rarr;</span>
                 </a>
@@ -216,25 +248,29 @@ const tools = [
             <li
               data-project
               data-topic={project.topic}
-              data-search={`${project.name} ${project.directory} ${project.topic} ${project.publication} ${project.paperTitle} ${project.summary} ${project.highlight?.description ?? ""} ${project.highlight?.example ?? ""}`.toLowerCase()}>
+              data-search={project.search}>
               <div>
-                <h3>
-                  <a href={`${researchUrl}/${project.directory}`}>
-                    {project.name}
-                  </a>
-                </h3>
-                <p class="catalog-meta">
-                  {project.publication} <span aria-hidden="true">·</span>{" "}
-                  {project.topic}
-                </p>
+                <h3><a href={project.url}>{project.name}</a></h3>
+                {project.details && (
+                  <p class="catalog-meta">
+                    {project.details.publication} <span aria-hidden="true">·</span>{" "}
+                    {project.topic}
+                  </p>
+                )}
               </div>
-              <p class="project-summary">{project.summary}</p>
-              <a
-                class="paper-link"
-                href={project.paper}
-                aria-label={`Read paper: ${project.paperTitle}`}>
-                Paper <span aria-hidden="true">&nearr;</span>
-              </a>
+              <p class="project-summary">{project.description.map((part) =>
+                part.href && part.href !== project.details?.paper
+                  ? <a href={part.href}>{part.text}</a>
+                  : part.text
+              )}</p>
+              {project.details && (
+                <a
+                  class="paper-link"
+                  href={project.details.paper}
+                  aria-label={`Read paper: ${project.details.paperTitle}`}>
+                  Paper <span aria-hidden="true">&nearr;</span>
+                </a>
+              )}
             </li>
           ))}
         </ul>
@@ -605,6 +641,7 @@ const tools = [
   .support-links strong {
     color: #1a202c;
   }
+  .project-summary a,
   .support-links a {
     text-decoration: underline;
   }

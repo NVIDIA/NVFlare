@@ -16,7 +16,7 @@ site keeps control of its data and local execution.
 [Blogs](https://developer.nvidia.com/blog/tag/federated-learning) |
 [Talks & Papers](https://nvflare.readthedocs.io/en/main/publications_and_talks.html) |
 [Webinars](https://nvidia.github.io/NVFlare/webinars) |
-[Research](./research/README.md)
+[Research Catalog](https://nvidia.github.io/NVFlare/research/)
 
 [![Blossom-CI](https://github.com/NVIDIA/nvflare/workflows/Blossom-CI/badge.svg?branch=main)](https://github.com/NVIDIA/nvflare/actions)
 [![documentation](https://readthedocs.org/projects/nvflare/badge/?version=main)](https://nvflare.readthedocs.io/en/main/?badge=main)

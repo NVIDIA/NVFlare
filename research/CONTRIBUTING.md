@@ -48,6 +48,11 @@ reproduction by an NVFlare maintainer is not a prerequisite for every listing.
 
 ## Contribution Paths
 
+For either contribution path, list your project once in the appropriate
+`Project` / `Description` table in the [research README](./README.md). Link the project name to its local README or to the
+authors’ external NVFlare integration. The [research catalog](https://nvidia.github.io/NVFlare/research/)
+builds from these tables when the change lands on `main`.
+
 ### External Project Listings
 
 If your project already has its own author-maintained repository, we encourage
@@ -55,7 +60,7 @@ you to maintain the implementation and evaluation there and contribute a link
 to the [research README](./README.md). This keeps development with the project's
 authors and helps NVFlare users discover the work.
 
-Open a small documentation PR adding an entry to the README's project table with
+Open a small documentation PR adding an entry to the appropriate project table with
 the project name, a direct link to its NVFlare example or integration, and a short
 description identifying it as externally maintained. Keep the supporting
 documentation and validation evidence in the upstream project or link to them
