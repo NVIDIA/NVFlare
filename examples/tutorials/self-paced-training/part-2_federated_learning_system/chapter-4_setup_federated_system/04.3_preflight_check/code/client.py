@@ -89,34 +89,41 @@ def copy_weights(model):
 def main():
     args = training_parser().parse_args()
     flare.init()
-    model = create_model()
-    site = flare.get_site_name()
-    train_loader, eval_loader = make_loaders(site, args.batch_size)
-    print(f"{site}: batch_size={args.batch_size}, learning_rate={args.learning_rate}, local_epochs={args.local_epochs}")
-
-    while flare.is_running():
-        incoming = flare.receive()
-        # The configured workflows issue train and evaluate, not submit_model.
-        if not (flare.is_train() or flare.is_evaluate()):
-            raise RuntimeError("This client supports train and evaluate tasks")
-        model.load_state_dict(incoming.params)
-        accuracy = evaluate(model, eval_loader)
-        if flare.is_evaluate():
-            flare.send(FLModel(metrics={"accuracy": accuracy}, meta={"num_eval_samples": len(eval_loader.dataset)}))
-            continue
-
-        steps = train(model, train_loader, args.local_epochs, args.learning_rate)
-        local_accuracy = evaluate(model, eval_loader)
+    try:
+        model = create_model()
+        site = flare.get_site_name()
+        train_loader, eval_loader = make_loaders(site, args.batch_size)
         print(
-            f"Round {incoming.current_round}: received accuracy={accuracy:.1f}%, local accuracy={local_accuracy:.1f}%"
+            f"{site}: batch_size={args.batch_size}, learning_rate={args.learning_rate}, local_epochs={args.local_epochs}"
         )
-        flare.send(
-            FLModel(
-                params=copy_weights(model),
-                metrics={"accuracy": accuracy},
-                meta={"NUM_STEPS_CURRENT_ROUND": steps},
+
+        while flare.is_running():
+            incoming = flare.receive()
+            if incoming is None:
+                break
+            # The configured workflows issue train and evaluate, not submit_model.
+            if not (flare.is_train() or flare.is_evaluate()):
+                raise RuntimeError("This client supports train and evaluate tasks")
+            model.load_state_dict(incoming.params)
+            accuracy = evaluate(model, eval_loader)
+            if flare.is_evaluate():
+                flare.send(FLModel(metrics={"accuracy": accuracy}, meta={"num_eval_samples": len(eval_loader.dataset)}))
+                continue
+
+            steps = train(model, train_loader, args.local_epochs, args.learning_rate)
+            local_accuracy = evaluate(model, eval_loader)
+            print(
+                f"Round {incoming.current_round}: received accuracy={accuracy:.1f}%, local accuracy={local_accuracy:.1f}%"
             )
-        )
+            flare.send(
+                FLModel(
+                    params=copy_weights(model),
+                    metrics={"accuracy": accuracy},
+                    meta={"NUM_STEPS_CURRENT_ROUND": steps},
+                )
+            )
+    finally:
+        flare.shutdown()
 
 
 if __name__ == "__main__":
