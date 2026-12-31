@@ -13,10 +13,12 @@
 # limitations under the License.
 
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
-from nvflare.app_opt.lightning.evaluation import _find_metric_method, _scalars
+from nvflare.app_opt.lightning.evaluation import _find_metric_method, _loader_for_rank, _scalars
 from nvflare.client.lightning import compute_metrics
 
 
@@ -113,3 +115,34 @@ def test_restore_custom_train_hooks_and_mixed_child_modes(fails):
         assert scorer(trainer, model) == {"score": 1.0}
     assert model.training and model.adapter.training and not model.frozen.training
     assert not model.adapter.merged and model.adapter.weight.item() == 0.0
+
+
+def test_ddp_scoring_preserves_loader_settings_and_only_shards_indices():
+    from torch.utils.data import DataLoader
+
+    # Inspect configuration and batch indices only. Iterating the loader would start workers.
+    loader = DataLoader(
+        range(7),
+        batch_size=2,
+        num_workers=2,
+        worker_init_fn=torch.manual_seed,
+        generator=torch.Generator().manual_seed(42),
+        collate_fn=tuple,
+        multiprocessing_context="spawn",
+        prefetch_factor=3,
+        persistent_workers=True,
+        pin_memory=True,
+        timeout=15,
+    )
+    rank = SimpleNamespace(world_size=2, global_rank=1)
+    shard = _loader_for_rank(rank, loader, full_dataset=False)
+
+    assert shard.dataset is loader.dataset
+    assert list(shard.batch_sampler) == [[1, 3], [5]]
+    assert list(loader.batch_sampler) == [[0, 1], [2, 3], [4, 5], [6]]
+    assert shard.num_workers == 2 and shard.persistent_workers
+    assert shard.worker_init_fn is loader.worker_init_fn
+    assert shard.generator is loader.generator
+    assert shard.collate_fn is loader.collate_fn
+    assert shard.multiprocessing_context is loader.multiprocessing_context
+    assert shard.prefetch_factor == 3 and shard.pin_memory and shard.timeout == 15

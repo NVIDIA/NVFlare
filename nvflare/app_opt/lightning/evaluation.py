@@ -26,7 +26,7 @@ import torch
 from lightning_fabric.utilities.apply_func import move_data_to_device
 from pytorch_lightning.utilities.data import extract_batch_size
 from pytorch_lightning.utilities.model_helpers import is_overridden
-from torch.utils.data import BatchSampler, DataLoader, SequentialSampler, Subset
+from torch.utils.data import BatchSampler, DataLoader, SequentialSampler
 
 
 def compute_metrics(method):
@@ -159,7 +159,14 @@ def _loader_for_rank(trainer, loader, full_dataset):
     # DistributedSampler pads uneven datasets. Assign each example exactly once
     # and permit empty shards when the dataset is smaller than the world size.
     indices = range(trainer.global_rank, len(loader.dataset), trainer.world_size)
-    return DataLoader(Subset(loader.dataset, indices), batch_size=loader.batch_size, collate_fn=loader.collate_fn)
+    # Shard the sampler so worker_init_fn still sees the original dataset. Forward
+    # the installed PyTorch version's loader options, including worker and RNG settings.
+    options = {
+        name: getattr(loader, name)
+        for name in inspect.signature(DataLoader).parameters
+        if name not in ("dataset", "sampler", "batch_sampler", "shuffle") and hasattr(loader, name)
+    }
+    return DataLoader(loader.dataset, sampler=indices, **options)
 
 
 class _DeviceBatches:
