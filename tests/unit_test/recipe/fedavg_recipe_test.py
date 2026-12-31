@@ -1684,15 +1684,46 @@ def test_raw_trainer_requires_an_explicit_common_format(tmp_path, raw_settings):
 
     # A rejected configuration can be corrected before the client apps are built.
     for site in config.values():
-        site["server_expected_format"] = "numpy"
+        site["server_expected_format"] = "pytorch"
     set_per_site_config(recipe, config)
     recipe._ensure_client_apps_prepared()
     for site in config:
-        assert get_client_executor(recipe, site)._server_expected_format == ExchangeFormat.NUMPY
+        assert get_client_executor(recipe, site)._server_expected_format == ExchangeFormat.PYTORCH
+
+
+@pytest.mark.parametrize("recipe_format,site_format", [(None, "numpy"), ("pytorch", "numpy"), ("numpy", "pytorch")])
+def test_raw_trainer_cannot_override_initial_weight_format(tmp_path, recipe_format, site_format):
+    script = tmp_path / "train.py"
+    script.touch()
+    recipe = FedAvgRecipe(
+        model=nn.Linear(2, 1), min_clients=2, train_script=str(script), server_expected_format=recipe_format
+    )
+    config = {
+        "site-1": {"framework": "raw", "server_expected_format": site_format},
+        "site-2": {"server_expected_format": site_format},
+    }
+    with pytest.raises(ValueError, match="raw.*server_expected_format.*recipe"):
+        set_per_site_config(recipe, config)
+
+
+@pytest.mark.parametrize("conversion,server_format", [(False, "numpy"), (True, "pytorch")])
+def test_raw_trainer_requires_matching_supplied_pt_persistor(tmp_path, conversion, server_format):
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    script = tmp_path / "train.py"
+    script.touch()
+    persistor = PTFileModelPersistor(model=nn.Linear(2, 1), allow_numpy_conversion=conversion)
+    recipe = FedAvgRecipe(
+        model_persistor=persistor, min_clients=2, train_script=str(script), server_expected_format=server_format
+    )
+    with pytest.raises(ValueError, match="raw.*allow_numpy_conversion"):
+        set_per_site_config(recipe, {"site-1": {"framework": "raw"}, "site-2": {}})
+    assert persistor.allow_numpy_conversion is conversion
 
 
 @pytest.mark.parametrize("server_format", [ExchangeFormat.NUMPY, ExchangeFormat.PYTORCH])
 def test_raw_trainer_can_inherit_an_explicit_recipe_format(tmp_path, server_format):
+    from nvflare.apis.fl_context import FLContext
     from nvflare.fuel.utils.constants import FrameworkType
 
     script = tmp_path / "train.py"
@@ -1702,6 +1733,9 @@ def test_raw_trainer_can_inherit_an_explicit_recipe_format(tmp_path, server_form
     )
     set_per_site_config(recipe, {"site-1": {"framework": FrameworkType.RAW}, "site-2": {}})
     recipe._ensure_client_apps_prepared()
+    persistor = get_server_component(recipe, recipe._job.comp_ids["persistor_id"])
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], np.ndarray if server_format == ExchangeFormat.NUMPY else torch.Tensor)
     assert get_client_executor(recipe, "site-1")._params_exchange_format == ExchangeFormat.RAW
     assert get_client_executor(recipe, "site-2")._params_exchange_format == ExchangeFormat.PYTORCH
     for site in ("site-1", "site-2"):

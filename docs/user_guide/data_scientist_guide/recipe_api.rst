@@ -477,9 +477,10 @@ For NVFlare 2.9, the public Recipe configuration surface also includes:
    configured site.
 
    PyTorch FedAvg and FedProx require one common ``server_expected_format``.
-   If any site sets ``framework="raw"``, specify the format explicitly on the
-   recipe or at every site. RAW scripts bypass conversion and must return
-   updates in that format.
+   If any site sets ``framework="raw"``, specify the format on the recipe.
+   Explicit settings at every site are valid only when they match the recipe
+   and its persistor. RAW scripts receive the initial weights unchanged and
+   must return updates in the same format.
 
    Where present, the deprecated ``per_site_config=...`` constructor argument
    delegates to this helper and emits ``FutureWarning``. New code should call

@@ -72,8 +72,9 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
             PyTorch persistence. A supplied PTFileModelPersistor with allow_numpy_conversion=True
             selects NumPy when the format is omitted. Other custom persistors retain the NumPy
             fallback. An explicit format takes precedence. All sites must use the same format.
-            If any site uses ``framework="raw"``, set the format explicitly on the recipe or at
-            every site. RAW scripts bypass conversion and must return updates in that format.
+            For ``framework="raw"``, set the format on the recipe. Explicit settings at every
+            site also work if they match the recipe and persistor. RAW scripts receive the
+            initial weights unchanged and must return updates in the same format.
             Disk aggregation requires PyTorch.
         params_transfer_type (str): How to transfer the parameters. DIFF enables automatic difference
             calculation for full-model client results. A client's FLModel.params_type remains authoritative.
@@ -305,16 +306,31 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
                 "All sites must use the same server_expected_format so the server can average their updates. "
                 f"Got {names}. Set a common format on the recipe and remove conflicting site overrides."
             )
-        if (
+        if any(site.get("framework") == FrameworkType.RAW for site in config.values()):
+            self._validate_raw_format(config, next(iter(formats)))
+        super()._apply_per_site_config(config)
+
+    def _validate_raw_format(self, config, site_format):
+        from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+        # The server persistor is built before site overrides. RAW bypasses conversion in both directions.
+        if site_format != self.server_expected_format or (
             not self._server_format_explicit
-            and any(site.get("framework") == FrameworkType.RAW for site in config.values())
             and any(site.get("server_expected_format") is None for site in config.values())
         ):
             raise ValueError(
-                'With framework="raw", set an explicit server_expected_format on the recipe or at every site. '
-                "RAW scripts bypass conversion and must return updates in that format."
+                'With framework="raw", set an explicit server_expected_format on the recipe and remove conflicting '
+                "site overrides. RAW scripts receive the initial weights unchanged and must return the same format."
             )
-        super()._apply_per_site_config(config)
+        if isinstance(self.model_persistor, PTFileModelPersistor) and site_format != ExchangeFormat.RAW:
+            initial_format = (
+                ExchangeFormat.NUMPY if self.model_persistor.allow_numpy_conversion else ExchangeFormat.PYTORCH
+            )
+            if site_format != initial_format:
+                raise ValueError(
+                    'With framework="raw", the supplied PTFileModelPersistor must match server_expected_format. '
+                    f"Check allow_numpy_conversion. The persistor loads {initial_format.value} weights."
+                )
 
     def _create_client_runner(self, site_config):
         if self.enable_disk_aggregation:

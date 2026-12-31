@@ -43,11 +43,18 @@ these settings for custom executors or homomorphic encryption filters that
 require NumPy, or when a client's job process does not have PyTorch installed.
 
 PyTorch ``FedAvgRecipe`` and ``FedProxRecipe`` require all sites to use the same
-``server_expected_format``. If any site uses ``framework="raw"``, set that format
-explicitly on the recipe or at every site. RAW scripts bypass conversion and
-must return updates in the chosen format. For example, if a RAW script returns
-NumPy arrays, pass ``server_expected_format=ExchangeFormat.NUMPY`` to the recipe
-so PyTorch clients also send arrays.
+``server_expected_format``. If any site uses ``framework="raw"``, set the format
+on the recipe. RAW scripts bypass conversion on both receive and send.
+For a RAW script that expects NumPy arrays, pass
+``server_expected_format=ExchangeFormat.NUMPY`` to the recipe. This configures
+the built-in persistor to load arrays and the PyTorch clients to send arrays.
+If you supply a ``PTFileModelPersistor``, also set ``allow_numpy_conversion=True``
+on it for NumPy exchange.
+
+Per-site overrides cannot change how the server loads the initial weights.
+You may specify the format explicitly at every site only if it matches the
+recipe and its persistor. Setting NumPy at every site while the recipe defaults
+to PyTorch now raises an error before export when a trainer uses RAW.
 
 Setting ``server_expected_format=ExchangeFormat.RAW`` disables conversion for
 all sites. In that case, every script must produce compatible updates. Mixing
