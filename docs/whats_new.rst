@@ -2,6 +2,11 @@
 
 .. note::
 
+   FLARE 2.10 drops support for NumPy 1.x. See :ref:`numpy_2_migration` for
+   guidance on dependency updates and changes to type promotion.
+
+.. note::
+
    In FLARE 2.10, ``StatisticsPrivacyFilter`` blocks the client result if
    ``result_cleanser_ids`` is empty or a listed cleanser is missing or disabled.
    Earlier versions silently skipped unavailable cleansers. Before upgrading,

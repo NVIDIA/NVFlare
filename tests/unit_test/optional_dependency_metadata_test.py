@@ -25,12 +25,32 @@ CONFIG.read(ROOT / "setup.cfg")
 WEB_DEPENDENCIES = {"flask", "flask-jwt-extended", "flask-sqlalchemy", "gunicorn", "pyzipper"}
 
 
-def _dependency_names(section, option):
-    return {
-        canonicalize_name(Requirement(line.strip()).name)
+def _requirements(section, option):
+    return [
+        Requirement(line.strip())
         for line in CONFIG.get(section, option).splitlines()
         if line.strip() and not line.strip().startswith("#")
-    }
+    ]
+
+
+def _dependency_names(section, option):
+    return {canonicalize_name(req.name) for req in _requirements(section, option)}
+
+
+@pytest.mark.parametrize(
+    "section, option, name, unsupported, minimum",
+    [
+        ("options", "install_requires", "numpy", "1.26.4", "2.0.0"),
+        ("options.extras_require", "SKLEARN", "scikit-learn", "1.4.1.post1", "1.4.2"),
+        ("options.extras_require", "SKLEARN", "pandas", "2.2.1", "2.2.2"),
+        ("options.extras_require", "test_support", "pandas", "2.2.1", "2.2.2"),
+    ],
+)
+def test_numpy_2_compatible_dependencies(section, option, name, unsupported, minimum):
+    requirement = next(req for req in _requirements(section, option) if canonicalize_name(req.name) == name)
+    assert requirement.marker is None
+    assert unsupported not in requirement.specifier
+    assert minimum in requirement.specifier
 
 
 def test_base_dependencies_do_not_include_optional_web_stack():
