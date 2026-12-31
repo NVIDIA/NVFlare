@@ -49,7 +49,7 @@ From the directory containing the linked job script, run `python job.py --export
 
 ## Federated learning algorithms and workflows
 
-[Chapter introduction](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) · [Chapter guide](chapter-7_algorithms_and_workflows/README.md) · [Videos](chapter-7_algorithms_and_workflows/video.md)
+[Chapter introduction](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) · [Chapter guide](chapter-7_algorithms_and_workflows/README.md) · [Archived videos (NVFlare 2.6)](chapter-7_algorithms_and_workflows/video.md)
 
 | Lesson | Experiment |
 | --- | --- |
@@ -63,7 +63,7 @@ From the directory containing the linked job script, run `python job.py --export
 
 ## Federated language models
 
-[Chapter introduction](chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb) · [Chapter guide](chapter-8_federated_LLM_training/README.md) · [Videos](chapter-8_federated_LLM_training/video.md)
+[Chapter introduction](chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb) · [Chapter guide](chapter-8_federated_LLM_training/README.md) · [Archived videos (NVFlare 2.6)](chapter-8_federated_LLM_training/video.md)
 
 | Lesson | Experiment |
 | --- | --- |

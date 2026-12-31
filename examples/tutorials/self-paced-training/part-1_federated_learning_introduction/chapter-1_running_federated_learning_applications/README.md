@@ -2,7 +2,7 @@
 
 These lessons use the **Recipe API** and require **NVFlare 2.10**. Start with the [introduction](01.0_introduction/introduction.ipynb), then [setup](01.1_running_federated_learning_job/setup.ipynb) and the [first run](01.1_running_federated_learning_job/running_pytorch_fl_job.ipynb).
 
-> **Video notice:** All [linked videos](video.md) show the earlier Job API workflow and do not match these Recipe API notebooks. Follow the notebooks for setup, commands, and code; see the video page for the matching archived course.
+> [Archived videos (NVFlare 2.6)](video.md) show the earlier Job API. Follow the notebooks for NVFlare 2.10 setup, commands and Recipe API code.
 
 ## Lessons
 

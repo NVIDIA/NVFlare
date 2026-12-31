@@ -2,7 +2,7 @@
 
 Two hospitals register with the server, but only one runs the job. Follow the checks each hospital makes before it accepts a job, exchanges messages or releases a result.
 
-[Setup and requirements](../README.md) · [Videos](video.md)
+[Setup and requirements](../README.md) · [Archived videos (NVFlare 2.6)](video.md)
 
 ## Lessons
 
