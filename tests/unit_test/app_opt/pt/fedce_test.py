@@ -547,27 +547,26 @@ def test_fedce_non_finite_metric_keys_describe_only_the_rounds_aggregated_metric
     assert reported == [(["accuracy"], False), (None, True), (None, False)]
 
 
-def test_fedce_aggregates_disk_backed_single_element_metrics(tmp_path):
+@pytest.mark.parametrize("estimate_only", [False, True])
+def test_fedce_skips_disk_backed_metrics_that_disagree_and_keeps_updates(tmp_path, estimate_only):
+    """Disk-backed metric refs are skipped, so clients whose metric shapes disagree both keep their updates."""
     from safetensors.torch import save_file
 
     from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
 
-    aggregator = FedCEModelAggregator(mode="plus")
+    aggregator = FedCEModelAggregator(mode="plus", estimate_only=estimate_only)
     aggregator.warning = MagicMock()
-    for client, accuracy in (("site-1", 0.25), ("site-2", float("nan"))):
+    for client, params, accuracy in (("site-1", [1.0, 0.0], 0.25), ("site-2", [0.0, 1.0], [0.75])):
         path = tmp_path / f"{client}.safetensors"
-        save_file({"accuracy": torch.tensor(accuracy), "target": torch.tensor(float("nan"))}, path)
-        result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
+        save_file({"accuracy": torch.tensor(accuracy)}, path)
+        result = _result(client, params, 0.5)
         result.metrics = {**safetensors_refs(str(path)), "loss": 0.2}
-        aggregator.accept_model(result)
+        assert aggregator.accept_model(result) is not False
     result = aggregator.aggregate_model()
-    assert result.metrics["accuracy"] == 0.25
-    assert result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["target"]
-    assert sorted(c.args[0] for c in aggregator.warning.call_args_list) == [
-        "Skipping non-finite value of metric 'accuracy' from client 'site-2'.",
-        "Skipping non-finite value of metric 'target' from client 'site-1'.",
-        "Skipping non-finite value of metric 'target' from client 'site-2'.",
-    ]
+    assert result.meta["nr_aggregated"] == 2
+    assert set(result.metrics) == {"loss"}
+    # Each client moves its own coordinate, so two nonzero entries mean both updates were aggregated.
+    assert torch.count_nonzero(next(iter(result.params.values()))) == 2
 
 
 @pytest.mark.parametrize("first, second", [(torch.tensor([0.5]), torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])

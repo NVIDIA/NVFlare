@@ -14,13 +14,12 @@
 
 import cmath
 import math
-import numbers
 import re
 import sys
 import threading
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
-from numbers import Real
+from numbers import Number, Real
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 import numpy as np
@@ -37,12 +36,12 @@ def is_non_finite_number(v: Any) -> bool:
     The value is compared in its own type rather than converted to a Python float, so a finite
     extended-precision value (for example np.longdouble beyond the float64 range) stays finite.
     """
-    if not isinstance(v, (numbers.Number, np.ma.MaskedArray)) and callable(getattr(v, "item", None)):
+    if not isinstance(v, (Number, np.ma.MaskedArray)) and callable(getattr(v, "item", None)):
         try:
             v = v.item()
         except (RuntimeError, TypeError, ValueError, AttributeError):  # RuntimeError covers NotImplementedError
             return False
-    return isinstance(v, numbers.Real) and bool(v != v or v == math.inf or v == -math.inf)
+    return isinstance(v, Real) and bool(v != v or v == math.inf or v == -math.inf)
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
@@ -66,30 +65,6 @@ def _is_aggregatable_metric_value(v: Any) -> bool:
         return False
 
 
-def _resolve_single_element_ref(v: Any) -> Any:
-    """Return the tensor held by a disk-backed one-element tensor ref, or v unchanged.
-
-    With tensor disk offload, every streamed PyTorch tensor, scalar metrics included, arrives as a ref
-    with get_metadata() and materialize(). Only a ref whose metadata shape has exactly one element is
-    loaded, which reads only that ref's file. The tensor keeps its shape and dtype, so it aggregates as in memory.
-    Other values, multi-element refs, and refs that cannot be loaded, have no usable metadata shape or hold
-    a dtype without arithmetic (such as float8 or uint16) are returned unchanged, so they are skipped as unsupported
-    metric types.
-    """
-    if not callable(getattr(v, "materialize", None)) or not callable(getattr(v, "get_metadata", None)):
-        return v
-    # Such refs come from nvflare.app_opt.pt, which has already imported safetensors.
-    from safetensors import SafetensorError
-
-    try:
-        if math.prod(v.get_metadata().shape) != 1:
-            return v
-        value = v.materialize()
-        return value if _is_aggregatable_metric_value(value) else v
-    except (OSError, ValueError, RuntimeError, SafetensorError, AttributeError, TypeError):
-        return v
-
-
 def filter_aggregatable_metrics(
     metrics: Optional[Dict[str, Any]],
     warn_skipped: Optional[Callable[[str, str], None]] = None,
@@ -103,9 +78,6 @@ def filter_aggregatable_metrics(
         Values containing NaN or inf (scalars, arrays and tensors) are always skipped. When non_finite_keys
         is given, their keys are added to it instead of being reported through warn_skipped, so callers
         can warn about them per client (see record_non_finite_metrics) without warning twice.
-        Values keep their type and shape. Only a disk-backed ref to a one-element tensor is replaced, by the
-        tensor it holds (see _resolve_single_element_ref); other refs are unchanged.
-        Model weights are never passed here; disk-backed weights stay on disk.
 
     Args:
         metrics: Dict of metric name -> value.
@@ -120,7 +92,6 @@ def filter_aggregatable_metrics(
 
     filtered = {}
     for key, value in metrics.items():
-        value = _resolve_single_element_ref(value)
         if _is_aggregatable_metric_value(value):
             if _is_finite(value) is not False:
                 filtered[key] = value
