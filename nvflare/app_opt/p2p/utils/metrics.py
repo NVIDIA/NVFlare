@@ -11,7 +11,26 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from contextlib import contextmanager
+
 import torch
+
+
+@contextmanager
+def _evaluation_mode(model: torch.nn.Module):
+    """Put the model in evaluation mode, then give every module its previous mode back."""
+    modes = [(module, module.training) for module in model.modules()]
+    model.eval()
+    try:
+        yield
+    finally:
+        # Some layers do more in train() than set the flag, for example LoRA layers that merge their weights.
+        for module, training in modes:
+            if module.training != training:
+                module.train(training)
+        # train() also changes the children, which can be wrong for a layer with two parents.
+        for module, training in modes:
+            module.training = training
 
 
 def compute_loss_over_dataset(
@@ -21,7 +40,7 @@ def compute_loss_over_dataset(
     device: torch.device | None = None,
 ) -> float:
     """
-    Compute the average loss over a dataset.
+    Compute the average loss over a dataset, leaving the training mode of the model unchanged.
 
     Args:
         model: The model to use for predictions.
@@ -36,9 +55,8 @@ def compute_loss_over_dataset(
     if model is None or loss is None or dataloader is None:
         raise ValueError("All arguments (model, loss, dataloader) must be provided.")
 
-    model.eval()
     epoch_loss = 0
-    with torch.no_grad():
+    with _evaluation_mode(model), torch.no_grad():
         # Iterate over the dataloader
         for x, y in dataloader:
             # Move data to the specified device
