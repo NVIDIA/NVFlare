@@ -32,6 +32,21 @@ two_gpus = torch.cuda.is_available() and torch.cuda.device_count() >= 2
 running_under_xdist = bool(os.environ.get("PYTEST_XDIST_WORKER"))
 
 
+pytestmark = pytest.mark.skipif(
+    running_under_xdist, reason="nested torch.multiprocessing DDP tests are unstable under xdist"
+)
+ddp_accelerators = pytest.mark.parametrize(
+    "accelerator",
+    [
+        pytest.param("cpu", marks=pytest.mark.skipif(not gloo_available, reason="torch.distributed gloo is required")),
+        pytest.param(
+            "gpu",
+            marks=pytest.mark.skipif(not (nccl_available and two_gpus), reason="NCCL and two GPUs are required"),
+        ),
+    ],
+)
+
+
 class _FakeFlare:
     def __init__(self, tasks, rank):
         self._rank = rank
@@ -109,6 +124,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples, scenario):
             return F.cross_entropy(outputs, labels)
 
         def validation_step(self, batch, batch_idx):
+            assert self.fc.weight.device.type == ("cuda" if accelerator == "gpu" else "cpu")
             inputs, labels = batch
             self.log("val_loss", F.cross_entropy(self.fc(inputs), labels), sync_dist=True)
             self.log("score", self.fc.weight[0, 0] + rank, sync_dist=True)
@@ -243,17 +259,7 @@ def _run_ranks(accelerator, num_samples, scenario):
     return sorted(results, key=lambda result: result["rank"])
 
 
-@pytest.mark.skipif(running_under_xdist, reason="nested torch.multiprocessing DDP tests are unstable under xdist")
-@pytest.mark.parametrize(
-    "accelerator",
-    [
-        pytest.param("cpu", marks=pytest.mark.skipif(not gloo_available, reason="torch.distributed gloo is required")),
-        pytest.param(
-            "gpu",
-            marks=pytest.mark.skipif(not (nccl_available and two_gpus), reason="NCCL and two GPUs are required"),
-        ),
-    ],
-)
+@ddp_accelerators
 @pytest.mark.parametrize("num_samples", [8, 12], ids=["sync-at-epoch-end", "sync-mid-epoch"])
 def test_step_sync_under_ddp_pauses_all_ranks_together_and_only_rank_zero_exchanges(accelerator, num_samples):
     rank0, rank1 = _run_ranks(accelerator, num_samples, "manual")
@@ -275,10 +281,10 @@ def test_step_sync_under_ddp_pauses_all_ranks_together_and_only_rank_zero_exchan
     assert [rank0["seen"][0][1], rank0["seen"][2][1]] == [0.0, 1.0]
 
 
-@pytest.mark.skipif(running_under_xdist or not gloo_available, reason="requires serial execution and Gloo")
+@ddp_accelerators
 @pytest.mark.parametrize("scenario", ["evaluate", "shutdown", "no_data", "peer_error", "hook_error"])
-def test_post_fit_evaluation_under_ddp(scenario):
-    rank0, rank1 = _run_ranks("cpu", 12, scenario)
+def test_post_fit_evaluation_under_ddp(accelerator, scenario):
+    rank0, rank1 = _run_ranks(accelerator, 12, scenario)
     assert rank1["sent_steps"] == []
     if scenario in ("no_data", "peer_error", "hook_error"):
         assert not rank0["ok"] and not rank1["ok"], (rank0, rank1)
