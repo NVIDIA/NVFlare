@@ -18,10 +18,12 @@ import numpy as np
 import pytest
 
 from nvflare.apis.client import Client
+from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey, ReservedKey
+from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.shareable import Shareable
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
@@ -349,3 +351,49 @@ class TestFixedValidationCohort:
     def test_bare_client_name_is_rejected(self):
         with pytest.raises(TypeError, match="validation_clients"):
             IntimeModelSelector(validation_clients="site-1")
+
+
+@pytest.mark.parametrize("failure_code", [ReturnCode.EXECUTION_EXCEPTION, ReturnCode.TASK_ABORTED])
+def test_failed_controller_reply_does_not_complete_validation_cohort(failure_code):
+    from nvflare.app_common.workflows.fedavg import FedAvg
+
+    selector = IntimeModelSelector(key_metric="accuracy", validation_clients=["site-1", "site-2"])
+    selector.best_val_metric = selector.best_raw_val_metric = 0.6
+    engine = MockSimpleEngine()
+    events = []
+
+    def dispatch(event_type, fl_ctx):
+        events.append(event_type)
+        selector.handle_event(event_type, fl_ctx)
+
+    engine.fire_event = dispatch
+    ctx = engine.new_context()
+    controller = FedAvg(ignore_result_error=True)
+    controller.fl_ctx = ctx
+
+    for round_number, second_code, expected_best in [(1, failure_code, 0.6), (2, ReturnCode.OK, 0.7)]:
+        controller.event(AppEventType.ROUND_STARTED)
+        events.clear()
+        request = Shareable()
+        request.set_header(AppConstants.CURRENT_ROUND, round_number)
+        task = Task(name=AppConstants.TASK_TRAIN, data=request, props={AppConstants.META_DATA: {}})
+        accepted = []
+        for name, score, code in [("site-1", 0.4, ReturnCode.OK), ("site-2", 1.0, second_code)]:
+            reply = DXO(
+                DataKind.WEIGHTS, {"w": np.array([1.0])}, meta={MetaKey.INITIAL_METRICS: {"accuracy": score}}
+            ).to_shareable()
+            reply.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
+            reply.set_return_code(code)
+            peer = FLContextManager(identity_name=name).new_context()
+            peer.set_prop(FLContextKey.SHAREABLE, reply, private=True)
+            ctx.set_peer_context(peer)
+            client_task = ClientTask(Client(name, name), task)
+            client_task.result = reply
+            controller._process_result(client_task, ctx)
+            accepted.append(ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED))
+            assert client_task.result is None
+
+        assert accepted == [True, second_code == ReturnCode.OK]
+        controller.event(AppEventType.BEFORE_AGGREGATION)
+        assert selector.best_raw_val_metric == pytest.approx(expected_best)
+        assert events.count(AppEventType.GLOBAL_BEST_MODEL_AVAILABLE) == (round_number == 2)

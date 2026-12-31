@@ -19,7 +19,7 @@ import numpy as np
 
 from nvflare.apis.dxo import DataKind, MetaKey, from_shareable
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.app_constant import AppConstants
@@ -148,6 +148,9 @@ class IntimeModelSelector(Widget):
         peer_ctx = fl_ctx.get_peer_context()
         shareable: Shareable = peer_ctx.get_prop(FLContextKey.SHAREABLE)
         try:
+            # BEFORE_CONTRIBUTION_ACCEPT can fire before the controller checks the return code.
+            if shareable.get_return_code() != ReturnCode.OK:
+                return False
             dxo = from_shareable(shareable)
         except Exception as e:
             self.log_exception(
