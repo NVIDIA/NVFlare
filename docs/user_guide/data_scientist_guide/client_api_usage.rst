@@ -309,6 +309,18 @@ sends a separate model to evaluate, FLARE uses the same method and returns metri
 You do not need ``validation_step()`` for these scores. Lightning may log that it skips its own
 validation loop when you supply validation data without that method. FLARE still runs its scorer.
 
+To keep global scoring independent of Lightning's validation lifecycle, pass a dedicated
+loader to FLARE. With ``compute_metrics(batch)``, this example needs no ``val_dataloader()``
+or ``validation_step()`` on the module. Keep ``eval_loader`` open until ``fit()`` returns.
+
+.. code-block:: python
+
+    flare.patch(trainer, sync_every_n_steps=100, eval_dataloader=eval_loader)
+    trainer.fit(model, train_dataloaders=train_loader)
+
+You can also pass ``evaluator=my_evaluator`` alongside ``eval_dataloader`` to keep the
+metric calculation outside the module.
+
 * FLARE looks for ``compute_metrics(batch)`` first. To keep a different method name, mark one
   method with ``@flare.compute_metrics``. Return the batch means directly. Calling ``self.log()``
   inside the scorer can overwrite ``trainer.callback_metrics`` with the last batch's value.
@@ -316,9 +328,10 @@ validation loop when you supply validation data without that method. FLARE still
   this method from ``validation_step()`` and log its results there.
 * Use a single validation DataLoader supplied to ``fit()``, the data module or the model. The
   global scorer uses the full loader, independently of Lightning's local validation schedule
-  and ``limit_val_batches``. When a data module supplies the loader, FLARE calls
-  ``setup("validate")``, gets a fresh loader and calls ``teardown("validate")`` for each
-  standalone request after training. Keep explicitly supplied loaders usable after fit.
+  and ``limit_val_batches``. If a ``LightningDataModule`` or ``LightningModule`` supplies
+  ``val_dataloader()``, FLARE calls ``setup("validate")`` on that object, gets a fresh loader
+  and calls ``teardown("validate")`` for each standalone request after training. Keep loaders
+  passed directly to ``fit()`` or ``flare.patch()`` usable after fit.
   For mutable datasets, persistent workers or different local transforms,
   pass ``eval_dataloader=separate_loader`` to ``flare.patch()`` with an independent dataset instance.
   Supply batches ready for evaluation. FLARE applies device and precision conversion directly.

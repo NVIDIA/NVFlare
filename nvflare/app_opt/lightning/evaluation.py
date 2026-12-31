@@ -219,13 +219,16 @@ class _DeviceBatches:
 class GlobalEvaluator:
     """One scoring path for training inputs and subsequent evaluation requests."""
 
-    def __init__(self, fn, loader, full_dataset):
+    def __init__(self, fn, loader, full_dataset, loader_source=None):
         self.fn = fn
         self.loader = loader
         self.full_dataset = full_dataset
+        self.loader_source = loader_source
 
     @classmethod
     def create(cls, trainer, module, evaluator, loader):
+        # Only a loader obtained from val_dataloader() follows its provider's lifecycle.
+        source = None
         with evaluation_stage(trainer, "configuring global evaluation"):
             if evaluator is not None:
                 _check_signature(evaluator, "evaluator(model, dataloader)", module, None)
@@ -247,25 +250,26 @@ class GlobalEvaluator:
         expected = trainer.strategy.broadcast(kind, src=0)
         if not trainer.strategy.reduce_boolean_decision(kind == expected):
             raise ValueError("Global evaluation must use the same scorer on every rank")
-        return cls(fn, loader, evaluator is not None) if fn is not None else None
+        return cls(fn, loader, evaluator is not None, source) if fn is not None else None
 
     @contextmanager
-    def after_fit(self, trainer, module, datamodule):
-        """Reopen data module resources for one standalone request after teardown("fit")."""
+    def after_fit(self, trainer, module):
+        """Reopen resources from the original loader provider for one standalone request after teardown("fit")."""
+        source = self.loader_source
         scorer = self
         try:
             with evaluation_stage(trainer, "setting up validation data"):
-                if datamodule is not None:
+                if source is not None:
                     with _isolated_rng(module.device):
-                        datamodule.setup(stage="validate")
-                        loader = _loader_for_rank(trainer, datamodule.val_dataloader(), self.full_dataset)
+                        source.setup(stage="validate")
+                        loader = _loader_for_rank(trainer, source.val_dataloader(), self.full_dataset)
                         scorer = GlobalEvaluator(self.fn, loader, self.full_dataset)
             yield scorer
         finally:
             with evaluation_stage(trainer, "tearing down validation data"):
-                if datamodule is not None:
+                if source is not None:
                     with _isolated_rng(module.device):
-                        datamodule.teardown(stage="validate")
+                        source.teardown(stage="validate")
 
     def __call__(self, trainer, module):
         with (

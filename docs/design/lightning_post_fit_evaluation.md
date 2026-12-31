@@ -81,10 +81,12 @@ validation loop. Lightning may log that it skips local validation.
    the class hierarchy. Aliases count once and an override hides its base method. Invalid
    signatures or ambiguous names raise an error before the first optimizer step.
 3. Supply a single validation DataLoader through `fit()`, the data module or the module.
-   For a separate dataset, pass `eval_dataloader=loader` to `flare.patch()`. This takes
-   priority and is needed for independent state when a local dataset has mutable state,
-   persistent workers or random transforms with their own generators. Keep explicitly supplied
-   loaders usable after fit teardown. FLARE does not copy the dataset.
+   Pass `eval_dataloader=loader` to `flare.patch()` to keep global scoring independent
+   of Lightning's validation lifecycle. This loader takes priority. The scorer can use
+   `compute_metrics(batch)` or a separate `evaluator` without starting `trainer.validate()`
+   or invoking validation setup and teardown. Keep explicit loaders usable until `fit()`
+   returns. Use an independent dataset for mutable state, persistent workers or random
+   transforms with their own generators. FLARE does not copy the dataset.
 4. Without a scorer, automatic handling needs native Lightning validation on every rank.
    FLARE checks `validation_step()`, a validation source and positive `limit_val_batches`.
    A data module must also support `setup("validate")`. Log scalar epoch metrics under the
@@ -118,9 +120,10 @@ its sampler in DDP. A dedicated `eval_dataloader` takes precedence.
    the same module and scoring path. For native validation, the wrapper calls the public
    `trainer.validate()` with the model and validation source. For a scorer, it restores
    the device for evaluation and returns the module to its previous device afterward.
-   When the data module provided the loader, each request reopens validation resources
-   with `setup("validate")`, creates a fresh loader and calls `teardown("validate")`
-   even on scoring failure. Every rank must finish cleanup before the reply.
+   The scorer remembers which object supplied `val_dataloader()`. For each request,
+   it calls `setup("validate")` on that data module or Lightning module, gets a fresh
+   loader and calls `teardown("validate")` even on scoring failure. Explicit loaders
+   remain caller-owned. Every rank must finish cleanup before the reply.
 5. Each successful standalone evaluation sends one metrics-only reply. Send hooks can
    add metrics and must preserve automatically computed scores. Repeated requests run in
    order. On shutdown the wrapper returns. A different task stays pending for the caller.

@@ -3628,13 +3628,14 @@ def test_step_sync_requires_scorer_and_validation_data_before_receiving():
         assert not fake.received and not fake.sent and trainer.global_step == 0
 
 
+@pytest.mark.parametrize("owner", ["datamodule", "module"])
 @pytest.mark.parametrize("fail", [False, True])
-def test_pending_scores_reopen_data_closed_by_fit_teardown(tmp_path, fail):
+def test_pending_scores_reopen_data_closed_by_fit_teardown(tmp_path, owner, fail):
     path = tmp_path / "values.txt"
     path.write_text("12")
     stages = []
 
-    class FileData(_DataModule):
+    class FileValidation:
         def setup(self, stage):
             stages.append(("setup", stage))
             self.source = path.open()
@@ -3662,23 +3663,67 @@ def test_pending_scores_reopen_data_closed_by_fit_teardown(tmp_path, fail):
                 raise RuntimeError("scoring failed")
             return {"score": self.fc.weight[0, 0] + batch.mean()}
 
-    dm = FileData()
+    class FileData(FileValidation, _DataModule):
+        pass
+
+    class FileNet(FileValidation, Net):
+        pass
+
+    model = FileNet() if owner == "module" else Net()
+    data = _loader(4) if owner == "module" else FileData()
     fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(i)) for i in (7, 8)])
     with _flare(fake, config=_auto_validate_config()):
         trainer = _pl_trainer()
         lightning_patch(trainer, sync_every_n_steps=2)
         if fail:
             with pytest.raises(RuntimeError, match="scoring failed"):
-                trainer.fit(Net(), dm)
+                trainer.fit(model, data)
         else:
-            trainer.fit(Net(), dm)
+            trainer.fit(model, data)
     expected = [1.5] if fail else [1.5, 8.5, 9.5]
     assert [m.metrics["score"] for m in fake.sent] == expected
-    assert dm.source.closed
+    provider = model if owner == "module" else data
+    assert provider.source.closed
     assert stages == [("setup", "fit"), ("teardown", "fit")] + [
         ("setup", "validate"),
         ("teardown", "validate"),
     ] * (1 if fail else 2)
+
+
+@pytest.mark.parametrize("loader_arg", ["fit", "patch"])
+@pytest.mark.parametrize("scoring", ["compute_metrics", "evaluator"])
+def test_explicit_validation_loader_stays_independent_of_module_lifecycle(loader_arg, scoring):
+    class Net(_TrainOnlyNet):
+        def setup(self, stage):
+            assert stage == "fit"
+
+        def val_dataloader(self):
+            raise AssertionError("The caller supplied an independent loader")
+
+        def teardown(self, stage):
+            assert stage == "fit"
+
+    class BatchNet(Net):
+        def compute_metrics(self, batch):
+            return {"score": self.fc.weight[0, 0] + batch[0][:, 0].mean()}
+
+    def evaluate(model, batches):
+        return {"score": model.fc.weight[0, 0] + sum(len(y) for _, y in batches)}
+
+    fake = _FakeFlare(_train_tasks(1) + [("evaluate", _round_model(7))])
+    with _flare(fake, config=_auto_validate_config()):
+        trainer = _pl_trainer()
+        validation = _loader(3)
+        lightning_patch(
+            trainer,
+            sync_every_n_steps=2,
+            evaluator=evaluate if scoring == "evaluator" else None,
+            eval_dataloader=validation if loader_arg == "patch" else None,
+        )
+        model = BatchNet() if scoring == "compute_metrics" else Net()
+        trainer.fit(model, _loader(4), val_dataloaders=validation if loader_arg == "fit" else None)
+    expected = [1.0, 8.0] if scoring == "compute_metrics" else [3.0, 10.0]
+    assert [m.metrics["score"] for m in fake.sent] == expected
 
 
 def test_decorated_scorer_for_datamodule_leaves_local_metrics_and_rng_alone():

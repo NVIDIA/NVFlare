@@ -107,8 +107,9 @@ def patch(
 
         evaluator: Optional full-dataset callable ``evaluator(model, dataloader)`` returning scalar metrics.
             Takes precedence over batch scoring. Runs on rank zero with a full loader.
-        eval_dataloader: An independent validation DataLoader for global scoring. Otherwise uses the
-            validation loader supplied to fit or a loader from the data module or model.
+        eval_dataloader: An independent DataLoader for global scoring with ``compute_metrics`` or
+            ``evaluator``. Keep it open until ``fit()`` returns. Otherwise FLARE uses the validation
+            loader supplied to ``fit()`` or obtains one from the data module or model.
 
     Automatic validation:
         Set ``auto_validate=True`` in the PyTorch recipe to enable automatic step-sync evaluation.
@@ -919,14 +920,11 @@ class _StepSyncFLCallback(_FLCallbackBase):
             self._validated_batch = True
 
     def _score_pending_model(self, trainer, model):
-        # Lightning has already torn down fit. Only the data module owns its
-        # validation resources. Explicit loaders stay under the caller's control.
-        dm = trainer.datamodule if self.eval_dataloader is None and self.fit_val_loader is None else None
         original_device = model.device
         try:
             with _evaluation_stage(trainer, "restoring evaluation device"):
                 model.to(trainer.strategy.root_device)
-            with self.scorer.after_fit(trainer, model, dm) as scorer:
+            with self.scorer.after_fit(trainer, model) as scorer:
                 self._receive_and_update_model(trainer, model)
                 self.metrics = scorer(trainer, model)
         finally:
