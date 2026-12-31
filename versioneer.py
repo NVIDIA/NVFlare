@@ -1817,6 +1817,9 @@ def get_cmdclass(cmdclass=None):
             cfg = get_config_from_root(root)
             versions = get_versions()
             _build_py.run(self)
+            # Editable builds use the source tree and do not copy _version.py.
+            if getattr(self, "editable_mode", False):
+                return
             # now locate _version.py in the new build/ directory and replace
             # it with an updated value
             if cfg.versionfile_build:
