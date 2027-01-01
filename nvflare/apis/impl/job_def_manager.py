@@ -114,10 +114,11 @@ class _ScheduleJobFilter(_JobFilter):
         self.result = []
 
     def filter_job(self, info: JobInfo):
-        status = info.meta.get(JobMetaKey.STATUS.value)
-        if status == RunStatus.SUBMITTED.value:
+        # Never tag an unknown status as scheduled. A repaired record must be scanned again.
+        status = RunStatus(info.meta.get(JobMetaKey.STATUS))
+        if status == RunStatus.SUBMITTED:
             self.result.append(job_from_meta(info.meta))
-        elif status:
+        else:
             # skip this job in all future calls (so the meta file of this job won't be read)
             self.store.tag_object(uri=info.uri, tag=_OBJ_TAG_SCHEDULED)
         return True
@@ -413,7 +414,13 @@ class SimpleJobDefManager(JobDefManagerSpec):
             return None
 
     def job_exists(self, jid: str, fl_ctx: FLContext) -> bool:
-        return self._get_job_store(fl_ctx).object_exists(self.job_uri(jid))
+        store = self._get_job_store(fl_ctx)
+        try:
+            return store.object_exists(self.job_uri(jid))
+        except NotImplementedError as error:
+            # get_job() also returns None on a read fault. Without a storage
+            # probe this manager cannot confirm that the job was deleted.
+            raise StorageException(f"Storage cannot confirm presence of job {jid}") from error
 
     def set_results_uri(self, jid: str, result_uri: str, fl_ctx: FLContext):
         store = self._get_job_store(fl_ctx)

@@ -347,6 +347,15 @@ def test_real_storage_corrupt_job_does_not_hide_healthy_job(tmp_path, filesystem
             assert len(jobs) == (2 if listing == _LISTS else 1)
 
 
+def test_unknown_status_is_not_tagged_and_can_be_scheduled_after_repair(filesystem_job_scan):
+    manager, store, bad, good = filesystem_job_scan
+    uri = manager.job_uri(bad)
+    store.update_meta(uri, {"status": "unknown"}, replace=False)
+    assert [job.job_id for job in manager.get_jobs_to_schedule(FLContext())] == [good]
+    store.update_meta(uri, {"status": RunStatus.SUBMITTED.value}, replace=False)
+    assert {job.job_id for job in manager.get_jobs_to_schedule(FLContext())} == {bad, good}
+
+
 @pytest.mark.parametrize("failure", [StorageException("read denied"), OSError("tag denied")])
 def test_scheduling_scan_isolates_read_and_tag_failures(filesystem_job_scan, monkeypatch, failure):
     manager, store, bad, good = filesystem_job_scan

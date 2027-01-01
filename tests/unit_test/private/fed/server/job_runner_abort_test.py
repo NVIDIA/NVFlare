@@ -63,7 +63,7 @@ def admission(tmp_path, monkeypatch):
     )
     statuses = {job.job_id: RunStatus.SUBMITTED.value, "other-job": RunStatus.SUBMITTED.value}
     manager.get_job.side_effect = lambda jid, _: (
-        SimpleNamespace(meta={JobMetaKey.STATUS: statuses[jid]}) if jid in statuses else None
+        SimpleNamespace(job_id=jid, meta={JobMetaKey.STATUS: statuses[jid]}) if jid in statuses else None
     )
     manager.set_status.side_effect = lambda jid, status, _: statuses.__setitem__(jid, status.value)
     manager.delete.side_effect = lambda jid, _: statuses.pop(jid)

@@ -959,7 +959,7 @@ class JobRunner(FLComponent):
         # reservations and retries admission later; it must not fail the job.
         try:
             with self._get_job_start_lock(ready_job.job_id):
-                can_deploy = not self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx)
+                can_deploy = self._load_job_status(job_manager, ready_job.job_id, fl_ctx) == RunStatus.SUBMITTED
                 if can_deploy:
                     with self._start_lock:
                         self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
@@ -981,7 +981,7 @@ class JobRunner(FLComponent):
             # Claim start atomically with pre-run abort. Once claimed, abort
             # returns busy until startup finishes; deployment and launch stay unlocked.
             with self._get_job_start_lock(ready_job.job_id):
-                can_start = not self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx)
+                can_start = self._load_job_status(job_manager, ready_job.job_id, fl_ctx) == RunStatus.SUBMITTED
                 if can_start:
                     with self._start_lock:
                         self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
@@ -1074,10 +1074,10 @@ class JobRunner(FLComponent):
         that optional API retain their legacy None-as-missing behavior.
         """
         with self._get_job_start_lock(job_id):
-            job = self._load_job_for_status(job_manager, job_id, fl_ctx)
-            if job is None:
+            current_status = self._load_job_status(job_manager, job_id, fl_ctx)
+            if current_status is None:
                 return
-            if job.meta.get(JobMetaKey.STATUS) != RunStatus.FINISHED_ABORTED:
+            if current_status != RunStatus.FINISHED_ABORTED:
                 job_manager.set_status(job_id, status, fl_ctx)
             if deploy_detail:
                 job_manager.update_meta(job_id, {JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail}, fl_ctx)
@@ -1159,8 +1159,8 @@ class JobRunner(FLComponent):
             self.log_exception(fl_ctx, f"Failed to cancel resources for job {job_id}")
 
     @staticmethod
-    def _load_job_for_status(job_manager, job_id, fl_ctx):
-        """Load status without confusing read faults with deletion when presence is available.
+    def _load_job_status(job_manager, job_id, fl_ctx) -> RunStatus | None:
+        """Return the verified job status, or None for a missing job.
 
         get_job() can hide a storage read error by returning None. An available
         presence check distinguishes that error from deletion. Before deployment,
@@ -1175,18 +1175,16 @@ class JobRunner(FLComponent):
         """
         job = job_manager.get_job(job_id, fl_ctx)
         if job is not None:
-            return job
+            if job.job_id != job_id:
+                raise StorageException(f"Reloaded job ID does not match requested job {job_id}")
+            # A missing or unrecognized status cannot establish a state transition.
+            return RunStatus(job.meta.get(JobMetaKey.STATUS))
         try:
             if job_manager.job_exists(job_id, fl_ctx) is False:
                 return None
         except NotImplementedError:
             return None
         raise StorageException(f"Cannot read job {job_id} to check its status")
-
-    @staticmethod
-    def _check_job_status(job_manager, job_id, job_run_status, fl_ctx: FLContext):
-        reload_job = JobRunner._load_job_for_status(job_manager, job_id, fl_ctx)
-        return reload_job is None or reload_job.meta.get(JobMetaKey.STATUS) != job_run_status
 
     def stop(self):
         self.ask_to_stop = True
