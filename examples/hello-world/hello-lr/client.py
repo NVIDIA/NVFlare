@@ -20,7 +20,6 @@ import numpy as np
 from sklearn.metrics import accuracy_score, precision_score
 
 import nvflare.client as flare
-from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.np.constants import NPConstants
 from nvflare.client.tracking import SummaryWriter
@@ -165,9 +164,9 @@ def main():
         print(f"[ROUND {curr_round}] - start local training on client site: {site_name}")
         result_dict = train_newton_raphson(data, theta=global_weights)
 
-        # Send result to server for aggregation.
+        # Send result to server for aggregation. The gradient and Hessian are sums over the local samples,
+        # so no sample count is attached: using it as the aggregation weight would count the site size twice.
         result_model = FLModel(params=result_dict, params_type=ParamsType.FULL)
-        result_model.meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] = data["train_X"].shape[0]
 
         print(
             f"[ROUND {curr_round}] - local training from client: {site_name} complete,"
