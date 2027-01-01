@@ -62,7 +62,9 @@ from typing import List, Tuple
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, StreamableEngine, StreamContext, StreamContextKey
+from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.validation_utils import check_non_negative_number, check_positive_int, check_positive_number
+from nvflare.security.logging import secure_format_exception
 
 from .streamer_base import (  # noqa: F401
     KEY_DATA,
@@ -189,18 +191,33 @@ class LogChunkConsumerFactory(ConsumerFactory):
         self._stream_started_cb = stream_started_cb
 
     def get_consumer(self, stream_ctx: StreamContext, fl_ctx: FLContext) -> ObjectConsumer:
+        rollback = None
         if self._stream_started_cb:
-            if self._stream_started_cb(stream_ctx, fl_ctx, **self._cb_kwargs) is False:
+            rollback = self._stream_started_cb(stream_ctx, fl_ctx, **self._cb_kwargs)
+            if rollback is False:
                 return None
-        if self._stream_done_cb:
-            stream_ctx[KEY_STREAM_DONE_CB] = _make_once(self._stream_done_cb)
-        return _LogChunkConsumer(
-            stream_ctx=stream_ctx,
-            chunk_received_cb=self._chunk_received_cb,
-            idle_timeout=self._idle_timeout,
-            cb_kwargs=self._cb_kwargs,
-            fl_ctx=fl_ctx,
-        )
+        try:
+            if self._stream_done_cb:
+                stream_ctx[KEY_STREAM_DONE_CB] = _make_once(self._stream_done_cb)
+            return _LogChunkConsumer(
+                stream_ctx=stream_ctx,
+                chunk_received_cb=self._chunk_received_cb,
+                idle_timeout=self._idle_timeout,
+                cb_kwargs=self._cb_kwargs,
+                fl_ctx=fl_ctx,
+            )
+        except Exception:
+            # The transport still holds its transaction lock. Undo only admission.
+            # Normal finalization can take the file lock and re-enter the transport.
+            stream_ctx.pop(KEY_STREAM_DONE_CB, None)
+            if callable(rollback):
+                try:
+                    rollback()
+                except Exception as ex:
+                    get_obj_logger(self).error(
+                        f"Failed to roll back log stream admission: {secure_format_exception(ex)}"
+                    )
+            raise
 
 
 def dispatch_stream_done(stream_ctx: StreamContext, fl_ctx: FLContext, **kwargs):
@@ -449,7 +466,10 @@ class LogStreamer(StreamerBase):
             stream_started_cb: called once when the receiver accepts a new stream,
                 before its first message is consumed; follows the same signature as
                 ``stream_done_cb``. Returning False rejects the stream without
-                creating a consumer or invoking ``stream_done_cb``.
+                creating a consumer or invoking ``stream_done_cb``. To undo admission
+                if consumer construction fails, return a zero-argument callable.
+                It runs under the transport lock and must only release local
+                admission state.
             **cb_kwargs: kwargs forwarded to all callbacks
 
         Returns: None

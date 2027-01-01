@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
@@ -359,6 +360,32 @@ def _ready_to_end(receiver):
     fl_ctx = FLContext()
     fire_event(EventType.CHECK_END_RUN_READINESS, [receiver], fl_ctx)
     return not fl_ctx.get_prop(FLContextKey.NOT_READY_TO_END_RUN, False)
+
+
+@pytest.mark.parametrize("process_type", [ProcessType.SERVER_JOB, ProcessType.SERVER_PARENT])
+def test_watchdog_start_failure_releases_log_stream(log_transports, receiver_clock, process_type):
+    receiver, streamer, ctx = log_transports(process_type, receiver=JobLogReceiver())
+    thread = Mock()
+    thread.return_value.start.side_effect = RuntimeError("cannot start watchdog")
+    threads = SimpleNamespace(Thread=thread, Event=threading.Event, Lock=threading.Lock)
+    with (
+        patch("nvflare.app_common.streamers.log_streamer.threading", threads),
+        patch.object(receiver, "_finalize_stream") as finalize,
+    ):
+        for index in range(3):
+            request = _log_request(f"failed-{index}", data=b"hello")
+            reply = streamer._handle_request(TOPIC_STREAM_REQUEST, request, ctx)
+            assert reply.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+
+    # Finalizing under the transport lock could deadlock concurrent log replacement.
+    finalize.assert_not_called()
+    assert thread.return_value.start.call_count == 3
+    assert not streamer.tx_table
+    assert not receiver._active_streams
+    ctx.get_engine().get_component.return_value.set_client_data.assert_not_called()
+    assert not _ready_to_end(receiver)
+    receiver_clock.return_value = 0.5
+    assert _ready_to_end(receiver)
 
 
 def test_sender_marker_cannot_hide_another_active_stream(log_transports, receiver_clock):

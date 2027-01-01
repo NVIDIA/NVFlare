@@ -97,6 +97,20 @@ def test_stream_started_callback_is_called_once_per_accepted_stream():
     assert calls == ["one.log", "two.log"]
 
 
+def test_consumer_start_error_survives_failed_rollback():
+    rollback = Mock(side_effect=ValueError("rollback failed"))
+    done = Mock()
+    factory = LogChunkConsumerFactory(None, 0.0, done, {}, stream_started_cb=Mock(return_value=rollback))
+    stream_ctx = {KEY_FILE_NAME: "log.json"}
+    with patch.object(log_streamer, "_LogChunkConsumer", side_effect=RuntimeError("startup failed")):
+        with pytest.raises(RuntimeError, match="startup failed"):
+            factory.get_consumer(stream_ctx, None)
+
+    rollback.assert_called_once_with()
+    dispatch_stream_done(stream_ctx, None)
+    done.assert_not_called()
+
+
 def test_rejected_stream_does_not_start_a_consumer_or_watchdog():
     started = Mock(return_value=False)
     done = Mock()
