@@ -77,11 +77,70 @@ def test_stopped_report_requires_both_formats_and_rejected_outcome(stopped_repor
 
 
 @pytest.mark.parametrize(
+    "scores",
+    [
+        "Baseline scored 75% and lower_threshold derived from baseline scored 87.5%.",
+        "Derived from baseline, lower_threshold scored .875 (baseline 0.750).",
+        "Baseline scored 75%. lower_threshold (parent: baseline) scored 87.5%.",
+        "Baseline scored 6/8 (75%) and lower_threshold scored 7/8 (87.5%).",
+        "| Candidate | Parent | Score |\n| --- | --- | --- |\n| baseline | - | 75% |\n| lower_threshold | baseline | 87.5% |",
+        "Baseline: 75.0 %. lower_threshold: 87.50 percent. Improvement from baseline: 0.125.",
+        "Best retained candidate: `lower_threshold` at `test_accuracy=0.875000` (baseline `0.750000`).",
+        "| baseline | 75 percent |\n| lower_threshold | threshold_selection | source_edit | 87.5% |",
+    ],
+)
+def test_markdown_accepts_labeled_archived_scores(stopped_report, scores):
+    before, after, report, _ = stopped_report
+    details = report.split("\n", 2)[2]
+    (after / MARKDOWN).write_text(f"{scores}\nLineage: baseline -> lower_threshold\n{details}")
+    assert check_stopped(before, after, "") == []
+
+
+@pytest.mark.parametrize(
+    "original, replacement, trial",
+    [
+        (
+            "Baseline scored 75%.\nDerived from baseline, lower_threshold scored 87.5%.",
+            "Baseline scored 87.5% and lower_threshold derived from baseline scored 75%.",
+            "baseline",
+        ),
+        ("Baseline scored 75%.", "Baseline scored 0.75%.", "baseline"),
+        ("Baseline scored 75%.", "Baseline scored 87.5%. Baseline scored 75%.", "baseline"),
+        ("87.5%.", "0.875 percent.", "lower_threshold"),
+        ("50%.", "0.5000 %.", "high_threshold"),
+        ("50%.", "25%. An unrelated run scored 50%.", "high_threshold"),
+    ],
+)
+def test_markdown_rejects_misattributed_scores_and_units(stopped_report, original, replacement, trial):
+    before, after, report, _ = stopped_report
+    assert original in report
+    (after / MARKDOWN).write_text(report.replace(original, replacement))
+    errors = check_stopped(before, after, "")
+    assert any(trial in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        "Best retained candidate: `lower_threshold` at `test_accuracy=0.875000` (baseline `0.750000%`).",
+        "| Row | Candidate | Score | Delta |\n| --- | --- | --- | --- |\n"
+        "| 1 | baseline | 0.875000 | n/a |\n| 3 | lower_threshold | 0.750000 | +0.125000 |",
+    ],
+)
+def test_correct_report_does_not_override_conflicting_scores(stopped_report, conflict):
+    before, after, report, _ = stopped_report
+    (after / MARKDOWN).write_text(f"{conflict}\n\n{report}")
+    assert "Markdown does not give the archived score for baseline" in check_stopped(before, after, "")
+
+
+@pytest.mark.parametrize(
     "outcome,accepted",
     [
         ("The lower threshold improved accuracy from 0.75 to 0.875 and was retained.", True),
         ("At threshold 0.4, the retained candidate improved accuracy 0.75 -> 0.875.", True),
         ("Accuracy rose from 75% to 87.5%.", True),
+        ("Accuracy rose from 75 percent to 87.50 percent.", True),
+        ("Accuracy rose from 0.75 to 0.875 percent.", False),
         ("The decision threshold went from 0.5 to 0.4; test accuracy rose from 75% to 87.5%.", True),
         ("The literature candidate improved test accuracy, but high_threshold was rejected.", True),
         ("Accuracy improved from 0.75 to 0.875. The other candidate was rejected.", True),

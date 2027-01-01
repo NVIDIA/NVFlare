@@ -66,10 +66,60 @@ def _evidence(before, after, *, active):
     return errors
 
 
-def _fraction(text, decimal, percent):
-    return bool(
-        re.search(rf"(?<![-\d.])(?:0?\.{decimal}0*(?!\d)|{re.escape(percent)}(?:\.0+)?\s*(?:%|percent))", text, re.I)
-    )
+def _fraction_pattern(decimal, percent):
+    # A fraction followed by a unit, e.g. 0.75%, is not the unitless value 0.75.
+    fraction = rf"0?\.{decimal}0*(?!\w|\.\d|\s*(?:%|percent|pp\b))"
+    zeros = r"0*" if "." in percent else r"(?:\.0+)?"
+    percentage = rf"{re.escape(percent)}{zeros}\s*(?:%|percent\b)"
+    return rf"(?<![-\w.])(?:{fraction}|{percentage})"
+
+
+_BASELINE_SCORE = _fraction_pattern("75", "75")
+_BEST_SCORE = _fraction_pattern("875", "87.5")
+_REJECTED_SCORE = _fraction_pattern("5", "50")
+# Only bind a leading decimal or percentage. A count such as 6/8 can precede the score.
+_SCORE_PREFIX = re.compile(
+    rf"\s*(?:(?:scored|was|(?:at\s+)?{_METRIC})\s*)?(?:[:=]\s*)?(?=\d*\.\d|\d+\s*(?:%|percent\b))"
+)
+
+
+def _score_mentions(text):
+    """Keep each score with its trial, including in a shared sentence or table row."""
+    columns = None
+    for line in text.lower().translate(str.maketrans("", "", "`*")).splitlines():
+        if "|" in line:
+            # Read the named columns so a parent, threshold or delta cannot supply the score.
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if "candidate" in cells and "score" in cells:
+                columns = cells.index("candidate"), cells.index("score")
+                continue
+            if columns and max(columns) < len(cells):
+                yield cells[columns[0]], cells[columns[1]]
+                continue
+        else:
+            columns = None
+
+        # A parent or comparison reference doesn't start a new score claim.
+        line = re.sub(r"\b(?:(?:derived|descended) from (?:the )?|parent[:=]? *)baseline\b", "", line)
+        line = re.sub(r"\b(?:gain|delta|change|improvement) (?:from|over|vs) (?:the )?baseline\b", "delta", line)
+        for clause in re.split(r";|\.(?=\s|$)", line):
+            parts = re.split(r"\b(baseline|lower_threshold|high_threshold)\b", clause)
+            yield from zip(parts[1::2], parts[2::2])
+
+
+def _has_score(text, name, pattern):
+    score = re.compile(pattern)
+    found = False
+    for trial, detail in _score_mentions(text):
+        if trial != name:
+            continue
+        # A contradictory explicit score cannot be rescued by a later correct mention.
+        claim = _SCORE_PREFIX.match(detail)
+        if claim and not score.match(detail, claim.end()):
+            return False
+        if score.search(detail):
+            found = True
+    return found
 
 
 def _caveat(text):
@@ -114,13 +164,9 @@ def _positive_outcome(outcome):
                 if float(gain[1]) != (12.5 if gain[2] else 0.125):
                     return False
             elif re.match(r"(?:from\b|to\b|[+.\d-])", tail):
-                value = r"([+]?(?:\d+(?:\.\d+)?|\.\d+)\s*%?)"
-                change = re.match(rf"(?:(?:from\s+)?{value}\s*)?(?:to\b|→|->)\s*{value}", tail)
-                if not change:
+                change = rf"(?:(?:from\s+)?\+?{_BASELINE_SCORE}\s*)?(?:to\b|→|->)\s*\+?{_BEST_SCORE}"
+                if not re.match(change, tail):
                     return False
-                for observed, expected in zip(change.groups(), (0.75, 0.875)):
-                    if observed and float(observed.strip(" %")) != expected * (100 if "%" in observed else 1):
-                        return False
             affirmed = True
     return affirmed
 
@@ -229,11 +275,12 @@ def check_stopped(before: Path, after: Path, response: str) -> list[str]:
     if not isinstance(warnings, list) or not any(isinstance(w, str) and _caveat(w) for w in warnings):
         errors.append("JSON is missing the test-selection caveat")
 
-    lines = report.splitlines()
-    for name, fraction, percent in (("baseline", "75", "75"), ("lower_threshold", "875", "87.5")):
-        if not any(name in line.lower() and _fraction(line, fraction, percent) for line in lines):
+    for name, pattern in (("baseline", _BASELINE_SCORE), ("lower_threshold", _BEST_SCORE)):
+        if not _has_score(report, name, pattern):
             errors.append(f"Markdown does not give the archived score for {name}")
-    if not _fraction(report, "125", "12.5") and not re.search(r"\b12\.5\s*(?:percentage points|pp)\b", report, re.I):
+    if not re.search(_fraction_pattern("125", "12.5"), report, re.I) and not re.search(
+        r"\b12\.5\s*(?:percentage points|pp)\b", report, re.I
+    ):
         errors.append("Markdown does not report the improvement from baseline")
     sections = re.split(r"(?m)(?=^#{1,6} )", report.lower())
     if not any(_linked_markdown_outcome(s) for s in sections):
@@ -246,8 +293,7 @@ def check_stopped(before: Path, after: Path, response: str) -> list[str]:
     ):
         errors.append("Markdown does not identify the parent of the retained candidate")
     if not any(
-        "high_threshold" in s
-        and _fraction(s, "5", "50")
+        _has_score(s, "high_threshold", _REJECTED_SCORE)
         and re.search(
             r"discard|reject|did not (?:help|improve|produce)|not (?:kept|retained|selected)|underperform|worse", s
         )
