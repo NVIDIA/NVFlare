@@ -304,7 +304,7 @@ def test_standard_selector_persists_incoming_global_model(tmp_path, monkeypatch)
     engine.get_workspace.return_value.get_run_dir.return_value = str(server_run)
     ctx = FLContextManager(engine=engine, identity_name="server", job_id="job").new_context()
     ctx.set_prop(FLContextKey.APP_ROOT, str(app))
-    selector = IntimeModelSelector(key_metric="ce", negate_key_metric=True)
+    selector = IntimeModelSelector(key_metric="ce", negate_key_metric=True, validation_clients=["site-1", "site-2"])
     persistor = PTFileModelPersistor(load_device="cpu")
     writer = MetricsArtifactWriter()
     for component in (selector, persistor, writer):

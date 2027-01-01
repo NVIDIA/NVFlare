@@ -19,13 +19,9 @@ import numpy as np
 
 from nvflare.apis.dxo import DataKind, MetaKey, from_shareable
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
-from nvflare.app_common.aggregators.weighted_aggregation_helper import (
-    AggregationValidationError,
-    validate_aggregation_weight,
-)
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.security.logging import secure_format_exception
@@ -62,12 +58,13 @@ class IntimeModelSelector(Widget):
         validation_metric_name=MetaKey.INITIAL_METRICS,
         key_metric: str = "val_accuracy",
         negate_key_metric: bool = False,
+        validation_clients=None,
     ):
         """Handler to determine if the model is globally best.
 
         Args:
-            weigh_by_local_iter (bool, optional): whether the metrics should be weighted by trainer's iteration number.
-            aggregation_weights (dict, optional): a mapping of client name to float for aggregation. Defaults to None.
+            weigh_by_local_iter: Deprecated, ignored. Each validation client always has weight 1.
+            aggregation_weights: Deprecated, ignored. Model aggregation weights do not affect model selection.
             validation_metric_name (str, optional): key used to save initial validation metric in the
                 DXO meta properties (defaults to MetaKey.INITIAL_METRICS).
             key_metric: if metrics are a `dict`, `key_metric` can select the metric used for global model selection.
@@ -75,9 +72,24 @@ class IntimeModelSelector(Widget):
             negate_key_metric: Whether to invert the key metric. Must be `True` if the key metric is
                 lower-is-better (e.g., a loss); otherwise the model with the worst metric would be selected
                 as the global best. Defaults to `False`.
+            validation_clients: Non-empty list of client names forming the fixed validation cohort.
+                Defaults to all job clients registered at START_RUN. Each site must evaluate the incoming
+                global model on the same local validation dataset throughout the run. Selection requires
+                a valid key metric from every cohort member; incomplete rounds keep the incumbent.
         """
         super().__init__()
 
+        if validation_clients is not None:
+            if not isinstance(validation_clients, list):
+                raise TypeError("validation_clients must be a non-empty list of client names")
+            if not validation_clients or any(
+                not isinstance(name, str) or not name.strip() for name in validation_clients
+            ):
+                raise ValueError("validation_clients must be a non-empty list of client names")
+            if len(set(validation_clients)) != len(validation_clients):
+                raise ValueError("validation_clients must not contain duplicate names")
+        self.validation_clients = list(validation_clients) if validation_clients is not None else None
+        self._validation_clients = set(validation_clients) if validation_clients is not None else None
         self.val_metric = self.best_val_metric = -np.inf
         self.raw_val_metric = self.best_raw_val_metric = None
         self.weigh_by_local_iter = weigh_by_local_iter
@@ -96,12 +108,16 @@ class IntimeModelSelector(Widget):
                 f"selected as the best."
             )
 
-        self.logger.info(f"model selection weights control: {aggregation_weights}")
+        if weigh_by_local_iter or aggregation_weights:
+            self.logger.warning(
+                "weigh_by_local_iter and aggregation_weights are ignored by IntimeModelSelector; "
+                "best-model selection always uses equal validation client weights"
+            )
         self._reset_stats()
 
     def handle_event(self, event_type: str, fl_ctx: FLContext):
         if event_type == EventType.START_RUN:
-            self._startup()
+            self._startup(fl_ctx)
         elif event_type == AppEventType.ROUND_STARTED:
             self._reset_stats()
         elif event_type == AppEventType.BEFORE_CONTRIBUTION_ACCEPT:
@@ -111,10 +127,19 @@ class IntimeModelSelector(Widget):
         elif event_type == AppEventType.FINAL_MODEL_EVALUATION_COMPLETED:
             self._consider_final_model(fl_ctx)
 
-    def _startup(self):
+    def _startup(self, fl_ctx):
+        self._validation_clients = set(self.validation_clients) if self.validation_clients is not None else None
         self._reset_stats()
+        self._ensure_validation_clients(fl_ctx)
+
+    def _ensure_validation_clients(self, fl_ctx):
+        if self._validation_clients is None:
+            engine = fl_ctx.get_engine()
+            self._validation_clients = {client.name for client in engine.get_clients()} if engine else set()
+        return self._validation_clients
 
     def _reset_stats(self):
+        self._received_clients = set()
         self.validation_metric_weighted_sum = 0
         self.raw_validation_metric_weighted_sum = 0
         self.validation_metric_sum_of_weights = 0
@@ -123,6 +148,9 @@ class IntimeModelSelector(Widget):
         peer_ctx = fl_ctx.get_peer_context()
         shareable: Shareable = peer_ctx.get_prop(FLContextKey.SHAREABLE)
         try:
+            # BEFORE_CONTRIBUTION_ACCEPT can fire before the controller checks the return code.
+            if shareable.get_return_code() != ReturnCode.OK:
+                return False
             dxo = from_shareable(shareable)
         except Exception as e:
             self.log_exception(
@@ -159,10 +187,11 @@ class IntimeModelSelector(Widget):
             self.log_warning(fl_ctx, f"validation metric not existing in {client_name}")
             return False
 
-        n_iter = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1.0) if self.weigh_by_local_iter else 1.0
-        return self._accumulate_metric(validation_metric, client_name, n_iter, fl_ctx)
+        return self._accumulate_metric(validation_metric, client_name, fl_ctx)
 
-    def _accumulate_metric(self, validation_metric, client_name, n_iter, fl_ctx):
+    def _accumulate_metric(self, validation_metric, client_name, fl_ctx):
+        if client_name not in self._ensure_validation_clients(fl_ctx) or client_name in self._received_clients:
+            return False
         # select key metric if dictionary of metrics is provided
         if isinstance(validation_metric, dict):
             if self.key_metric in validation_metric:
@@ -193,13 +222,10 @@ class IntimeModelSelector(Widget):
 
         self.log_info(fl_ctx, f"validation metric {validation_metric} from client {client_name}")
 
-        aggregation_weights = self.aggregation_weights.get(client_name, 1.0)
-        self.log_debug(fl_ctx, f"aggregation weight: {aggregation_weights}")
-
-        weight = n_iter * aggregation_weights
-        self.validation_metric_weighted_sum += validation_metric * weight
-        self.raw_validation_metric_weighted_sum += raw_validation_metric * weight
-        self.validation_metric_sum_of_weights += weight
+        self._received_clients.add(client_name)
+        self.validation_metric_weighted_sum += validation_metric
+        self.raw_validation_metric_weighted_sum += raw_validation_metric
+        self.validation_metric_sum_of_weights += 1
         return True
 
     def _consider_final_model(self, fl_ctx):
@@ -208,29 +234,27 @@ class IntimeModelSelector(Widget):
             return False
         self._reset_stats()
         for site in evaluation["sites"]:
-            weight = 1.0
-            steps = site.get("meta", {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND)
-            if self.weigh_by_local_iter and steps is not None:
-                try:
-                    weight = validate_aggregation_weight(steps, "Step count", allow_zero=True)
-                except AggregationValidationError as error:
-                    self._reset_stats()
-                    self.log_warning(fl_ctx, f"Final model selection skipped because of client {site['name']}: {error}")
-                    return False
-            if not self._accumulate_metric(site.get("metrics"), site["name"], weight, fl_ctx):
-                self._reset_stats()
-                self.log_warning(fl_ctx, "Final model selection skipped because a client did not report the key metric")
-                return False
+            self._accumulate_metric(site.get("metrics"), site["name"], fl_ctx)
         return self._before_aggregate(
             fl_ctx, model_round=evaluation["model_round"], metric_source="final_model_evaluation"
         )
 
     def _before_aggregate(self, fl_ctx, model_round=None, metric_source=None):
+        required = self._ensure_validation_clients(fl_ctx)
+        if not required or self._received_clients != required:
+            self.log_warning(
+                fl_ctx,
+                "Best-model selection skipped: valid metrics are required from every fixed validation client; "
+                f"missing clients: {sorted(required - self._received_clients) if required else 'validation cohort is empty'}. "
+                "Training continues and the incumbent best model is retained.",
+            )
+            self._reset_stats()
+            return False
         if self.validation_metric_sum_of_weights == 0:
             self.log_debug(fl_ctx, "nothing accumulated")
             return False
         val_metric = self.validation_metric_weighted_sum / self.validation_metric_sum_of_weights
-        # Finite metrics and weights can still overflow when multiplied or summed.
+        # Finite client metrics can still overflow when summed.
         totals = (self.validation_metric_weighted_sum, self.validation_metric_sum_of_weights, val_metric)
         if not all(math.isfinite(value) for value in totals):
             self.log_warning(fl_ctx, "Model selection skipped because the weighted validation metric is not finite")

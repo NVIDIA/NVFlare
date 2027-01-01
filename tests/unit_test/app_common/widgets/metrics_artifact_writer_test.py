@@ -1280,7 +1280,7 @@ def test_final_only_evaluation_keeps_best_score_when_all_site_metrics_are_omitte
     ctx = _make_fl_ctx(tmp_path)
     writer = MetricsArtifactWriter()
     writer.handle_event(EventType.START_RUN, ctx)
-    selector = IntimeModelSelector(key_metric="accuracy")
+    selector = IntimeModelSelector(key_metric="accuracy", validation_clients=["site-1"])
     selector.fire_event = writer.handle_event
 
     # The selector can score a zero-dimensional array, but the writer excludes arrays from site metrics.
