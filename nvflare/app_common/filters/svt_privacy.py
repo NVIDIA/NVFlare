@@ -59,10 +59,7 @@ def _validate_derived_finite_positive(name, value):
     # Finite inputs can still overflow to inf or underflow to 0.0 when a
     # budget or noise scale is derived from them. Either outcome silently
     # removes the noise, so refuse before sampling instead.
-    message = (
-        f"derived {name} must be finite and > 0. "
-        "Check the privacy parameters for overflow."
-    )
+    message = f"derived {name} must be finite and > 0. " "Check the privacy parameters for overflow."
     if not isinstance(value, Real) or isinstance(value, bool):
         raise ValueError(message)
     try:
