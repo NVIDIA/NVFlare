@@ -21,8 +21,8 @@ from time import perf_counter, sleep
 
 import psutil
 import torch
-from collab.pt_cifar10.aggregation import aggregate_result
 
+from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
 from nvflare.collab import CollabRecipe, collab
 from nvflare.recipe import SimEnv
 
@@ -39,6 +39,15 @@ class Trainer:
             "control_delta": {name: torch.full_like(value, -steps) for name, value in weights.items()},
             "num_steps": steps,
         }
+
+
+def aggregate(replies):
+    weights = WeightedAggregationHelper()
+    controls = WeightedAggregationHelper()
+    for site, row in replies:
+        weights.add(row["weights"], weight=row["num_steps"], contributor_name=site, contribution_round=0)
+        controls.add(row["control_delta"], weight=1, contributor_name=site, contribution_round=0)
+    return weights.get_result(), controls.get_result()
 
 
 def check_pulled_tensor(ref, expected):
@@ -129,8 +138,7 @@ class Coordinator:
         scratch_bytes = sum(path.stat().st_size for path in paths)
 
         started = perf_counter()
-        averaged = aggregate_result(replies, "weights", 0)
-        control = aggregate_result(replies, "control_delta", 0, weight_by_steps=False)
+        averaged, control = aggregate(replies)
         aggregate_seconds = perf_counter() - started
         aggregated = process.memory_info().rss
         del replies

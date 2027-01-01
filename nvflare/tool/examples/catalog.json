@@ -144,6 +144,10 @@
     "source_path": "examples/advanced/collab/simple_async",
     "category": "advanced"
   },
+  "collab-tensor-reply-offload": {
+    "source_path": "examples/advanced/collab/tensor_reply_offload",
+    "category": "advanced"
+  },
   "custom-auth": {
     "source_path": "examples/advanced/custom_authentication",
     "category": "advanced"

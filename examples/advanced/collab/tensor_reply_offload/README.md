@@ -1,24 +1,32 @@
 # Receive Collab tensor replies on disk
 
 Compare eager and file-backed replies from two PyTorch trainers. The server
-reuses the CIFAR-10 Collab reducer to average weights by local steps and
-average control changes uniformly. The job runs on CPU with synthetic values
+weights each model update by the trainer's local step count and gives
+each control update equal weight. The job runs on CPU with synthetic values
 using the Collab API and the Recipe API simulator.
 
 ## Install
 
-Use a virtual environment in a source checkout. From this example folder,
-install NVFlare with its PyTorch extra.
+Use a virtual environment. If you have the NVFlare examples CLI, download
+the example and enter its folder.
 
 ```bash
-python -m pip install -e "../../../..[PT]"
+nvflare examples get collab-tensor-reply-offload
+cd collab-tensor-reply-offload
 ```
+
+From the downloaded folder or the example folder in a source checkout, run
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+See the [NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html)
+for other installation options.
 
 ## Code Structure
 
 - [job.py](job.py) contains the trainers, coordinator, and simulator entry point.
-- The [CIFAR-10 aggregation helper](../pt_cifar10/aggregation.py) applies both
-  averaging rules.
 
 ## Client Code
 
@@ -47,9 +55,17 @@ snapshot lets the coordinator apply a different reducer to each field.
 replies = collab.clients(enable_tensor_disk_offload=offload).train(weights)
 ```
 
+The `aggregate` function in [job.py](job.py) uses the same two weighted
+aggregation helpers for eager tensors and disk references.
+
 ```python
-averaged = aggregate_result(replies, "weights", 0)
-control = aggregate_result(replies, "control_delta", 0, weight_by_steps=False)
+def aggregate(replies):
+    weights = WeightedAggregationHelper()
+    controls = WeightedAggregationHelper()
+    for site, row in replies:
+        weights.add(row["weights"], weight=row["num_steps"], contributor_name=site, contribution_round=0)
+        controls.add(row["control_delta"], weight=1, contributor_name=site, contribution_round=0)
+    return weights.get_result(), controls.get_result()
 ```
 
 The coordinator checks that offloaded replies have readable backing files.
@@ -64,11 +80,8 @@ are gone.
 
 ## Run Job
 
-From this folder, put the `examples/advanced` directory on `PYTHONPATH` so
-the simulator workers can also import the existing reducer.
-
 ```bash
-PYTHONPATH="$(cd ../.. && pwd)${PYTHONPATH:+:$PYTHONPATH}" python job.py
+python job.py
 ```
 
 The default compares eager and disk-backed replies for one synthetic round
@@ -96,7 +109,6 @@ separately. This example sends 64 MiB of raw reply tensor data per run across
 the two sites.
 
 ```bash
-export PYTHONPATH="$(cd ../.. && pwd)${PYTHONPATH:+:$PYTHONPATH}"
 python job.py --mode eager --elements 4194304
 python job.py --mode offload --elements 4194304
 ```
@@ -106,5 +118,5 @@ Use `--workspace` to choose the simulator output directory.
 ## Next Steps
 
 The same call option works with the original
-[CIFAR-10 SCAFFOLD workflow](../pt_cifar10/scaffold/server.py). The Collab API
+[CIFAR-10 SCAFFOLD workflow](https://github.com/NVIDIA/NVFlare/blob/main/examples/advanced/collab/pt_cifar10/scaffold/server.py). The Collab API
 guide describes supported reply layouts and reference lifetime.
