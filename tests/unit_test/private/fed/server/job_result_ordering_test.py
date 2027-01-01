@@ -236,7 +236,9 @@ class Federation:
         runner._fire_job_lifecycle_event = MagicMock()
         runner._save_workspace = MagicMock()
         runner._deploy_job = MagicMock(return_value=(JOB_ID, []))
-        runner._check_job_status = MagicMock(side_effect=lambda _mgr, _id, status, _ctx: status != RunStatus.SUBMITTED)
+        runner._load_job_status = MagicMock(
+            side_effect=lambda *_: self.statuses[-1] if self.statuses else RunStatus.SUBMITTED
+        )
         runner.scheduler = MagicMock()
 
         self.engine = MagicMock()

@@ -192,3 +192,26 @@ def test_persistence_manager_rejects_client_keys_outside_server_schema():
 
     with pytest.raises(ValueError, match="Rejecting 1 unexpected model parameter"):
         manager.update(make_model_learnable(weights=weights, meta_props={}))
+
+
+@pytest.mark.parametrize("conversion", [False, True])
+def test_checkpoint_numpy_normalization_preserves_storage_and_processed_weights(conversion):
+    from nvflare.apis.dxo import MetaKey
+
+    array = np.array([1.0, 2.0], dtype=np.float32)
+    tensor = torch.tensor([3.0], dtype=torch.bfloat16)
+    processed = np.array([4.0], dtype=np.float32)
+    manager = PTModelPersistenceFormatManager(
+        {
+            "model": {"array": array, "scalar": np.int64(5), "tensor": tensor, "processed": processed},
+            "meta_props": {MetaKey.PROCESSED_KEYS: {"processed": True}},
+        },
+        allow_numpy_conversion=conversion,
+    )
+    weights = manager.to_persistence_dict()["model"]
+    assert isinstance(weights["array"], torch.Tensor)
+    assert weights["array"].data_ptr() == array.ctypes.data
+    assert weights["scalar"].item() == 5
+    assert weights["tensor"] is tensor
+    assert weights["processed"] is processed
+    assert manager.var_dict["array"] is array

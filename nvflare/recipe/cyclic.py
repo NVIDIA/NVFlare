@@ -66,6 +66,8 @@ class CyclicRecipe(Recipe):
     - FedJob: Orchestrates the overall federated learning job configuration
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name identifier for the federated learning job. Defaults to "cyclic".
         model: Starting model object to begin training. Can be:
             - Model instance (nn.Module, tf.keras.Model, np.ndarray, etc.)
@@ -143,6 +145,8 @@ class CyclicRecipe(Recipe):
         client_config_overrides: Optional[Dict[str, Any]] = None,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         # Validate inputs internally
         v = _CyclicValidator(
@@ -264,7 +268,7 @@ class CyclicRecipe(Recipe):
         executor = ScriptRunner(**client_config)
         job.to_clients(executor)
 
-        super().__init__(job)
+        super().__init__(job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
 
     def _setup_model_and_persistor(self, job) -> str:
         """Setup model wrapper persistor.

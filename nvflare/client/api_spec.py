@@ -36,6 +36,13 @@ class APISpec(ABC):
         self._round_count = 0
         self._memory_logger = logging.getLogger(self.__class__.__name__)
 
+    def _cleanup_due_on_send(self) -> bool:
+        return self._memory_gc_rounds > 0 and (self._round_count + 1) % self._memory_gc_rounds == 0
+
+    def should_clear_cuda_cache_on_send(self) -> bool:
+        """Let distributed peers follow the sending rank's policy without advancing the counter."""
+        return self._cuda_empty_cache and self._cleanup_due_on_send()
+
     def _maybe_cleanup_memory(self):
         """Perform memory cleanup if configured (every N rounds).
 
@@ -46,8 +53,9 @@ class APISpec(ABC):
         if self._memory_gc_rounds <= 0:
             return
 
+        cleanup_due = self._cleanup_due_on_send()
         self._round_count += 1
-        if self._round_count % self._memory_gc_rounds == 0:
+        if cleanup_due:
             from nvflare.fuel.utils.memory_utils import cleanup_memory
 
             cleanup_memory(cuda_empty_cache=self._cuda_empty_cache)

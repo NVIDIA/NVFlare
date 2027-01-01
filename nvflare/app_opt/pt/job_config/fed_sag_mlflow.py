@@ -15,9 +15,11 @@ from typing import List, Literal, Optional
 
 import torch.nn as nn
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DataKind
 from nvflare.app_common.aggregators import InTimeAccumulateWeightedAggregator
 from nvflare.app_common.shareablegenerators import FullModelShareableGenerator
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
 from nvflare.app_opt.pt.job_config.base_fed_job import BaseFedJob
 from nvflare.app_opt.tracking.mlflow.mlflow_receiver import MLflowReceiver
@@ -60,7 +62,13 @@ class SAGMLFlowJob(BaseFedJob):
                 are better, such as for loss, and "max" when higher values are better. Defaults to "max".
         """
         super().__init__(
-            initial_model, name, min_clients, mandatory_clients, key_metric, key_metric_mode=key_metric_mode
+            initial_model,
+            name,
+            min_clients,
+            mandatory_clients,
+            key_metric,
+            convert_to_fed_event=ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE]),
+            key_metric_mode=key_metric_mode,
         )
 
         shareable_generator = FullModelShareableGenerator()
@@ -85,5 +93,5 @@ class SAGMLFlowJob(BaseFedJob):
     def set_up_client(self, target: str):
         super().set_up_client(target)
 
-        ml_flow_writer = MLflowWriter(event_type="event_type")
+        ml_flow_writer = MLflowWriter()
         self.to(id="log_writer", obj=ml_flow_writer, target=target)

@@ -197,20 +197,11 @@ def _is_finite(value) -> Optional[bool]:
     return bool(torch.isfinite(value).all())
 
 
-def _is_fp16(value):
+def _is_low_precision_float(value):
     if isinstance(value, (np.ndarray, np.generic)):
         return value.dtype == np.float16
     torch = _torch_module_for(value)
-    return torch is not None and value.dtype == torch.float16
-
-
-def _widen_low_precision_value(value):
-    if isinstance(value, (np.ndarray, np.generic)) and value.dtype == np.float16:
-        return value.astype(np.float32)
-    torch = _torch_module_for(value)
-    if torch is not None and value.dtype in (torch.float16, torch.bfloat16):
-        return value.float()
-    return value
+    return torch is not None and value.dtype in (torch.float16, torch.bfloat16)
 
 
 class WeightedAggregationHelper(object):
@@ -233,7 +224,8 @@ class WeightedAggregationHelper(object):
                 The aggregated sum will still be divided by the provided weights and `aggregation_weights` for the
                 resulting weighted sum to be valid.
             aggregate_metrics: Widen low-precision metrics and skip metric values that fail numerical validation.
-            widen_fp16_params: Use at least FP32 for FP16 parameter sums and cast the normalized result back to FP16.
+            widen_fp16_params: Accumulate FP16 and BF16 parameters in at least FP32 and cast the normalized
+                result back to the original dtype.
         """
         super().__init__()
         self.lock = threading.Lock()
@@ -357,11 +349,10 @@ class WeightedAggregationHelper(object):
                         if not math.isfinite(count) or not math.isfinite(1.0 / count):
                             raise AggregationValidationError("sum of weights cannot normalize the aggregate")
                         result_dtype = self._parameter_result_dtypes.get(key)
-                        fp16_parameter = self.widen_fp16_params and _is_fp16(value)
-                        if fp16_parameter and key not in self.total:
+                        widen = (self.aggregate_metrics or self.widen_fp16_params) and _is_low_precision_float(value)
+                        if widen and self.widen_fp16_params and key not in self.total:
                             result_dtype = value.dtype
-                        widen = self.aggregate_metrics or fp16_parameter
-                        total = self._accumulate(key, _widen_low_precision_value(value) if widen else value, weight)
+                        total = self._accumulate(key, value, weight, widen=widen)
                         finite = _is_finite(total)
                         if finite is False or (
                             finite and _is_finite(self._normalize(total, count, result_dtype=result_dtype)) is False
@@ -396,10 +387,15 @@ class WeightedAggregationHelper(object):
 
             yield commit
 
-    def _accumulate(self, key, value, weight):
+    def _accumulate(self, key, value, weight, *, widen):
         current = self.total.get(key)
         if self._is_pytorch_tensor(value):
             if current is None:
+                if widen:
+                    # The first conversion creates the FP32 buffer. Later add_ calls
+                    # can consume FP16/BF16 inputs directly without a separate cast.
+                    total = value.float()
+                    return total.mul_(weight) if self.weigh_by_local_iter else total
                 if not value.is_floating_point() and not value.is_complex():
                     torch = _torch_module_for(value)
                     value = value.to(dtype=torch.promote_types(torch.float32, torch.get_default_dtype()))
@@ -412,11 +408,14 @@ class WeightedAggregationHelper(object):
                         if weight < limits.tiny or weight > limits.max:
                             # The in-place alpha cast can overflow or lose a small weight.
                             # Use the same product as for the first contribution.
-                            return current.clone().add_(value.mul(weight))
+                            product = value.float().mul_(weight) if widen else value.mul(weight)
+                            return current.clone().add_(product)
                     # Preserve PyTorch's existing accumulation dtype without changing the live total.
                     return current.clone().add_(value, alpha=weight)
                 return current.clone().add_(value)
 
+        if widen:
+            value = value.astype(np.float32) if isinstance(value, (np.ndarray, np.generic)) else value.float()
         if self.weigh_by_local_iter:
             weighted = value * weight
             return weighted if current is None else current + weighted

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import Optional
 from unittest.mock import ANY, Mock
 
@@ -22,6 +23,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import ALL_SITES, Job, JobMetaKey, RunStatus
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
 from nvflare.apis.job_scheduler_spec import DispatchInfo
@@ -30,6 +32,8 @@ from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
 from nvflare.app_common.resource_managers.list_resource_manager import ListResourceManager
+from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
+from tests.timing_utils import ManualClock
 
 
 class DummyResourceManager(ResourceManagerSpec):
@@ -207,6 +211,12 @@ def create_job(job_id, resource_spec, deploy_map, min_sites, required_sites=None
     )
 
 
+def submitted_job_manager():
+    manager = Mock(spec=JobDefManagerSpec)
+    manager.get_job.return_value.meta = {JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value}
+    return manager
+
+
 def create_jobs(num_jobs, prefix="job", **kwargs):
     return [Job(job_id=f"{prefix}{i}", **kwargs) for i in range(num_jobs)]
 
@@ -338,11 +348,73 @@ def setup_and_teardown(request):
     sites = [Site(name=f"site{i}", resources=create_resource(1, 1)) for i in range(num_sites)]
     servers = create_servers(server_num=1, sites=sites)
     scheduler = DefaultJobScheduler(max_jobs=1)
-    job_manager = Mock(spec=JobDefManagerSpec)
+    job_manager = submitted_job_manager()
     yield servers, scheduler, num_sites, job_manager
 
 
 class TestDefaultJobScheduler:
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            (JobMetaKey.SUBMIT_TIME, []),
+            (JobMetaKey.SUBMIT_TIME, -1),
+            (JobMetaKey.SUBMIT_TIME, float("nan")),
+            (JobMetaKey.SUBMIT_TIME, True),
+            (JobMetaKey.SCHEDULE_COUNT, []),
+            (JobMetaKey.SCHEDULE_COUNT, -1),
+            (JobMetaKey.SCHEDULE_COUNT, 0.5),
+            (JobMetaKey.SCHEDULE_COUNT, False),
+            (JobMetaKey.LAST_SCHEDULE_TIME, "wrong"),
+            (JobMetaKey.LAST_SCHEDULE_TIME, float("inf")),
+            pytest.param(JobMetaKey.LAST_SCHEDULE_TIME, 10**400, id="oversized-timestamp"),
+        ],
+    )
+    def test_invalid_scheduling_metadata_skips_only_affected_job(self, setup_and_teardown, field, value):
+        servers, scheduler, _, job_manager = setup_and_teardown
+        scheduler.min_schedule_interval = 0
+        scheduler.log_warning = Mock()
+        damaged = create_job("damaged", {}, {"app": [ALL_SITES]}, min_sites=1)
+        damaged.meta[JobMetaKey.SUBMIT_TIME.value] = 1
+        damaged.meta[field.value] = value
+        original = damaged.meta.copy()
+        healthy = create_job("healthy", {}, {"app": [ALL_SITES]}, min_sites=1)
+        healthy.meta[JobMetaKey.SUBMIT_TIME.value] = 2.0
+
+        with servers[0].new_context() as ctx:
+            for _ in range(3):
+                job, _ = scheduler.schedule_job(job_manager, [damaged, healthy], ctx)
+                assert job is healthy
+            assert damaged.meta == original
+            job_manager.refresh_meta.assert_not_called()
+            job_manager.set_status.assert_not_called()
+            scheduler.log_warning.assert_called_once()
+            warning = scheduler.log_warning.call_args.args[1]
+            assert damaged.job_id in warning and field.value in warning
+
+            # Repair restores the earlier job's priority on the next pass.
+            damaged.meta[field.value] = 1
+            job, _ = scheduler.schedule_job(job_manager, [healthy, damaged], ctx)
+            assert job is damaged
+
+    @pytest.mark.parametrize("count, delay", [(2, 20), (1025, 600)])
+    def test_retry_delay_is_capped_without_blocking_other_jobs(self, setup_and_teardown, monkeypatch, count, delay):
+        servers, scheduler, _, job_manager = setup_and_teardown
+        scheduler.max_schedule_count = 2000
+        clock = ManualClock()
+        monkeypatch.setattr(job_scheduler_module, "time", clock)
+        retry = create_job("retry", {}, {"app": [ALL_SITES]}, min_sites=1)
+        retry.meta[JobMetaKey.SCHEDULE_COUNT.value] = count
+        retry.meta[JobMetaKey.LAST_SCHEDULE_TIME.value] = clock.time()
+        healthy = create_job("healthy", {}, {"app": [ALL_SITES]}, min_sites=1)
+
+        with servers[0].new_context() as ctx:
+            clock.advance(delay - 1)
+            job, _ = scheduler.schedule_job(job_manager, [retry, healthy], ctx)
+            assert job is healthy
+            clock.advance(1)
+            job, _ = scheduler.schedule_job(job_manager, [retry, healthy], ctx)
+            assert job is retry
+
     def test_scheduling_keeps_job_id_local_to_each_context(self):
         server = create_servers(1, [Site("site1", create_resource(2, 2))])[0]
         scheduler = DefaultJobScheduler(max_jobs=2, min_schedule_interval=0)
@@ -351,7 +423,7 @@ class TestDefaultJobScheduler:
         for job_id in ("job-A", "job-B"):
             job = create_job(job_id, {}, {"app": ["server", "site1"]}, min_sites=1)
             ctx = manager.new_context()
-            scheduled, _dispatch = scheduler.schedule_job(Mock(spec=JobDefManagerSpec), [job], ctx)
+            scheduled, _dispatch = scheduler.schedule_job(submitted_job_manager(), [job], ctx)
             assert scheduled is job
         contexts = [
             call.args[1]
@@ -556,7 +628,7 @@ class TestDefaultJobScheduler:
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
 
         with create_servers(1, [Site("site1", {}, resource_manager)])[0].new_context() as fl_ctx:
-            job, _ = scheduler.schedule_job(Mock(spec=JobDefManagerSpec), [candidate], fl_ctx)
+            job, _ = scheduler.schedule_job(submitted_job_manager(), [candidate], fl_ctx)
 
         assert job is None
         assert (
@@ -580,7 +652,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
 
         def fail_first_candidate(event_type, fl_ctx):
             if (
@@ -633,7 +705,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
 
         if failure_mode == "resource-check-error":
             check_client_resources = Mock(
@@ -689,7 +761,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
         check_client_resources = Mock(side_effect=[{}, {"site1": (True, "later-token")}])
         monkeypatch.setattr(server, "check_client_resources", check_client_resources)
 
@@ -729,7 +801,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
         check_client_resources = Mock(
             side_effect=[
                 {"site1": (True, "reservation-token")},
@@ -764,7 +836,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
         monkeypatch.setattr(server, "check_client_resources", Mock(return_value={"site1": (True, "reservation-token")}))
 
         with server.new_context() as fl_ctx:
@@ -789,7 +861,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
 
         with server.new_context() as fl_ctx:
             job, dispatch_info = scheduler.schedule_job(
@@ -815,7 +887,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, max_schedule_count=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
 
         def fail_admission(event_type, fl_ctx):
             if event_type == EventType.AFTER_CHECK_CLIENT_RESOURCES:
@@ -849,7 +921,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
         update_schedule_history = scheduler._update_schedule_history
         update_calls = 0
 
@@ -899,7 +971,7 @@ class TestDefaultJobScheduler:
             min_sites=1,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
 
         with server.new_context() as fl_ctx:
             job, dispatch_info = scheduler.schedule_job(
@@ -921,7 +993,7 @@ class TestDefaultJobScheduler:
     def test_normal_case(self, job_candidates, sites, expected_job, expected_dispatch_info):
         servers = create_servers(server_num=1, sites=sites)
         scheduler = DefaultJobScheduler(max_jobs=10, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
         with servers[0].new_context() as fl_ctx:
             job, dispatch_info = scheduler.schedule_job(
                 job_manager=job_manager, job_candidates=job_candidates, fl_ctx=fl_ctx
@@ -952,7 +1024,7 @@ class TestDefaultJobScheduler:
             min_sites=2,
         )
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
 
         with create_servers(1, sites)[0].new_context() as fl_ctx:
             job, dispatch_info = scheduler.schedule_job(job_manager, [candidate], fl_ctx)
@@ -978,7 +1050,7 @@ class TestDefaultJobScheduler:
         scheduler = DefaultJobScheduler(max_jobs=1, min_schedule_interval=0)
 
         with create_servers(1, sites)[0].new_context() as fl_ctx:
-            job, dispatch_info = scheduler.schedule_job(Mock(spec=JobDefManagerSpec), [candidate], fl_ctx)
+            job, dispatch_info = scheduler.schedule_job(submitted_job_manager(), [candidate], fl_ctx)
 
         assert job == candidate
         assert dispatch_info["site1"].resource_requirements == {}
@@ -1002,7 +1074,7 @@ class TestDefaultJobScheduler:
         scheduler._cancel_resources = Mock()
 
         with create_servers(1, sites)[0].new_context() as fl_ctx:
-            job, _ = scheduler.schedule_job(Mock(spec=JobDefManagerSpec), [candidate], fl_ctx)
+            job, _ = scheduler.schedule_job(submitted_job_manager(), [candidate], fl_ctx)
 
         assert job is None
         assert scheduler._cancel_resources.call_args.kwargs["resource_reqs"] == {
@@ -1046,7 +1118,7 @@ class TestDefaultJobScheduler:
             jobs = first_job + jobs
         servers = create_servers(server_num=1, sites=list(sites.values()))
         scheduler = DefaultJobScheduler(max_jobs=max_jobs_allow, min_schedule_interval=0)
-        job_manager = Mock(spec=JobDefManagerSpec)
+        job_manager = submitted_job_manager()
         submitted_jobs = list(jobs)
         results = []
         for i in range(10):
@@ -1076,6 +1148,80 @@ class TestDefaultJobScheduler:
             _, _ = scheduler.schedule_job(job_manager=job_manager, job_candidates=[candidate], fl_ctx=fl_ctx)
         assert candidate.meta[JobMetaKey.SCHEDULE_COUNT.value] == 1
         assert "connected sites (3) < min_sites (4)" in candidate.meta[JobMetaKey.SCHEDULE_HISTORY.value][0]
+
+    @pytest.mark.parametrize("status", [None, RunStatus.FINISHED_ABORTED, RunStatus.RUNNING])
+    def test_stale_scheduling_candidate_is_not_updated(self, setup_and_teardown, status):
+        servers, scheduler, _, manager = setup_and_teardown
+        candidate = create_job("stale", {}, {"app": [ALL_SITES]}, min_sites=1)
+        candidate.meta[JobMetaKey.SCHEDULE_COUNT.value] = scheduler.max_schedule_count
+        if status is None:
+            manager.get_job.return_value = None
+        else:
+            manager.get_job.return_value.meta[JobMetaKey.STATUS.value] = status.value
+
+        with servers[0].new_context() as ctx:
+            scheduler.schedule_job(manager, [candidate], ctx)
+
+        manager.refresh_meta.assert_not_called()
+        manager.set_status.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "history, deny_writes, expected_status",
+        [
+            ("bad", False, RunStatus.FINISHED_CANT_SCHEDULE),
+            ("bad", True, RunStatus.SUBMITTED),
+            (b"bad", False, RunStatus.SUBMITTED),
+            (["previous attempt"], True, RunStatus.SUBMITTED),
+        ],
+    )
+    def test_exhausted_job_history_failure_is_isolated(
+        self, setup_and_teardown, tmp_path, monkeypatch, history, deny_writes, expected_status
+    ):
+        servers, scheduler, _, _ = setup_and_teardown
+        scheduler.log_exception = Mock()
+        store = FilesystemStorage(root_dir=str(tmp_path), uri_root="/")
+        manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
+        manager.uri_root = "jobs"
+        monkeypatch.setattr(manager, "_get_job_store", lambda ctx: store)
+        for order, jid in enumerate(("damaged", "exhausted", "healthy")):
+            meta = {"job_id": jid, "status": RunStatus.SUBMITTED.value, "submit_time": order}
+            if jid == "healthy":
+                meta["deploy_map"] = {"app": [ALL_SITES]}
+            else:
+                meta["schedule_count"] = scheduler.max_schedule_count
+                meta["schedule_history"] = ["previous attempt"]
+            store.create_object(f"jobs/{jid}", b"data", meta)
+
+        if isinstance(history, bytes):
+            # Legacy metadata can decode to bytes that cannot be written back as JSON.
+            meta = store.get_meta("jobs/damaged")
+            meta["schedule_history"] = history
+            (tmp_path / "jobs" / "damaged" / "meta").write_text(json.dumps(repr(meta)))
+        else:
+            store.update_meta("jobs/damaged", {"schedule_history": history}, replace=False)
+        if deny_writes:
+            update = store.update_meta
+
+            def deny_damaged_write(uri, meta, replace):
+                if uri == "jobs/damaged":
+                    raise PermissionError("read-only job")
+                return update(uri, meta, replace)
+
+            monkeypatch.setattr(store, "update_meta", deny_damaged_write)
+
+        with servers[0].new_context() as ctx:
+            for _ in range(3):
+                job, _ = scheduler.schedule_job(manager, manager.get_jobs_to_schedule(ctx), ctx)
+                assert job is not None and job.job_id == "healthy"
+                exhausted = store.get_meta("jobs/exhausted")
+                assert exhausted["status"] == RunStatus.FINISHED_CANT_SCHEDULE.value
+                assert "exceeded max schedule count" in exhausted["schedule_history"][-1]
+
+        damaged = store.get_meta("jobs/damaged")
+        assert damaged["status"] == expected_status.value
+        assert damaged["schedule_history"] == history
+        messages = [call.args[1] for call in scheduler.log_exception.call_args_list]
+        assert messages and len(messages) == len(set(messages))
 
     def test_job_cannot_scheduled(self, setup_and_teardown):
         servers, scheduler, num_sites, job_manager = setup_and_teardown

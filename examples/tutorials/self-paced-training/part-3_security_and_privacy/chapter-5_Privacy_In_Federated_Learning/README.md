@@ -2,7 +2,7 @@
 
 What can another hospital learn from a model update? Start with a single update, then compare what filtering, differential privacy and encrypted aggregation protect.
 
-[Setup and requirements](../README.md) · [Videos](video.md)
+[Setup and requirements](../README.md) · [Archived videos (NVFlare 2.6)](video.md)
 
 ## Lessons
 

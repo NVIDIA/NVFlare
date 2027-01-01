@@ -172,8 +172,8 @@ def scaffold_aggregate_fn(results: List[FLModel]) -> FLModel:
         return _make_unchanged_model_result(results[0].current_round)
     results = kept_results
 
-    aggregation_helper = WeightedAggregationHelper()
-    crtl_aggregation_helper = WeightedAggregationHelper()
+    aggregation_helper = WeightedAggregationHelper(widen_fp16_params=True)
+    crtl_aggregation_helper = WeightedAggregationHelper(widen_fp16_params=True)
     for _result in results:
         weight = _get_num_steps_weight(_result)
         contributor_name = _get_client_name(_result)

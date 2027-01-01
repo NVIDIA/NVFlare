@@ -21,9 +21,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from nvflare.apis.fl_constant import ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
 from nvflare.apis.streaming import StreamableEngine, StreamContextKey
+from nvflare.app_common.logging.constants import LIVE_LOG_TOPIC, Channels
 from nvflare.app_common.streamers import log_streamer
 from nvflare.app_common.streamers.log_streamer import (
     KEY_DATA,
@@ -36,8 +38,8 @@ from nvflare.app_common.streamers.log_streamer import (
     _LogTailProducer,
     dispatch_stream_done,
 )
-from nvflare.private.stream_runner import TOPIC_STREAM_REQUEST, HeaderKey, ObjectStreamer
-from tests.timing_utils import ManualClock
+from nvflare.private.stream_runner import TOPIC_STREAM_ABORT, TOPIC_STREAM_REQUEST, HeaderKey, ObjectStreamer
+from tests.timing_utils import ManualClock, isolate_time
 
 
 def _make_heartbeat():
@@ -225,6 +227,83 @@ def test_stream_log_rejects_liveness_interval_not_less_than_idle_timeout():
             liveness_interval=10.0,
             idle_timeout=10.0,
         )
+
+
+@pytest.mark.parametrize("completed", [True, False])
+def test_only_live_logs_wait_for_cleanup_writes(tmp_path, monkeypatch, completed):
+    path = tmp_path / "error_log.txt"
+    path.write_bytes(b"first")
+    stop = threading.Event()
+    # Even a live stream may be stopped before its worker starts.
+    if not completed:
+        stop.set()
+    producer = _LogTailProducer(str(path), 1024, 5.0, 0.5, stop, 10.0, completed=completed)
+    ctx = FLContext()
+    sleeps = []
+
+    def drain(interval):
+        sleeps.append(interval)
+        assert len(sleeps) <= 2
+        if len(sleeps) == 1:
+            with path.open("ab") as f:
+                f.write(b"last")
+
+    isolate_time(monkeypatch, log_streamer).sleep = drain
+    try:
+        assert producer.produce({}, ctx)[0][KEY_DATA] == b"first"
+        if not completed:
+            assert producer.produce({}, ctx)[0][KEY_DATA] == b"last"
+        assert producer.produce({}, ctx)[0][KEY_EOF]
+        assert sleeps == ([] if completed else [0.5, 0.5])
+    finally:
+        producer.close()
+
+
+@pytest.mark.parametrize("outcome", ["success", "shutdown", "shutdown_during_bootstrap"])
+def test_completed_parent_log_never_queues_a_late_abort(tmp_path, outcome):
+    path = tmp_path / "error_log.txt"
+    path.write_bytes(b"ab")
+    ctx = FLContext()
+    ctx.put(ReservedKey.PROCESS_TYPE, ProcessType.CLIENT_PARENT, private=True, sticky=False)
+    stop = threading.Event()
+    sent = []
+
+    def send(topic, request, timeout, **kwargs):
+        sent.append((topic, request.get(KEY_DATA), timeout))
+        if outcome != "success":
+            stop.set()
+        if outcome == "shutdown_during_bootstrap" and topic == TOPIC_STREAM_REQUEST:
+            return {"server": make_reply(ReturnCode.EXECUTION_EXCEPTION)}
+        return {"server": make_reply(ReturnCode.OK)}
+
+    streamer = ObjectStreamer(Mock(send_aux_request=send))
+    engine = Mock(spec=StreamableEngine)
+    engine.stream_objects.side_effect = streamer.stream
+    ctx.put(ReservedKey.ENGINE, engine, private=True, sticky=False)
+    try:
+        rc, _ = LogStreamer.stream_log(
+            Channels.LOG_STREAMING_CHANNEL,
+            LIVE_LOG_TOPIC,
+            {},
+            ["server"],
+            str(path),
+            ctx,
+            completed=True,
+            stop_event=stop,
+            chunk_size=1,
+        )
+    finally:
+        streamer.shutdown()
+    assert all(timeout > 0 for _, _, timeout in sent)
+    frames = [(topic, data) for topic, data, _ in sent]
+    expected = [(TOPIC_STREAM_REQUEST, b"a")]
+    if outcome == "shutdown_during_bootstrap":
+        assert rc == ReturnCode.TASK_ABORTED
+    if outcome != "success":
+        expected.append((TOPIC_STREAM_ABORT, None))
+    else:
+        expected.extend([(TOPIC_STREAM_REQUEST, b"b"), (TOPIC_STREAM_REQUEST, None)])
+    assert frames == expected
 
 
 def _make_producer(file_path: str) -> _LogTailProducer:

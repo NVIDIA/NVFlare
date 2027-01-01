@@ -1,6 +1,10 @@
 # Developing federated learning applications
 
-> **Video notice** — These recordings use the earlier Job API and older lesson numbering. Follow the [current notebooks](README.md) for NVFLARE 2.10 setup, Recipe API code and commands.
+> **Archived videos (NVFlare 2.6)**
+>
+> These videos accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use them to review concepts. The examples, APIs and commands may differ from the current lessons.
+
+The videos use the earlier Job API. Follow the [NVFlare 2.10 notebooks](README.md) for setup and Recipe API code. The lesson order has also changed.
 
 ## [Chapter Introduction Video](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter2/part1-chapter2-02.0-intro.mp4)
 

@@ -96,8 +96,8 @@ Report problems as [GitHub issues](https://github.com/NVIDIA/NVFlare/issues).
 - [Federated Learning with NVIDIA FLARE](./self-paced-training/README.md)
   - A five-part course covering fundamentals, system architecture, privacy
     and security, advanced topics, and industry applications.
-  - Check each section’s setup instructions for its NVFlare version.
-    To follow the original videos, use the [archived 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training).
+  - Follow the NVFlare 2.10 notebooks for exercises. The archived videos
+    accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training).
 
 ## NVIDIA DLI courses
 

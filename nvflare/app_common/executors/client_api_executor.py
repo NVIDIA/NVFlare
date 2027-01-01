@@ -21,7 +21,6 @@ are handled by the trainer-side Client API.
 import math
 from typing import Optional
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DXO
 from nvflare.apis.event_type import EventType
 from nvflare.apis.executor import Executor
@@ -35,7 +34,6 @@ from nvflare.apis.utils.task_utils import contains_lazy_download_ref, materializ
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
 from nvflare.app_common.utils.task_result_utils import requires_materialized_task_result
-from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
 from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
 from nvflare.client.converter_utils import validate_format_pair
 from nvflare.fuel.utils.fobs import FOBSContextKey
@@ -53,7 +51,6 @@ class ExecutionMode:
 
 ALL_EXECUTION_MODES = (ExecutionMode.IN_PROCESS, ExecutionMode.EXTERNAL_PROCESS, ExecutionMode.ATTACH)
 
-FED_ANALYTIC_EVENT_TYPE = FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE
 
 # Shared by constructor defaults and wrong-mode override checks.
 _DEFAULT_LAUNCH_ONCE = True
@@ -85,7 +82,7 @@ class ClientAPIExecutor(Executor):
         submit_model_task_name: str = AppConstants.TASK_SUBMIT_MODEL,
         train_with_evaluation: bool = False,
         params_exchange_format: ExchangeFormat = ExchangeFormat.RAW,
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: Optional[ExchangeFormat] = None,
         params_transfer_type: TransferType = TransferType.FULL,
         memory_gc_rounds: int = 0,
         cuda_empty_cache: bool = False,
@@ -93,6 +90,7 @@ class ClientAPIExecutor(Executor):
         attach_timeout: Optional[float] = None,
         allow_reconnect: bool = False,
         allow_insecure_attach: bool = False,
+        auto_validate: bool = False,
     ):
         """Initializes the ClientAPIExecutor.
 
@@ -156,7 +154,8 @@ class ClientAPIExecutor(Executor):
                 is transported to the trainer in ``TASK_EXCHANGE``; the executor does not perform
                 conversion. ``RAW`` explicitly disables representation adaptation.
             server_expected_format (ExchangeFormat): Parameter representation expected by the
-                server. The declaration is transported to the trainer in ``TASK_EXCHANGE``.
+                server. Defaults to PyTorch when ``params_exchange_format`` is PyTorch, otherwise NumPy.
+                The declaration is transported to the trainer in ``TASK_EXCHANGE``.
             params_transfer_type (TransferType): Whether training results contain full parameters
                 or a difference from the received parameters. This is applied by the trainer-side
                 model state and is independent of framework representation conversion.
@@ -171,6 +170,7 @@ class ClientAPIExecutor(Executor):
             allow_insecure_attach (bool): attach only. Deprecated compatibility argument with
                 no effect. Network Attach uses the site's existing CP trust model; a CJ-owned
                 shared-file route must always satisfy its filesystem protection checks.
+            auto_validate (bool): Enable automatic global model scoring in Lightning step sync.
         """
         super().__init__()
 
@@ -282,6 +282,9 @@ class ClientAPIExecutor(Executor):
         if not isinstance(memory_gc_rounds, int) or isinstance(memory_gc_rounds, bool) or memory_gc_rounds < 0:
             raise ValueError(f"memory_gc_rounds must be an integer >= 0, but got {memory_gc_rounds!r}")
 
+        if not isinstance(auto_validate, bool):
+            raise TypeError("auto_validate must be a bool")
+        self._auto_validate = auto_validate
         self._execution_mode = execution_mode
         self._command = command
         self._task_script_path = task_script_path
@@ -299,6 +302,10 @@ class ClientAPIExecutor(Executor):
         self._submit_model_task_name = submit_model_task_name
         self._train_with_evaluation = train_with_evaluation
         self._params_exchange_format = normalize_exchange_format(params_exchange_format, "params_exchange_format")
+        if server_expected_format is None:
+            from nvflare.client.config import default_server_format
+
+            server_expected_format = default_server_format(self._params_exchange_format)
         self._server_expected_format = normalize_exchange_format(server_expected_format, "server_expected_format")
         validate_format_pair(self._params_exchange_format, self._server_expected_format)
         try:
@@ -315,9 +322,6 @@ class ClientAPIExecutor(Executor):
         self._allow_insecure_attach = bool(allow_insecure_attach)
 
         self._backend: Optional[ClientAPIBackendSpec] = None
-
-        # False uses the local event path; Cell backends enable direct federation events as needed.
-        self._analytics_fire_fed_event: bool = False
 
     @property
     def execution_mode(self) -> str:
@@ -415,33 +419,13 @@ class ClientAPIExecutor(Executor):
             raise TypeError(f"materialized Client API result must be Shareable but got {type(materialized)}")
         return materialized
 
-    def set_analytics_fire_fed_event(self, enabled: bool) -> None:
-        """Select direct federation events instead of the local ConvertToFedEvent path."""
-        self._analytics_fire_fed_event = bool(enabled)
-
     def fire_log_analytics(self, fl_ctx: FLContext, dxo: DXO) -> None:
-        """Emit trainer LOG data through the configured analytics path.
+        """Fire trainer LOG data as a local ``analytix_log_stats`` event.
 
-        The local path fires ``analytix_log_stats`` and ConvertToFedEvent prefixes it to
-        ``fed.analytix_log_stats``. The direct path must fire that prefixed name itself or
-        server-side consumers will miss the event.
+        The data leaves the site only when the client also has a ConvertToFedEvent component, which
+        experiment tracking adds.
         """
-        if self._analytics_fire_fed_event:
-            send_analytic_dxo(
-                self,
-                dxo=dxo,
-                fl_ctx=fl_ctx,
-                event_type=FED_ANALYTIC_EVENT_TYPE,
-                fire_fed_event=True,
-            )
-        else:
-            send_analytic_dxo(
-                self,
-                dxo=dxo,
-                fl_ctx=fl_ctx,
-                event_type=ANALYTIC_EVENT_TYPE,
-                fire_fed_event=False,
-            )
+        send_analytic_dxo(self, dxo=dxo, fl_ctx=fl_ctx)
 
     @staticmethod
     def _normalize_optional_str(value: Optional[str]) -> Optional[str]:
@@ -494,6 +478,7 @@ class ClientAPIExecutor(Executor):
             evaluate_task_name=self._evaluate_task_name,
             submit_model_task_name=self._submit_model_task_name,
             train_with_evaluation=self._train_with_evaluation,
+            auto_validate=self._auto_validate,
             params_exchange_format=self._params_exchange_format,
             server_expected_format=self._server_expected_format,
             params_transfer_type=self._params_transfer_type,

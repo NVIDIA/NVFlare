@@ -116,6 +116,14 @@ def test_cyclic_checks_local_data_before_simulation(cyclic_main, workflow, monke
     cyclic_main.__globals__["create_recipe"].assert_not_called()
 
 
+@pytest.mark.parametrize("workflow, log_config", [("cyclic", "progress"), ("client-cyclic", None)])
+def test_cyclic_selects_logging_by_workflow(cyclic_main, workflow, log_config, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["job.py", "--workflow", workflow])
+    monkeypatch.setitem(cyclic_main.__globals__, "completed_all_rounds", lambda *_: True)
+    cyclic_main()
+    assert cyclic_main.__globals__["SimEnv"].call_args.kwargs.get("log_config") == log_config
+
+
 @pytest.mark.parametrize("option", ["--num_rounds", "--batch_size", "--local_epochs"])
 def test_cyclic_rejects_empty_training(cyclic_main, option, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["job.py", option, "0"])

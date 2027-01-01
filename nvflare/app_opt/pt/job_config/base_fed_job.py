@@ -50,7 +50,8 @@ class BaseFedJob(UnifiedBaseFedJob):
             handling workflow events such as BEFORE_AGGREGATION and BEFORE_CONTRIBUTION_ACCEPT.
             If not provided, an IntimeModelSelector will be configured based on key_metric.
         convert_to_fed_event: (ConvertToFedEvent | None, optional): A component to convert certain events to fed events.
-            if not provided, a ConvertToFedEvent object will be created.
+            If not provided, one that streams client metrics to the server is created only when
+            analytics_receiver is provided. Otherwise clients keep their metrics local.
         analytics_receiver (AnalyticsReceiver | None, optional): Component for receiving analytics data.
             If not provided, no analytics tracking will be enabled. For experiment tracking (e.g., TensorBoard),
             explicitly pass a TBAnalyticsReceiver instance.

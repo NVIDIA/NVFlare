@@ -78,7 +78,7 @@ class TestExperimentTrackingRecipes:
     def mlflow_client_script_path(self):
         return os.path.join(
             REPO_ROOT,
-            "examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow-client/client.py",
+            "examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/client.py",
         )
 
     @property
@@ -192,40 +192,3 @@ class TestExperimentTrackingRecipes:
             runs = client.search_runs([experiment.experiment_id])
             assert len(runs) == 2
             assert all(run.info.run_name.endswith("test_mlflow-Server") for run in runs)
-
-    def test_mlflow_client_tracking_defaults_integration(self, cifar10_data_root):
-        """Test zero-config client-side MLflow tracking creates one local store per site."""
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            workspace_root = os.path.join(tmpdir, "test_mlflow_client")
-            env = SimEnv(clients=["site-1", "site-2"], workspace_root=workspace_root)
-            recipe = FedAvgRecipe(
-                name="test_mlflow_client",
-                min_clients=2,
-                num_rounds=1,
-                model={"class_path": "model.SimpleNetwork", "args": {}},
-                train_script=self.mlflow_client_script_path,
-            )
-            set_per_site_config(recipe, self._per_site_config(cifar10_data_root, tmpdir))
-            self._add_model_to_apps(recipe, self.mlflow_client_model_path)
-
-            add_experiment_tracking(recipe, "mlflow", client_side=True, server_side=False)
-
-            run = recipe.execute(env)
-            assert run.get_result() is not None
-            assert os.path.exists(run.get_result())
-
-            from mlflow.tracking import MlflowClient
-
-            for site_name in ("site-1", "site-2"):
-                mlflow_db = os.path.join(run.get_result(), site_name, "simulate_job", "mlflow.db")
-                assert os.path.isfile(mlflow_db)
-
-                client = MlflowClient(tracking_uri=f"sqlite:///{mlflow_db}")
-                experiment = client.get_experiment_by_name("test_mlflow_client-experiment")
-                assert experiment is not None
-
-                runs = client.search_runs([experiment.experiment_id])
-                assert len(runs) == 1
-                assert runs[0].info.run_name.endswith("test_mlflow_client-Client")

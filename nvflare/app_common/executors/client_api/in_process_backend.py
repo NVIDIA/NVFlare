@@ -337,7 +337,7 @@ class InProcessBackend(ClientAPIBackendSpec):
                 result["tag"] = result.pop("key")
             dxo = create_analytic_dxo(**result)
 
-            # single analytics-event ownership point: the executor decides local vs fed fire path
+            # single analytics-event ownership point
             with self._engine.new_context() as fl_ctx:
                 self._context.executor.fire_log_analytics(fl_ctx, dxo)
         except Exception:

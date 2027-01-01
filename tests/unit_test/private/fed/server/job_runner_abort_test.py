@@ -21,9 +21,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from nvflare.apis.fl_constant import FLContextKey, RunProcessKey
-from nvflare.apis.fl_context import FLContext
-from nvflare.apis.job_def import JobMetaKey, RunStatus
+from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.job_def import JobMetaKey, RunStatus, job_from_meta
 from nvflare.apis.job_scheduler_spec import DispatchInfo
+from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.hci.conn import Connection
@@ -32,7 +33,7 @@ from nvflare.private.fed.server import job_runner as runner_module
 from nvflare.private.fed.server.job_cmds import JobCommandModule
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.server_state import HotState
-from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, join_thread
+from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, join_thread, wait_for
 
 
 @pytest.fixture
@@ -63,7 +64,7 @@ def admission(tmp_path, monkeypatch):
     )
     statuses = {job.job_id: RunStatus.SUBMITTED.value, "other-job": RunStatus.SUBMITTED.value}
     manager.get_job.side_effect = lambda jid, _: (
-        SimpleNamespace(meta={JobMetaKey.STATUS: statuses[jid]}) if jid in statuses else None
+        SimpleNamespace(job_id=jid, meta={JobMetaKey.STATUS: statuses[jid]}) if jid in statuses else None
     )
     manager.set_status.side_effect = lambda jid, status, _: statuses.__setitem__(jid, status.value)
     manager.delete.side_effect = lambda jid, _: statuses.pop(jid)
@@ -104,6 +105,69 @@ def admission(tmp_path, monkeypatch):
         delete=delete,
         sites=sites,
     )
+
+
+def _schedule_exhausted(admission, *job_ids):
+    jobs = [job_from_meta({"job_id": jid, "status": RunStatus.SUBMITTED.value, "schedule_count": 1}) for jid in job_ids]
+    with FLContextManager(engine=admission.engine).new_context() as ctx:
+        DefaultJobScheduler(max_schedule_count=1).schedule_job(admission.manager, jobs, ctx)
+
+
+def test_abort_survives_scheduler_writing_another_jobs_history(admission):
+    entered, release = threading.Event(), threading.Event()
+
+    def refresh(job, keys, ctx):
+        if job.job_id == "other-job":
+            entered.set()
+            release.wait()
+
+    admission.manager.refresh_meta.side_effect = refresh
+    responses = []
+    with ThreadGroup(release) as workers:
+        workers.start(_schedule_exhausted, admission, "job-1", "other-job")
+        assert entered.wait(WAIT_TIMEOUT)
+        join_thread(workers.start(lambda: responses.append(admission.abort())))
+        assert "before running" in responses[0]["meta"]["info"]
+        assert admission.statuses["job-1"] == RunStatus.FINISHED_ABORTED
+
+    assert admission.statuses["job-1"] == RunStatus.FINISHED_ABORTED
+    assert admission.statuses["other-job"] == RunStatus.FINISHED_CANT_SCHEDULE
+
+
+@pytest.mark.parametrize("operation", ["refresh_meta", "get_job", "set_status"])
+def test_scheduling_update_serializes_with_abort(admission, operation):
+    lock = ObservedLock()
+    admission.runner._job_start_locks["job-1"] = lock
+    entered, release = threading.Event(), threading.Event()
+    storage_call = getattr(admission.manager, operation)
+    original = storage_call.side_effect
+
+    def gated(*args):
+        # Pause the terminal status reload, not the earlier history check.
+        if operation == "get_job" and not admission.manager.refresh_meta.called:
+            return original(*args)
+        if not entered.is_set():
+            entered.set()
+            release.wait()
+        if original:
+            return original(*args)
+
+    storage_call.side_effect = gated
+    replies = []
+    with ThreadGroup(release) as workers:
+        workers.start(_schedule_exhausted, admission, "job-1")
+        assert entered.wait(WAIT_TIMEOUT)
+        abort = workers.start(lambda: replies.append(admission.abort()))
+        wait_for(lambda: lock.blocked.is_set() or not abort.is_alive())
+        assert lock.blocked.is_set(), "abort did not contend with the scheduler update"
+
+    assert replies[0]["meta"]["status"] == MetaStatusValue.OK
+    if "before running" in replies[0]["meta"]["info"]:
+        assert operation == "refresh_meta"
+        assert admission.statuses["job-1"] == RunStatus.FINISHED_ABORTED
+    else:
+        assert "already completed" in replies[0]["meta"]["info"]
+        assert admission.statuses["job-1"] == RunStatus.FINISHED_CANT_SCHEDULE
 
 
 @pytest.mark.parametrize("window", ["control", "selection", "after_check", "deploy", "deploy_error"])

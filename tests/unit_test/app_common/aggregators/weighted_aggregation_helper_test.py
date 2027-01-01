@@ -228,6 +228,18 @@ class TestWeightedAggregationHelper:
         expected = torch.tensor([8.0 / 3, 16.0 / 3, 24.0 / 3])
         assert torch.allclose(result["w"], expected)
 
+    def test_bfloat16_parameter_mean_keeps_contributions_beyond_256(self):
+        helper = WeightedAggregationHelper(widen_fp16_params=True)
+        update = torch.ones(1, dtype=torch.bfloat16)
+        # In BF16, adding 1 to a running sum of 256 rounds back to 256.
+        for i in range(512):
+            helper.add({"w": update}, 1.0, f"site-{i}", 0)
+
+        result = helper.get_result()["w"]
+        assert result.dtype == torch.bfloat16
+        assert result.item() == 1.0
+        assert update.item() == 1.0
+
     def test_pytorch_int_tensor_weighting(self):
         """Test PyTorch integer tensors are weighted the same as float tensors."""
         helper = WeightedAggregationHelper()

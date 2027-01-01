@@ -2,7 +2,7 @@
 
 [Introduction](part-4_introduction.ipynb) · [Full course outline](../README.md)
 
-Choose a topic and open its introduction. Each chapter folder contains the notebooks and supporting files. Use the setup instructions for your checkout. The [original recordings and course materials](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training) follow NVFlare 2.6.
+Choose a topic and open its introduction. Each chapter folder contains the notebooks and supporting files. Use the NVFlare 2.10 notebooks for exercises. The archived videos accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training).
 
 | Topic | What you will do | Chapter folder |
 | --- | --- | --- |

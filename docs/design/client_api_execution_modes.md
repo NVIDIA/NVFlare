@@ -503,6 +503,9 @@ the conversion to NVFlare analytics events:
 
 The external-process backend delivers analytics without a separate metrics transport.
 
+Every mode fires a local event. Metrics leave the site only when the client has a
+`ConvertToFedEvent` component, which experiment tracking adds.
+
 ## Validation
 
 Validate at least:

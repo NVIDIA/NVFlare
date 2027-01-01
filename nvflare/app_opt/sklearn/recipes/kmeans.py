@@ -81,6 +81,8 @@ class KMeansFedAvgRecipe(FedAvgRecipe):
         evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
             Clients must handle evaluation-only tasks and return metrics only.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "kmeans_fedavg".
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Total federated rounds, including round-zero initialization.
@@ -174,6 +176,8 @@ class KMeansFedAvgRecipe(FedAvgRecipe):
         execution_lifetime: str = "job",
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         v = _KMeansValidator(n_clusters=n_clusters, model_path=model_path)
         self.n_clusters = v.n_clusters
@@ -212,5 +216,7 @@ class KMeansFedAvgRecipe(FedAvgRecipe):
             execution_lifetime=execution_lifetime,
             evaluate_final_model=evaluate_final_model,
             final_evaluation_timeout=final_evaluation_timeout,
+            keep_model_history=keep_model_history,
+            model_history_interval=model_history_interval,
         )
         self._job.to_server(assembler, id=assembler_id)

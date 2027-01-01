@@ -677,7 +677,7 @@ No new components required:
 - Server: `FedAvgRecipe` (+ `PTModel` or an initial-model persistor). For large
   models enable `enable_tensor_disk_offload=True` in the recipe.
 - Reference configuration for large models (the misconfiguration to prevent:
-  leaving `server_expected_format` at its numpy default forces the fp32 cast and
+  setting `server_expected_format` to NumPy forces the fp32 cast and
   disables tensor disk offload entirely):
 
   ```python

@@ -59,7 +59,9 @@ class DXOAggregator(FLComponent):
         self.logger.debug(f"aggregation weights control: {aggregation_weights}")
 
         self.aggregation_helper = WeightedAggregationHelper(
-            exclude_vars=exclude_vars, weigh_by_local_iter=weigh_by_local_iter
+            exclude_vars=exclude_vars,
+            weigh_by_local_iter=weigh_by_local_iter,
+            widen_fp16_params=expected_data_kind in (DataKind.WEIGHTS, DataKind.WEIGHT_DIFF),
         )
 
         self.warning_count = {}

@@ -45,7 +45,7 @@ class _FedOptValidator(BaseModel):
     aggregator: Optional[Aggregator]
     launch_external_process: bool = False
     command: str = "python3 -u"
-    server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY
+    server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH
     device: Optional[str] = None
     server_memory_gc_rounds: int = 1
     client_memory_gc_rounds: int = 0
@@ -68,6 +68,8 @@ class FedOptRecipe(Recipe):
     Note: FedOpt requires client weight differences and DataKind.WEIGHT_DIFF in the aggregator.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedopt".
         model: Initial model to start federated training with (REQUIRED). Can be:
             - nn.Module instance
@@ -79,8 +81,11 @@ class FedOptRecipe(Recipe):
         min_clients: Minimum number of clients required to start a training round.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
         evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
-            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+            Clients must return metrics only, including ``accuracy``.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        auto_validate: Enable automatic evaluation in Lightning step sync. With compute_metrics(batch),
+            score each incoming model and answer validation requests. With validation_step() alone,
+            answer standalone requests only. Defaults to False. Set evaluate_final_model separately.
         train_script: Path to the training script that will be executed on each client.
         train_args: Command line arguments to pass to the training script.
         aggregator: Aggregator for combining client updates. If None,
@@ -88,6 +93,7 @@ class FedOptRecipe(Recipe):
         launch_external_process (bool): Whether to launch the script in external process. Defaults to False.
         command (str): If launch_external_process=True, command to run script (prepended to script). Defaults to "python3".
         server_expected_format (str): What format to exchange the parameters between server and client.
+            Defaults to PyTorch.
         source_model (str): ID of the source model component. Defaults to "model".
         optimizer_args (dict): Configuration for server-side optimizer with keys:
             - path: Fully qualified optimizer class (e.g., "torch.optim.SGD"). "class_path" is also accepted.
@@ -146,7 +152,7 @@ class FedOptRecipe(Recipe):
         aggregator: Optional[Aggregator] = None,
         launch_external_process: bool = False,
         command: str = "python3 -u",
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         device: Optional[str] = None,
         source_model: str = "model",
         optimizer_args: Optional[dict] = None,
@@ -158,6 +164,9 @@ class FedOptRecipe(Recipe):
         execution_lifetime: str = "job",
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         # Validate inputs internally
         v = _FedOptValidator(
@@ -333,8 +342,9 @@ class FedOptRecipe(Recipe):
             params_transfer_type=TransferType.DIFF,
             memory_gc_rounds=self.client_memory_gc_rounds,
             cuda_empty_cache=self.cuda_empty_cache,
+            auto_validate=auto_validate,
         )
         job.to_clients(executor)
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
         job.set_execution_lifetime(execution_lifetime)

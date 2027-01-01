@@ -39,7 +39,7 @@ class _ScaffoldValidator(BaseModel):
     train_args: str
     launch_external_process: bool = False
     command: str = "python3 -u"
-    server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY
+    server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH
     params_transfer_type: TransferType = TransferType.FULL
     server_memory_gc_rounds: int = 0
     client_memory_gc_rounds: int = 0
@@ -76,6 +76,8 @@ class ScaffoldRecipe(Recipe):
     This recipe sets up a complete federated learning workflow with Scaffold controller.
 
     Args:
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "scaffold".
         model: Initial model to start federated training with. Can be:
             - nn.Module instance
@@ -87,8 +89,11 @@ class ScaffoldRecipe(Recipe):
         min_clients: Minimum number of clients required to start a training round. Defaults to 2.
         num_rounds: Number of federated training rounds to execute. Defaults to 2.
         evaluate_final_model: Ask clients to score the final model for best-model selection. Defaults to False.
-            The script must handle ``flare.is_evaluate()`` and return metrics only, including ``accuracy``.
+            Clients must return metrics only, including ``accuracy``.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        auto_validate: Enable automatic evaluation in Lightning step sync. With compute_metrics(batch),
+            score each incoming model and answer validation requests. With validation_step() alone,
+            answer standalone requests only. Defaults to False. Set evaluate_final_model separately.
         train_script: Path to the training script that will be executed on each client. Defaults to "client.py".
         train_args: Command line arguments to pass to the training script. Defaults to "".
         server_memory_gc_rounds: Run memory cleanup (gc.collect + malloc_trim) every N rounds on server.
@@ -121,7 +126,7 @@ class ScaffoldRecipe(Recipe):
         train_args: str = "",
         launch_external_process: bool = False,
         command: str = "python3 -u",
-        server_expected_format: ExchangeFormat = ExchangeFormat.NUMPY,
+        server_expected_format: ExchangeFormat = ExchangeFormat.PYTORCH,
         params_transfer_type: TransferType = TransferType.FULL,
         server_memory_gc_rounds: int = 0,
         client_memory_gc_rounds: int = 0,
@@ -129,6 +134,9 @@ class ScaffoldRecipe(Recipe):
         enable_tensor_disk_offload: bool = False,
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
+        auto_validate: bool = False,
     ):
         # Validate inputs internally
         v = _ScaffoldValidator(
@@ -228,7 +236,8 @@ class ScaffoldRecipe(Recipe):
             params_transfer_type=self.params_transfer_type,
             memory_gc_rounds=self.client_memory_gc_rounds,
             cuda_empty_cache=self.cuda_empty_cache,
+            auto_validate=auto_validate,
         )
         job.to_clients(executor)
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
