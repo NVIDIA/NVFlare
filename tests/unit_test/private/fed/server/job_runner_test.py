@@ -37,7 +37,7 @@ from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
-from nvflare.apis.storage import StorageException
+from nvflare.apis.storage import StorageException, StorageSpec
 from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.apis.workspace import Workspace
 from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
@@ -2117,12 +2117,11 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
     engine.server.server_state = HotState.__new__(HotState)
     runner.log_debug = MagicMock()
     runner.log_error = MagicMock()
+    runner.log_exception = MagicMock()
     runner.scheduler = MagicMock()
     runner.scheduler.schedule_job.return_value = (job, sites)
     runner._deploy_job = MagicMock(return_value=("job-1", []))
-    runner._check_job_status = MagicMock(
-        side_effect=lambda _mgr, _id, status, _ctx: status == RunStatus.FINISHED_ABORTED
-    )
+    runner._load_job_status = MagicMock(return_value=RunStatus.SUBMITTED)
     runner._stop_run = MagicMock()
     ctx.get_prop.return_value = None
 
@@ -2203,7 +2202,7 @@ def test_job_runner_run_survives_get_jobs_to_schedule_exception(tmp_path):
     runner = JobRunner(workspace_root=str(tmp_path))
     runner.scheduler = MagicMock()
     runner.scheduler.schedule_job.return_value = (None, {})
-    runner.log_error = MagicMock()
+    runner.log_exception = MagicMock()
     runner.log_debug = MagicMock()
 
     job_manager = MagicMock()
@@ -2228,13 +2227,13 @@ def test_job_runner_run_survives_get_jobs_to_schedule_exception(tmp_path):
     fl_ctx.get_engine.return_value = engine
 
     with (
-        _patch_job_runner_sleep(None),
+        _patch_job_runner_sleep([None, None, AssertionError("scheduler failed to stop after recovery")]),
         patch.object(runner, "_job_complete_process"),
     ):
         runner.run(fl_ctx)
 
     assert call_count == 2
-    runner.log_error.assert_called_once()
+    runner.log_exception.assert_called_once()
     runner.scheduler.schedule_job.assert_called_once()
 
 
@@ -2272,3 +2271,417 @@ def test_client_cleanup_exception_does_not_stop_completion_of_other_jobs():
     ]
     assert not runner.running_jobs
     runner.log_exception.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", ["status_read", "failure_write"])
+def test_scheduler_loop_survives_startup_storage_fault(monkeypatch, fault):
+    runner, ctx, engine, job, sites = _make_runner_inputs()
+    job.meta[JobMetaKey.STATUS] = RunStatus.SUBMITTED
+    engine.server.server_state = HotState.__new__(HotState)
+    manager = engine.get_component.return_value
+    manager.get_job.return_value = job
+    if fault == "status_read":
+        manager.get_job.side_effect = json.JSONDecodeError("corrupt", "{", 0)
+    else:
+        manager.set_status.side_effect = StorageException("read-only store")
+    runner.scheduler = MagicMock()
+    runner.scheduler.schedule_job.side_effect = [(job, sites), (None, {})]
+    runner.log_exception = MagicMock()
+    runner.log_debug = MagicMock()
+    runner._deploy_job = MagicMock(side_effect=RuntimeError("deployment failed"))
+    runner._fire_job_lifecycle_event = MagicMock()
+    ctx.get_prop.return_value = None
+    scans = []
+
+    def scan(_ctx):
+        scans.append(True)
+        if len(scans) == 2:
+            runner.stop()
+            return []
+        return [job]
+
+    manager.get_jobs_to_schedule.side_effect = scan
+    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
+    monkeypatch.setattr(
+        subject,
+        "time",
+        SimpleNamespace(
+            sleep=MagicMock(side_effect=[None, None, AssertionError("scheduler failed to stop after second pass")])
+        ),
+    )
+
+    runner.run(ctx)
+
+    assert len(scans) == 2
+    engine.cancel_client_resources.assert_called_once()
+    assert not runner._starting_jobs
+    if fault == "status_read":
+        runner._deploy_job.assert_not_called()
+        runner._fire_job_lifecycle_event.assert_not_called()
+        assert not runner._pending_failed_jobs
+        manager.set_status.assert_not_called()
+        runner.log_exception.assert_called_once()
+    else:
+        runner._deploy_job.assert_called_once()
+        runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_ABORTED, job.job_id, ctx)
+        assert job.job_id in runner._pending_failed_jobs
+        assert runner.log_exception.call_count == 2
+
+
+def test_full_pass_guard_keeps_traceback_and_continues(monkeypatch, tmp_path):
+    runner = JobRunner(str(tmp_path))
+    ctx = MagicMock()
+    runner.log_exception = MagicMock()
+    fault = RuntimeError("unexpected scheduling failure")
+    passes = []
+
+    def run_pass(*_):
+        passes.append(True)
+        if len(passes) == 1:
+            raise fault
+        runner.stop()
+
+    runner._run_scheduling_pass = run_pass
+    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
+    monkeypatch.setattr(
+        subject,
+        "time",
+        SimpleNamespace(sleep=MagicMock(side_effect=[None, None, AssertionError("scheduler failed to stop")])),
+    )
+    runner.run(ctx)
+    assert len(passes) == 2
+    runner.log_exception.assert_called_once_with(ctx, "Error in job scheduling pass")
+
+
+@pytest.fixture
+def storage_fault_scheduler(tmp_path, monkeypatch):
+    """Real metadata and admission policy; deployment and transport remain controlled."""
+    from nvflare.apis.job_def import new_job_id
+    from nvflare.apis.job_scheduler_spec import DispatchInfo
+
+    store = FilesystemStorage(root_dir=str(tmp_path), uri_root="/")
+    manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
+    manager.uri_root = "jobs"
+    monkeypatch.setattr(manager, "_get_job_store", lambda ctx: store)
+    bad = new_job_id()
+    meta = {JobMetaKey.JOB_ID.value: bad, JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value}
+    store.create_object(f"jobs/{bad}", b"data", meta)
+    runner = JobRunner(str(tmp_path))
+    runner.log_info = MagicMock()
+    runner.log_debug = MagicMock()
+    runner.log_exception = MagicMock()
+    runner._stop_run = MagicMock()
+    engine = MagicMock()
+    engine.lock = Lock()
+    engine.run_processes = {}
+    engine.exception_run_processes = {}
+    engine.job_completion_times = {}
+    engine.server.server_state = HotState.__new__(HotState)
+    engine.get_clients.return_value = [MagicMock()]
+    ctx = FLContextManager(
+        engine=engine, identity_name="server", job_id="", public_stickers={}, private_stickers={}
+    ).new_context()
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    scheduler = DefaultJobScheduler()
+    runner.scheduler = scheduler
+    runner.fire_event = lambda event, context: scheduler.handle_event(event, context)
+    runner._fire_job_lifecycle_event = MagicMock(wraps=runner._fire_job_lifecycle_event)
+    sites = {"site-1": DispatchInfo("app", {}, "reservation")}
+    scheduler._try_job = MagicMock(return_value=(0, sites, "scheduled"))
+    flags = {"denied": True, "phase": "deploy"}
+    update_meta = store.update_meta
+
+    def write(uri, meta, replace=False):
+        if flags["denied"] and uri.endswith(bad):
+            if (
+                flags["phase"] == "deploy"
+                or flags["phase"] == "detail"
+                and JobMetaKey.JOB_DEPLOY_DETAIL.value in meta
+                or flags["phase"] == "running"
+                and meta.get(JobMetaKey.STATUS.value) in (RunStatus.RUNNING.value, RunStatus.FAILED_TO_RUN.value)
+            ):
+                raise StorageException("read-only job directory")
+        return update_meta(uri, meta, replace)
+
+    monkeypatch.setattr(store, "update_meta", write)
+
+    def deploy(job, sites, context):
+        if job.job_id == bad:
+            context.set_prop(FLContextKey.JOB_DEPLOY_DETAIL, {"site-1": "deployment detail"}, sticky=False)
+            if flags["phase"] != "running":
+                raise RuntimeError("deployment failed")
+        return job.job_id, []
+
+    runner._deploy_job = MagicMock(side_effect=deploy)
+    runner._start_run = MagicMock(
+        side_effect=lambda **kwargs: runner._fire_job_lifecycle_event(
+            EventType.JOB_STARTED, kwargs["job_id"], kwargs["fl_ctx"]
+        )
+    )
+    return runner, manager, store, engine, ctx, scheduler, bad, flags
+
+
+def test_malformed_stored_job_id_does_not_block_healthy_job(storage_fault_scheduler):
+    runner, manager, store, engine, ctx, scheduler, bad, flags = storage_fault_scheduler
+    flags["denied"] = False
+    store.update_meta(f"jobs/{bad}", {JobMetaKey.JOB_ID.value: []}, replace=False)
+    store.create_object(
+        "jobs/healthy",
+        b"data",
+        {JobMetaKey.JOB_ID.value: "healthy", JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value},
+    )
+
+    for _ in range(3):
+        runner._run_scheduling_pass(engine, manager, ctx)
+
+    assert scheduler.scheduled_jobs == ["healthy"]
+    assert manager.get_job("healthy", ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+    runner._deploy_job.assert_called_once()
+
+
+@pytest.mark.parametrize("phase", ["deploy", "running", "detail"])
+def test_failed_write_retries_persistence_not_deployment_and_allows_healthy_job(storage_fault_scheduler, phase):
+    from nvflare.apis.job_def import new_job_id
+
+    runner, manager, store, engine, ctx, scheduler, bad, flags = storage_fault_scheduler
+    flags["phase"] = phase
+    for _ in range(3):
+        runner._run_scheduling_pass(engine, manager, ctx)
+    runner._deploy_job.assert_called_once()
+    assert bad in runner._pending_failed_jobs
+    assert not runner._starting_jobs
+    assert not scheduler.scheduled_jobs
+    if phase != "detail":
+        assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] in (RunStatus.SUBMITTED, RunStatus.DISPATCHED)
+    assert runner.log_exception.call_count == 2  # no repeated error flood on later passes
+
+    good = new_job_id()
+    store.create_object(
+        f"jobs/{good}",
+        b"data",
+        {
+            JobMetaKey.JOB_ID.value: good,
+            JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value,
+        },
+    )
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert runner._deploy_job.call_count == 2
+    assert manager.get_job(good, ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+    assert scheduler.scheduled_jobs == [good]
+    assert bad not in runner.running_jobs
+
+    flags["denied"] = False
+    engine.get_clients.return_value = []  # persistence recovery does not require clients
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    saved = manager.get_job(bad, ctx).meta
+    assert saved[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
+    assert saved[JobMetaKey.JOB_DEPLOY_DETAIL] == {"site-1": "deployment detail"}
+    assert runner._deploy_job.call_count == 2
+    assert scheduler.scheduled_jobs == [good]
+    assert runner._fire_job_lifecycle_event.call_args_list.count(call(EventType.JOB_ABORTED, bad, ctx)) == 1
+
+
+@pytest.mark.parametrize("recovery", ["deleted", "aborted"])
+def test_failed_write_recovery_preserves_deletion_and_operator_abort(storage_fault_scheduler, recovery):
+    runner, manager, store, engine, ctx, _, bad, flags = storage_fault_scheduler
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert bad in runner._pending_failed_jobs
+    flags["denied"] = False
+    if recovery == "deleted":
+        store.delete_object(f"jobs/{bad}")
+    else:
+        manager.set_status(bad, RunStatus.FINISHED_ABORTED, ctx)
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    runner._deploy_job.assert_called_once()
+    if recovery == "deleted":
+        assert manager.job_exists(bad, ctx) is False
+    else:
+        assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FINISHED_ABORTED
+
+
+def test_unreadable_present_job_is_not_mistaken_for_deleted_job(tmp_path):
+    runner = JobRunner(str(tmp_path))
+    manager = MagicMock()
+    manager.get_job.return_value = None
+    manager.job_exists.return_value = True
+    runner._pending_failed_jobs["job-1"] = (RunStatus.FAILED_TO_RUN, None)
+    runner._retry_failed_job_updates(manager, MagicMock())
+    assert "job-1" in runner._pending_failed_jobs
+    manager.set_status.assert_not_called()
+
+
+@pytest.mark.parametrize("corrupt_meta", ["{not json", '{"job_id": "another-job", "status": "SUBMITTED"}'])
+def test_real_storage_corruption_after_admission_releases_reservation(tmp_path, storage_fault_scheduler, corrupt_meta):
+    runner, manager, store, engine, ctx, scheduler, bad, flags = storage_fault_scheduler
+    meta_file = tmp_path / "jobs" / bad / "meta"
+    original_meta = meta_file.read_bytes()
+    admit = scheduler._try_job.return_value
+
+    def corrupt_after_scan(job, context):
+        meta_file.write_text(corrupt_meta)
+        return admit
+
+    scheduler._try_job.side_effect = corrupt_after_scan
+    runner._run_scheduling_pass(engine, manager, ctx)
+    engine.cancel_client_resources.assert_called_once()
+    runner._deploy_job.assert_not_called()
+    assert not runner._pending_failed_jobs
+    assert not runner._starting_jobs
+    runner._fire_job_lifecycle_event.assert_not_called()
+
+    flags["denied"] = False
+    meta_file.write_bytes(original_meta)
+    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.SUBMITTED
+    scheduler._try_job.side_effect = None
+    runner._deploy_job.side_effect = None
+    runner._deploy_job.return_value = (bad, [])
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+    runner._deploy_job.assert_called_once()
+
+
+@pytest.mark.parametrize("supports_presence", [True, False])
+def test_post_deployment_read_failure_does_not_repeat_deployment(
+    storage_fault_scheduler, monkeypatch, supports_presence
+):
+    runner, manager, store, engine, ctx, _, bad, flags = storage_fault_scheduler
+    if not supports_presence:
+        monkeypatch.setattr(store, "object_exists", StorageSpec.object_exists.__get__(store))
+    flags["denied"] = False
+    flags["read_denied"] = False
+    get_meta = store.get_meta
+
+    def read(uri):
+        if flags["read_denied"] and uri.endswith(bad):
+            raise StorageException("temporary read failure")
+        return get_meta(uri)
+
+    monkeypatch.setattr(store, "get_meta", read)
+
+    def deploy(job, sites, context):
+        flags["read_denied"] = True
+        return job.job_id, []
+
+    runner._deploy_job.side_effect = deploy
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert bad in runner._pending_failed_jobs
+    runner._deploy_job.assert_called_once()
+    runner._start_run.assert_not_called()
+    engine.cancel_client_resources.assert_called_once()
+    assert not runner._starting_jobs
+
+    flags["read_denied"] = False
+    runner._deploy_job.side_effect = None
+    runner._deploy_job.return_value = (bad, [])
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    assert manager.get_job(bad, ctx).meta[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
+    runner._deploy_job.assert_called_once()
+    runner._start_run.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["empty", "wrong_id", "missing_status", "unknown_status"])
+def test_invalid_status_reload_keeps_deployment_pending_until_recovery(storage_fault_scheduler, fault):
+    runner, manager, store, engine, ctx, _, job_id, flags = storage_fault_scheduler
+    flags["denied"] = False
+    uri = manager.job_uri(job_id)
+    original = store.get_meta(uri)
+    damaged = {
+        "empty": {},
+        "wrong_id": {**original, "job_id": "another-job"},
+        "missing_status": {"job_id": job_id},
+        "unknown_status": {**original, "status": "unknown"},
+    }[fault]
+
+    def deploy(job, sites, context):
+        store.update_meta(uri, damaged, replace=True)
+        return job.job_id, []
+
+    runner._deploy_job.side_effect = deploy
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert job_id in runner._pending_failed_jobs
+    assert store.get_meta(uri) == damaged
+    engine.cancel_client_resources.assert_called_once()
+
+    store.update_meta(uri, original, replace=True)
+    runner._deploy_job.side_effect = None
+    runner._deploy_job.return_value = (job_id, [])
+    runner._run_scheduling_pass(engine, manager, ctx)
+    runner._deploy_job.assert_called_once()
+    runner._start_run.assert_not_called()
+    assert not runner._pending_failed_jobs
+    assert store.get_meta(uri)[JobMetaKey.STATUS] == RunStatus.FAILED_TO_RUN
+
+
+def test_transient_read_before_deployment_keeps_job_submitted(storage_fault_scheduler, monkeypatch):
+    runner, manager, store, engine, ctx, scheduler, job_id, flags = storage_fault_scheduler
+    flags["denied"] = False
+    get_meta = store.get_meta
+    reads_to_fail = []
+    admitted = scheduler._try_job.return_value
+
+    def admit(job, context):
+        reads_to_fail.append(True)
+        return admitted
+
+    def read(uri):
+        if reads_to_fail and uri.endswith(job_id):
+            reads_to_fail.pop()
+            raise StorageException("one transient status read failure")
+        return get_meta(uri)
+
+    scheduler._try_job.side_effect = admit
+    monkeypatch.setattr(store, "get_meta", read)
+    runner._run_scheduling_pass(engine, manager, ctx)
+
+    assert manager.get_job(job_id, ctx).meta[JobMetaKey.STATUS] == RunStatus.SUBMITTED
+    assert not runner._pending_failed_jobs
+    assert not runner._starting_jobs
+    runner._deploy_job.assert_not_called()
+    runner._fire_job_lifecycle_event.assert_not_called()
+    engine.cancel_client_resources.assert_called_once()
+
+    scheduler._try_job.side_effect = None
+    runner._deploy_job.side_effect = None
+    runner._deploy_job.return_value = (job_id, [])
+    runner._run_scheduling_pass(engine, manager, ctx)
+    runner._deploy_job.assert_called_once()
+    assert manager.get_job(job_id, ctx).meta[JobMetaKey.STATUS] == RunStatus.RUNNING
+
+
+def test_deleted_pending_job_clears_retry_without_optional_presence_api(storage_fault_scheduler, monkeypatch):
+    from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
+
+    runner, manager, store, engine, ctx, _, job_id, _ = storage_fault_scheduler
+    monkeypatch.setattr(manager, "job_exists", JobDefManagerSpec.job_exists.__get__(manager))
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert job_id in runner._pending_failed_jobs
+    store.delete_object(f"jobs/{job_id}")
+
+    for _ in range(3):
+        runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    runner._deploy_job.assert_called_once()
+
+
+def test_deleted_after_deployment_does_not_create_retry_without_optional_presence_api(
+    storage_fault_scheduler, monkeypatch
+):
+    from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
+
+    runner, manager, store, engine, ctx, _, job_id, _ = storage_fault_scheduler
+    monkeypatch.setattr(manager, "job_exists", JobDefManagerSpec.job_exists.__get__(manager))
+
+    def deploy(job, sites, context):
+        store.delete_object(f"jobs/{job.job_id}")
+        return job.job_id, []
+
+    runner._deploy_job.side_effect = deploy
+    runner._run_scheduling_pass(engine, manager, ctx)
+    assert not runner._pending_failed_jobs
+    assert not runner._starting_jobs
+    runner._start_run.assert_not_called()
+    engine.cancel_client_resources.assert_called_once()

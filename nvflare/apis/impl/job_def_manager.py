@@ -47,6 +47,7 @@ from nvflare.fuel.utils.zip_utils import unzip_all_from_bytes, zip_directory_to_
 from nvflare.private.fed.resource_stats.coordinator import ResourceReportStore
 from nvflare.security.logging import secure_format_exception
 
+_UNREADABLE_JOB_WARN_INTERVAL_SECS = 60.0
 _OBJ_TAG_SCHEDULED = "scheduled"
 _SUBMIT_RECORD_URI_ROOT = "job_submit_records"
 _SUBMIT_RECORD_JOB_INDEX_URI_ROOT = "job_submit_record_index"
@@ -113,10 +114,11 @@ class _ScheduleJobFilter(_JobFilter):
         self.result = []
 
     def filter_job(self, info: JobInfo):
-        status = info.meta.get(JobMetaKey.STATUS.value)
-        if status == RunStatus.SUBMITTED.value:
+        # Never tag an unknown status as scheduled. A repaired record must be scanned again.
+        status = RunStatus(info.meta.get(JobMetaKey.STATUS))
+        if status == RunStatus.SUBMITTED:
             self.result.append(job_from_meta(info.meta))
-        elif status:
+        else:
             # skip this job in all future calls (so the meta file of this job won't be read)
             self.store.tag_object(uri=info.uri, tag=_OBJ_TAG_SCHEDULED)
         return True
@@ -143,6 +145,7 @@ class SimpleJobDefManager(JobDefManagerSpec):
         )
         self._submit_record_lock = threading.Lock()
         self._resource_reports = ResourceReportStore()
+        self._unreadable_job_warn_times = {}
 
     def _get_job_store(self, fl_ctx):
         engine = fl_ctx.get_engine()
@@ -411,7 +414,13 @@ class SimpleJobDefManager(JobDefManagerSpec):
             return None
 
     def job_exists(self, jid: str, fl_ctx: FLContext) -> bool:
-        return self._get_job_store(fl_ctx).object_exists(self.job_uri(jid))
+        store = self._get_job_store(fl_ctx)
+        try:
+            return store.object_exists(self.job_uri(jid))
+        except NotImplementedError as error:
+            # get_job() also returns None on a read fault. Without a storage
+            # probe this manager cannot confirm that the job was deleted.
+            raise StorageException(f"Storage cannot confirm presence of job {jid}") from error
 
     def set_results_uri(self, jid: str, result_uri: str, fl_ctx: FLContext):
         store = self._get_job_store(fl_ctx)
@@ -541,35 +550,56 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
     def get_jobs_to_schedule(self, fl_ctx: FLContext) -> List[Job]:
         job_filter = _ScheduleJobFilter(self._get_job_store(fl_ctx))
-        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_missing=True)
+        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_unreadable=True)
         return job_filter.result
 
-    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_missing: bool = False):
+    def _log_unreadable_job_warning(self, fl_ctx, jid, error):
+        now = time.monotonic()
+        last_warned = self._unreadable_job_warn_times.get(jid)
+        if last_warned is None or now - last_warned >= _UNREADABLE_JOB_WARN_INTERVAL_SECS:
+            self._unreadable_job_warn_times[jid] = now
+            self.log_warning(
+                fl_ctx, f"Skipping unreadable job {jid} during scheduling: {secure_format_exception(error)}"
+            )
+
+    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_unreadable: bool = False):
+        """Isolate per-job failures during scheduling; admin listings propagate read errors.
+
+        Reading, decoding, converting and tagging metadata are all inside the
+        per-job guard. A failed job is retried on later scans, with at most one
+        warning per minute. Store-wide listing failures still propagate.
+
+        Only scheduling requires the stored job ID to match the storage URI. An
+        admin listing must still show such a record, not fail because of it.
+        """
         store = self._get_job_store(fl_ctx)
         obj_uris = store.list_objects(self.uri_root, without_tag=skip_tag)
         self.log_debug(fl_ctx, f"objects to scan: {len(obj_uris)}")
-        if not obj_uris:
-            return
-
+        unreadable_jids = set()
         for uri in obj_uris:
             jid = pathlib.PurePath(uri).name
-            job_uri = self.job_uri(jid)
             try:
+                job_uri = self.job_uri(jid)
                 meta = store.get_meta(job_uri)
-            except StorageException as e:
-                if skip_missing:
-                    try:
-                        exists = store.object_exists(job_uri)
-                    except NotImplementedError:
-                        raise e
-                    if not exists:
-                        self.log_debug(fl_ctx, f"Skipping job {jid} deleted during scan: {secure_format_exception(e)}")
-                        continue
-                raise
-            if meta:
-                ok = job_filter.filter_job(JobInfo(meta, jid, job_uri))
-                if not ok:
+                if skip_unreadable:
+                    if not isinstance(meta, dict) or not meta:
+                        raise ValueError("job metadata must be a nonempty dictionary")
+                    if meta.get(JobMetaKey.JOB_ID.value) != jid:
+                        raise ValueError("metadata job_id must match the job ID in the storage URI")
+                elif not meta:
+                    continue
+                if not job_filter.filter_job(JobInfo(meta, jid, job_uri)):
                     break
+            except Exception as error:
+                if not skip_unreadable:
+                    raise
+                unreadable_jids.add(jid)
+                self._log_unreadable_job_warning(fl_ctx, jid, error)
+        if skip_unreadable:
+            # Forget warnings for jobs that recovered, disappeared, or became tagged.
+            self._unreadable_job_warn_times = {
+                jid: warned_at for jid, warned_at in self._unreadable_job_warn_times.items() if jid in unreadable_jids
+            }
 
     def get_jobs_by_status(self, status: Union[RunStatus, List[RunStatus]], fl_ctx: FLContext) -> List[Job]:
         """Get jobs that are in the specified status
