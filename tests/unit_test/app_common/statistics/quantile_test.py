@@ -121,6 +121,42 @@ class TestQuantile:
         assert get_quantiles({"a": empty, "b": empty}, config, precision=4) == {"train": {"Feature": {0.5: None}}}
 
     @pytest.mark.skipif(not TDIGEST_AVAILABLE, reason="fastdigest is not installed")
+    @pytest.mark.parametrize("dtype", ["float32", "float64", "Float64", "Int64"])
+    def test_missing_values_are_skipped(self, dtype):
+        complete = MockDFStats2(pd.array([1, 2, 3, 4, 5], dtype=dtype))
+        missing = MockDFStats2(pd.array([None, 1, 2, None, 3, 4, 5, None], dtype=dtype))
+        config = StatisticConfig(StatisticsConstants.STATS_QUANTILE, {"Feature": [0.25, 0.5, 0.75]})
+        sites = []
+        for generator in (complete, missing):
+            generator.load_data()
+            handler = StatisticsTaskHandler("generator")
+            handler.stats_generator = generator
+            sites.append(handler.get_quantiles_and_centroids("train", "Feature", config, None, None))
+
+        assert sites[0] == sites[1]
+        assert sites[1][StatisticsConstants.STATS_QUANTILE] == {0.25: 2.0, 0.5: 3.0, 0.75: 4.0}
+
+    @pytest.mark.skipif(not TDIGEST_AVAILABLE, reason="fastdigest is not installed")
+    @pytest.mark.parametrize("dtype", ["float64", "Float64", "Int64"])
+    def test_site_with_only_missing_values_is_ignored(self, dtype):
+        config = StatisticConfig(StatisticsConstants.STATS_QUANTILE, {"Feature": [0.5]})
+        stats = {}
+        for site, data in {"site-1": [1, 2, 3], "site-2": [None, None]}.items():
+            generator = MockDFStats2(pd.array(data, dtype=dtype))
+            generator.load_data()
+            handler = StatisticsTaskHandler("generator")
+            handler.stats_generator = generator
+            stats[site] = {
+                "train": {"Feature": handler.get_quantiles_and_centroids("train", "Feature", config, None, None)}
+            }
+
+        assert stats["site-2"]["train"]["Feature"] == {
+            StatisticsConstants.STATS_QUANTILE: {},
+            StatisticsConstants.STATS_DIGEST_COORD: {},
+        }
+        assert get_quantiles(stats, {config.name: config.config}, precision=4) == {"train": {"Feature": {0.5: 2.0}}}
+
+    @pytest.mark.skipif(not TDIGEST_AVAILABLE, reason="fastdigest is not installed")
     def test_tdigest1(self):
         # Small dataset
         data = [1, 2, 3, 4, 5]
