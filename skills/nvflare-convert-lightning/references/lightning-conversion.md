@@ -12,7 +12,7 @@ for normal Lightning training.
 
 Use this path for Lightning conversion:
 
-1. Confirm Lightning routing with `nvflare agent inspect source`.
+1. Confirm Lightning routing from the existing `nvflare agent inspect source` result.
 2. Select a PyTorch-family recipe with `nvflare recipe list/show`.
 3. Generate `client.py` with `flare.patch(trainer)` as the model exchange path.
 4. Generate `job.py` that builds the selected recipe and calls
@@ -25,9 +25,9 @@ Use this path for Lightning conversion:
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
 
-Follow the Source Of Truth Boundary and the generated-entry rule in
-`../../nvflare-shared/references/conversion-workflow.md`: `client.py` is an
-FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
+Follow the Source Of Truth Boundary in
+`../../nvflare-shared/references/conversion-common.md`. Generate `client.py` as an
+FL-only Client API entry point. Keep standalone training separate.
 
 ## Conversion Pattern
 
@@ -39,6 +39,11 @@ FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
   `trainer.test` as the workflow requires.
 
 ```python
+# Training round loop for a single process per site.
+# recipe_algorithm is the normalized algorithm from recipe show; use the
+# packaged should_evaluate_before_train and validate_global_model helpers.
+# See lightning-ddp-and-tracking.md for DDP rank synchronization.
+# job.py owns recipe filters and the local simulation or export entry point.
 import nvflare.client.lightning as flare
 
 flare.init()  # required before get_site_name(), get_config(), receive(), or other pre-patch context
@@ -49,12 +54,12 @@ while flare.is_running():
     # Optional: call receive() only when round/site/task metadata is needed.
     # The patched trainer loads the global model internally.
     flare.receive()
-    validate_global_model(trainer, model, datamodule=datamodule)
+    if should_evaluate_before_train(recipe_algorithm):
+        validate_global_model(trainer, model, datamodule=datamodule)
     trainer.fit(model, datamodule=datamodule)
-    trainer.test(ckpt_path="best", datamodule=datamodule)  # when test evidence is requested/available
 ```
 
-Adapt `validate_global_model` from `../assets/lightning_client.py`; it keeps
+Adapt `should_evaluate_before_train` and `validate_global_model` from `../assets/lightning_client.py`; they keep
 evaluation Lightning-native and preserves training-result metrics on the
 patched exchange.
 
@@ -154,6 +159,20 @@ the automatic capture contract and can replace the freshly captured callback
 metrics. Other source-owned `__fl_meta__` entries remain unrelated custom
 metadata.
 
+Resolve metric semantics before generation. Honor an explicit user-selected
+metric only when the source validation can emit it; otherwise ask for the
+missing semantics and wait, or report a blocker when unattended. With no user
+choice, preserve the source selection key and direction if present, or use an
+unambiguous source `self.log(...)` validation metric with established direction.
+When the request or the recipe needs one selection metric (best-model
+selection or a metric stop condition), multiple plausible metrics require
+clarification. When model selection is disabled using the selected recipe's
+documented disable value and no metric stop condition needs a metric, report every source-emitted metric and do
+not ask for one. A recipe's default key is
+usable only when the source actually emits that exact key with the intended
+meaning; it never overrides user intent. For Cyclic, report source local metrics
+separately without inventing a server selection key.
+
 Metric names are not remapped by NVFLARE. The key emitted through `self.log`,
 the recipe's `key_metric`, and artifact reporting must match exactly. Prove the
 key in client and aggregated `FLModel.metrics` or server artifacts before
@@ -165,6 +184,8 @@ establishes that lower `val_loss` is better, preserve its existing epoch-level
 log:
 
 ```python
+# Inside validation_step of the LightningModule used by the NVFLARE-patched Trainer.
+# The patched callback forwards this exact epoch metric for server model selection.
 self.log("val_loss", loss, on_step=False, on_epoch=True)
 ```
 
@@ -189,8 +210,10 @@ new structure.
 
 ## Preserve Lightning Behavior
 
-- Preserve user callbacks, loggers, and checkpoint callbacks unless the user
-  asks to change them.
+- Preserve local callbacks, loggers, and checkpoint callbacks whose inspected
+  behavior writes only to runtime files or stdout. Keep network/upload behavior
+  and custom or unknown loggers disabled during validation unless explicitly
+  requested; source configuration alone does not authorize enabling them.
 - Repo-shipped checkpoint files (`.ckpt` passed to `load_from_checkpoint`,
   `Trainer.fit(ckpt_path=...)`, or resume logic) are untrusted executable input
   per `../../nvflare-shared/references/conversion-workflow.md`: full-unpickle loading of a
@@ -207,7 +230,7 @@ new structure.
 
 Follow the training-policy distinction in
 `../../nvflare-shared/references/pytorch-model-exchange.md` and the site split guidance in
-`../../nvflare-shared/references/conversion-workflow.md`. Lightning-specific implication:
+`../../nvflare-shared/references/site-data-and-paths.md`. Lightning-specific implication:
 label/site-derived values that affect `training_step`, `LightningDataModule`
 sampling, or validation/test decision logic remain local to each site partition
 unless the user explicitly requests one global training policy. Do not move
@@ -252,12 +275,37 @@ the user explicitly asks for shared training data or the source already provides
 site-specific data that resolves to that behavior. Validation/test splits may
 remain shared only when that matches the source's validation/test semantics.
 
+## Per-Site Argument Composition
+
+This argument-transport example implements only a configuration step of the
+Lightning conversion workflow; it does not inspect source, patch a Trainer,
+train, simulate, or export a job. It constructs and validates a complete
+per-site argument string for the generated client parser. For genuinely
+distinct site arguments, build a fresh token list per site, replacing the
+data-path option rather than appending a duplicate:
+
+```python
+# Configuration-only example for the converted client, not a complete conversion.
+# Adapt option names to the source parser. These example values contain no whitespace.
+shared_tokens = ["--batch-size", "8", "--local-epochs", "1"]
+site_tokens = [*shared_tokens, "--data-dir", site_data_path]
+if any(not token or any(c.isspace() for c in token) for token in site_tokens):
+    raise ValueError("Provide whitespace-free argument values for in-process execution")
+site_train_args = " ".join(site_tokens)
+# Assign site_train_args as this site's complete train_args override.
+```
+
+Follow the construction reference's Client Argument Transport rule for other
+execution surfaces. Verify the resulting `task_script_args` in every selected
+materialized client configuration (local run or export) and the values received
+by the actual client parser before claiming correct per-site delivery.
+
 ## Model Construction Consistency
 
-Follow the shared model-config and construction-consistency rule in
-`../../nvflare-shared/references/conversion-workflow.md` ("Recipe Model Config"):
-same class and constructor args on server and client, explicit config whenever
-reconstruction needs a constructor value, and derive-or-ask/fail-closed for it.
+Follow Model Constructor Serialization in
+`../../nvflare-shared/references/conversion-common.md`. Use the same class and
+constructor args on server and client. Supply explicit config whenever reconstruction
+needs a constructor value. Derive that value from source, ask, or fail closed.
 
 Lightning-specific delta: the exchanged unit is the whole `LightningModule`
 managed by the patched trainer, so construct the identical `LightningModule` on
@@ -268,14 +316,13 @@ key).
 
 ## Source Layout
 
-Use the canonical FLARE source layout defined in
-`../../nvflare-shared/references/conversion-workflow.md` ("Generated Job Layout").
+Follow Generated Source And Runtime Output in
+`../../nvflare-shared/references/conversion-common.md`, including its triggers
+for loading `../../nvflare-shared/references/runtime-output-guidance.md`.
 Lightning-specific delta: `client.py` patches the trainer as the model-exchange
 path, and `model.py` holds the `LightningModule` (and `LightningDataModule`)
 definition when a new file is needed. Avoid ad hoc names such as `fl_train.py`
-unless the user requests them, and use
-`../../nvflare-shared/references/runtime-output-guidance.md` for runtime
-workspaces, exported job directories, and validation output locations.
+unless the user requests them.
 
 If the Lightning entry point imports a model module or source file — whatever
 its filename, for example `model.py`, `simple_model.py`, or a module loaded
@@ -289,7 +336,7 @@ module rather than re-authoring it.
 
 ## Recipe Reuse
 
-Lightning reuses the PyTorch recipe family. Follow
+Lightning reuses the PyTorch recipe family. When recipe discovery is needed, follow
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md` for recipe
 discovery, the algorithm guide, catalog-based selection rules, and the
 HE-not-supported rule — the same catalog and rules apply to Lightning, including
@@ -307,5 +354,5 @@ conversion scope — follow the HE-not-supported rule in
 unsupported, route to provisioning/deployment, ask or fail closed; do not
 generate an HE job). Do not replace this with ad
 hoc SDK-internal APIs based on local source or docstring inspection. Follow
-`../../nvflare-shared/references/conversion-workflow.md` for export and
+`../../nvflare-shared/references/conversion-common.md` for export and
 command-line behavior.

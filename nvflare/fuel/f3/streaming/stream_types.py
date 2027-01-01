@@ -27,6 +27,10 @@ class StreamError(Exception):
     pass
 
 
+class StreamSessionInactive(StreamError):
+    """The server rejected a stream because its admin session is inactive."""
+
+
 class StreamTargetUnreachable(StreamError):
     """A stream cannot be delivered because its target is no longer reachable."""
 
@@ -110,13 +114,8 @@ class Stream(ABC):
 
 
 class StreamTaskSpec(ABC):
-    def cancel(self):
-        """Cancel the task
-
-        Returns:
-
-        """
-        pass
+    def cancel(self, *, notify: bool = True):
+        """Cancel the task, optionally notifying the receiver."""
 
 
 class StreamFuture:
@@ -130,6 +129,10 @@ class StreamFuture:
         self.headers = headers
         # Receiver-owned transport provenance; never populated from wire headers.
         self.receiving_endpoint = None
+        self.receiving_connection = None
+        self.receiving_admin_grant = None
+        self.receiving_job_log_streaming_allowed = None
+        self.reply_target_peer = None
         self.waiter = threading.Event()
         self.lock = threading.Lock()
         self.error: Optional[StreamError] = None
@@ -137,6 +140,7 @@ class StreamFuture:
         self.size = 0
         self.progress = 0
         self.done_callbacks = []
+        # Hold the send task for cancellation until the future finishes.
         self.task_handle = task_handle
 
     def get_stream_id(self) -> int:
@@ -157,11 +161,11 @@ class StreamFuture:
     def set_progress(self, progress: int):
         self.progress = progress
 
-    def cancel(self):
-        """Cancel the future if possible.
+    def cancel(self, *, notify: bool = True):
+        """Cancel an unfinished stream. Return False if it already finished.
 
-        Returns True if the future was cancelled, False otherwise. A future
-        cannot be cancelled if it is running or has already completed.
+        Set notify=False to stop local sends and retries without waiting for
+        an in-flight transport write or sending an error to the receiver.
         """
 
         with self.lock:
@@ -170,13 +174,17 @@ class StreamFuture:
 
             self.error = StreamCancelled(f"Stream {self.stream_id} is cancelled")
             task_handle = self.task_handle
+            self.task_handle = None
             self.waiter.set()
 
         # TxTask.cancel() completes this same StreamFuture. Calling it while
         # holding the future's non-reentrant lock deadlocks in set_exception().
         try:
             if task_handle:
-                task_handle.cancel()
+                if notify:
+                    task_handle.cancel()
+                else:
+                    task_handle.cancel(notify=False)
         finally:
             self._invoke_callbacks()
         return True
@@ -273,6 +281,7 @@ class StreamFuture:
             if self.waiter.is_set():
                 raise StreamError("Invalid state, future is already done")
             self.value = value
+            self.task_handle = None
             self.waiter.set()
 
         self._invoke_callbacks()
@@ -293,6 +302,7 @@ class StreamFuture:
                 log.debug(f"set_exception called on already-done future {self.stream_id}: {exception}")
                 return
             self.error = exception
+            self.task_handle = None
             self.waiter.set()
 
         self._invoke_callbacks()

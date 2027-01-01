@@ -16,11 +16,14 @@
 
 import logging
 
+import numpy as np
 import pytest
 import torch
 import torch.nn as nn
 
+from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.model import make_model_learnable
+from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_opt.pt.model_persistence_format_manager import PTModelPersistenceFormatManager
 from nvflare.app_opt.pt.utils import feed_vars
 
@@ -97,6 +100,30 @@ def test_feed_vars_filters_global_keys_not_in_local_model(caplog):
     assert "Incoming keys: 3 sample=" in caplog.text
 
 
+def test_weights_only_checkpoint_normalizes_nested_numpy_metadata_without_changing_live_model(tmp_path):
+    steps = np.array(102)
+    weight = np.float32(0.25)
+    counts = np.array([2, 3])
+    tensor = torch.tensor([7.0])
+    meta = {
+        FLMetaKey.NUM_STEPS_CURRENT_ROUND: steps,
+        AppConstants.METRICS_AGGREGATION_INFO: {"site_weights": [{"weight": weight}]},
+        "custom": {"stats": (counts, tensor)},
+    }
+    manager = PTModelPersistenceFormatManager({"model": {"w": torch.ones(1)}, "meta_props": meta})
+    path = tmp_path / "model.pt"
+    torch.save(manager.to_persistence_dict(), path)
+    restored = torch.load(path, weights_only=True)["meta_props"]
+
+    assert restored[FLMetaKey.NUM_STEPS_CURRENT_ROUND] == 102
+    assert restored[AppConstants.METRICS_AGGREGATION_INFO]["site_weights"] == [{"weight": 0.25}]
+    assert restored["custom"]["stats"][0] == [2, 3]
+    assert torch.equal(restored["custom"]["stats"][1], tensor)
+    assert meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] is steps
+    assert meta[AppConstants.METRICS_AGGREGATION_INFO]["site_weights"][0]["weight"] is weight
+    assert meta["custom"]["stats"][0] is counts
+
+
 def test_persistence_manager_accepts_partial_known_updates():
     """Client updates may contain any subset of the server checkpoint schema."""
     model = SimpleNet()
@@ -165,3 +192,26 @@ def test_persistence_manager_rejects_client_keys_outside_server_schema():
 
     with pytest.raises(ValueError, match="Rejecting 1 unexpected model parameter"):
         manager.update(make_model_learnable(weights=weights, meta_props={}))
+
+
+@pytest.mark.parametrize("conversion", [False, True])
+def test_checkpoint_numpy_normalization_preserves_storage_and_processed_weights(conversion):
+    from nvflare.apis.dxo import MetaKey
+
+    array = np.array([1.0, 2.0], dtype=np.float32)
+    tensor = torch.tensor([3.0], dtype=torch.bfloat16)
+    processed = np.array([4.0], dtype=np.float32)
+    manager = PTModelPersistenceFormatManager(
+        {
+            "model": {"array": array, "scalar": np.int64(5), "tensor": tensor, "processed": processed},
+            "meta_props": {MetaKey.PROCESSED_KEYS: {"processed": True}},
+        },
+        allow_numpy_conversion=conversion,
+    )
+    weights = manager.to_persistence_dict()["model"]
+    assert isinstance(weights["array"], torch.Tensor)
+    assert weights["array"].data_ptr() == array.ctypes.data
+    assert weights["scalar"].item() == 5
+    assert weights["tensor"] is tensor
+    assert weights["processed"] is processed
+    assert manager.var_dict["array"] is array

@@ -30,8 +30,9 @@ from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import get_ssl_context
 from nvflare.fuel.f3.drivers.tcp_driver import TcpDriver
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
+from nvflare.fuel.f3.sfm.constants import HandshakeKeys
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
-from nvflare.private.fed.client import fed_client_base, upgrade
+from nvflare.private.fed.client import client_engine, fed_client_base, upgrade
 from nvflare.private.fed.client.fed_client_base import FederatedClientBase
 from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, wait_for
 
@@ -92,6 +93,7 @@ def test_upgrade_probe_retries_and_cleans_up(monkeypatch, initial_state, cancel,
 def _make_client():
     client = FederatedClientBase.__new__(FederatedClientBase)
     client._shutdown_lock = threading.Lock()
+    client._log_upload_lock = threading.Lock()
     client.communicator = SimpleNamespace(heartbeat_done=False)
     client.cell = MagicMock()
     client.engine = None
@@ -258,6 +260,16 @@ def test_upgrade_probe_through_relay(monkeypatch, probe_credentials, security, u
     server_credentials[DriverParams.CONNECTION_SECURITY] = security
     relay = Communicator(Endpoint("relay-a", conn_props=server_credentials), CellIdentityResolver("relay-a"))
     connections = []
+    handshake_names = []
+    update_endpoint = relay.conn_manager.update_endpoint
+
+    def track_handshake(sfm_conn, data):
+        # The probe can close as soon as it receives READY, before attachment.
+        name = data[HandshakeKeys.ENDPOINT_NAME]
+        update_endpoint(sfm_conn, data)
+        handshake_names.append(name)
+
+    monkeypatch.setattr(relay.conn_manager, "update_endpoint", track_handshake)
     try:
         scheme = "atcp" if use_aio else "tcp"
         if security == ConnectionSecurity.MTLS:
@@ -303,11 +315,11 @@ def test_upgrade_probe_through_relay(monkeypatch, probe_credentials, security, u
             finally:
                 signal.trigger(True)
         wait_for(
-            lambda: relay.find_endpoint("relay-a.site-1.upgrade-probe"),
+            lambda: "relay-a.site-1.upgrade-probe" in handshake_names,
             timeout=5,
             message="relay did not see the probe",
         )
-        assert relay.find_endpoint("relay-a.site-1") is None
+        assert "relay-a.site-1" not in handshake_names
     finally:
         # Async listener teardown also needs writers already removed from the connection registry.
         for connection in connections:
@@ -328,6 +340,34 @@ def test_send_request_before_shutdown_skips_after_close():
     assert client.send_request_before_shutdown(topic="terminal_outcome") is None
     client.cell.send_request.assert_called_once_with(topic="terminal_outcome")
     client.logout_client.assert_called_once()
+
+
+@pytest.mark.parametrize("marker_name", ["shutdown.fl", "restart.fl"])
+def test_shutdown_publishes_marker_after_upload_and_before_logout(tmp_path, monkeypatch, marker_name):
+    client = _make_client()
+    client._log_upload_lock = ObservedLock()
+    marker = tmp_path / marker_name
+    marker_at_logout = []
+    client.logout_client.side_effect = lambda ctx: marker_at_logout.append(marker.exists())
+    monkeypatch.setattr(client_engine, "security_close", MagicMock())
+    entered = threading.Event()
+    release = threading.Event()
+
+    def upload():
+        entered.set()
+        release.wait()
+
+    with ThreadGroup(release) as workers:
+        workers.start(client.upload_log_before_shutdown, upload)
+        assert entered.wait(WAIT_TIMEOUT)
+        workers.start(client_engine.shutdown_client, client, str(marker))
+        assert client._log_upload_lock.blocked.wait(WAIT_TIMEOUT)
+        assert client.communicator.heartbeat_done
+        assert not marker.exists(), "supervisor grace period started while the upload was pending"
+        client.logout_client.assert_not_called()
+
+    assert marker_at_logout == [True]
+    assert client.status == client_engine.ClientStatus.STOPPED
 
 
 def test_close_waits_for_terminal_request_before_logout():

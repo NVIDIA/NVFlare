@@ -29,13 +29,14 @@ class ConvertToFedEvent(Widget):
         Args:
             events_to_convert (List[str]): A list of event names to be converted.
             fed_event_prefix (str): The prefix that will be added to the converted event's name.
+                Without a prefix the event keeps its local name, so it stays local and is not sent.
         """
         super().__init__()
         self.events_to_convert = events_to_convert
         self.fed_event_prefix = fed_event_prefix
 
     def handle_event(self, event_type: str, fl_ctx: FLContext):
-        if event_type in self.events_to_convert:
+        if self.fed_event_prefix and event_type in self.events_to_convert:
             event_scope = fl_ctx.get_prop(key=FLContextKey.EVENT_SCOPE, default=EventScope.LOCAL)
             if event_scope == EventScope.FEDERATION:
                 # already a fed event

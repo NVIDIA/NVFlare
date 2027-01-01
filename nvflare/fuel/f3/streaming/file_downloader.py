@@ -17,7 +17,13 @@ import uuid
 from typing import Any, Optional, Tuple
 
 from nvflare.fuel.f3.cellnet.cell import Cell
-from nvflare.fuel.f3.streaming.download_service import Consumer, Downloadable, ProduceRC, download_object
+from nvflare.fuel.f3.streaming.download_service import (
+    Consumer,
+    Downloadable,
+    ProduceRC,
+    download_object,
+    download_ref_label,
+)
 from nvflare.fuel.f3.streaming.obj_downloader import ObjectDownloader
 from nvflare.fuel.f3.streaming.stream_types import DownloadUnavailable, DownloadUnavailableReason
 from nvflare.fuel.utils.log_utils import get_obj_logger
@@ -127,7 +133,7 @@ def add_file(
         downloader: the downloader to add to.
         file_name: name of the file to be downloaded
         chunk_size: chunk size in bytes
-        ref_id: ref id to be used, if provided
+        ref_id: optional reference label. Share the returned opaque reference with receivers.
         file_downloaded_cb: CB to be called when the file is done downloading
         **cb_kwargs: args to be passed to the CB
 
@@ -219,7 +225,7 @@ class _ChunkConsumer(Consumer):
 
     def download_failed(self, ref_id, reason: str):
         log = self.logger.info if isinstance(reason, DownloadUnavailableReason) else self.logger.error
-        log(f"failed to download file with ref {ref_id}: {reason}")
+        log(f"failed to download file with ref {download_ref_label(ref_id)}: {reason}")
         self.error = reason
         self.file.close()
 

@@ -23,6 +23,13 @@ class ExchangeFormat(str, Enum):
     KERAS_LAYER_WEIGHTS = "keras_layer_weights"
 
 
+def default_server_format(params_exchange_format) -> ExchangeFormat:
+    """Exchange PyTorch tensors natively; other trainer formats use NumPy arrays."""
+    if params_exchange_format == ExchangeFormat.PYTORCH:
+        return ExchangeFormat.PYTORCH
+    return ExchangeFormat.NUMPY
+
+
 def normalize_exchange_format(value, name: str) -> ExchangeFormat:
     """Return a validated ExchangeFormat value for a config declaration."""
 
@@ -42,6 +49,7 @@ class ConfigKey:
     SERVER_EXPECTED_FORMAT = "server_expected_format"
     TRANSFER_TYPE = "transfer_type"
     TRAIN_WITH_EVAL = "train_with_eval"
+    AUTO_VALIDATE = "auto_validate"
     TRAIN_TASK_NAME = "train_task_name"
     EVAL_TASK_NAME = "eval_task_name"
     SUBMIT_MODEL_TASK_NAME = "submit_model_task_name"

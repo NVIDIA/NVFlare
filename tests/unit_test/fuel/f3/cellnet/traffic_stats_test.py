@@ -130,7 +130,8 @@ def test_send_counts_encrypted_payload_after_transport_returns():
     message = _message()
     cell.encrypt_payload.side_effect = lambda msg: setattr(msg, "payload", b"encrypted-payload")
 
-    def send(*_args):
+    def send(*_args, require_passive_mtls):
+        assert require_passive_mtls
         assert cell.get_traffic_stats() == {}
 
     cell.communicator.send.side_effect = send

@@ -428,6 +428,65 @@ def _stage_outcomes(records, stage):
     return [record["action"] for record in records if f"stage={stage}" in record.get("message", "").split()]
 
 
+def test_relative_checkpoint_without_app_root_never_uses_working_directory(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    monkeypatch.chdir(tmp_path)
+    torch.save({"weight": torch.tensor([99.0])}, "pretrained.pt")
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name="pretrained.pt")
+    persistor.system_panic = Mock()
+    ctx = FLContext()
+
+    assert persistor.get_model_inventory(ctx) == {}
+    persistor.system_panic.assert_not_called()
+    assert persistor.load_model(ctx) is None
+    persistor.system_panic.assert_called_once()
+    assert "APP_ROOT" in persistor.system_panic.call_args.kwargs["reason"]
+    persistor.system_panic.reset_mock()
+    persistor._initialize(ctx)
+    persistor.system_panic.assert_called_once()
+    assert "APP_ROOT" in persistor.system_panic.call_args.kwargs["reason"]
+
+
+def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_directory(
+    tmp_path, monkeypatch, isolated_fobs, model_audit_records
+):
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.app_opt.pt.file_model_locator import PTFileModelLocator
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    monkeypatch.chdir(tmp_path)
+    app = tmp_path / "app"
+    bundled = app / "custom" / "pretrained.pt"
+    bundled.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, bundled)
+    torch.save({"weight": torch.tensor([99.0])}, tmp_path / bundled.name)
+
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=bundled.name, load_device="cpu")
+    locator = PTFileModelLocator("persistor")
+    engine = Mock()
+    engine.get_component.return_value = persistor
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(app))
+    ctx.set_prop(ReservedKey.ENGINE, engine)
+    persistor.handle_event(EventType.START_RUN, ctx)
+    locator.handle_event(EventType.START_RUN, ctx)
+
+    assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
+    assert locator.get_model_names(ctx) == [bundled.name]
+    assert locator.locate_model(bundled.name, ctx).data["weight"].item() == 1.0
+    # An inventory callback can have a fresh context after START_RUN.
+    assert locator.get_model_names(FLContext()) == [bundled.name]
+    assert locator.locate_model(bundled.name, FLContext()).data["weight"].item() == 1.0
+    bundled.unlink()
+    assert locator.get_model_names(ctx) == []
+    torch.save({"weight": torch.tensor([7.0])}, app / persistor.global_model_file_name)
+    assert locator.get_model_names(FLContext()) == [persistor.global_model_file_name]
+
+
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])
 def test_pt_load_distinguishes_read_from_preparation(tmp_path, monkeypatch, model_audit_records, scenario):
     torch = pytest.importorskip("torch")
@@ -610,3 +669,61 @@ def test_pt_named_retrieval_observes_only_the_selected_file(tmp_path, model_audi
     assert "private-" not in serialized_records
     assert str(tmp_path) not in serialized_records
     assert all("621" not in record.get("message", "") for record in records)
+
+
+@pytest.mark.parametrize("conversion", [None, True, False])
+def test_conversion_without_recipe_preserves_tensors_by_default(tmp_path, conversion):
+    import numpy as np
+    import torch
+
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "weights.pt"
+    torch.save({"weight": torch.tensor([3.0])}, checkpoint)
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=str(checkpoint),
+        load_device="cpu",
+        **({} if conversion is None else {"allow_numpy_conversion": conversion}),
+    )
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], np.ndarray if conversion is True else torch.Tensor)
+
+
+def test_default_conversion_preserves_bfloat16_checkpoint(tmp_path):
+    import torch
+
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "weights.pt"
+    original = torch.tensor([1.5], dtype=torch.bfloat16)
+    torch.save({"weight": original}, checkpoint)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint), load_device="cpu")
+    weights = persistor.load_model(FLContext())["weights"]
+    assert isinstance(weights["weight"], torch.Tensor)
+    assert weights["weight"].dtype == torch.bfloat16
+    torch.testing.assert_close(weights["weight"], original)
+
+
+def test_gpu_checkpoint_weights_accept_cpu_diffs(tmp_path, monkeypatch):
+    import torch
+
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    checkpoint = tmp_path / "initial.pt"
+    checkpoint.touch()
+    gpu_weight = Mock(spec=torch.Tensor)
+    gpu_weight.cpu.return_value = torch.tensor([1.5], dtype=torch.bfloat16)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    def load(path, map_location, weights_only):
+        assert map_location == torch.device("cuda:0")
+        return {"weight": gpu_weight}
+
+    monkeypatch.setattr(torch, "load", load)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(checkpoint))
+    weights = persistor.load_model(FLContext())["weights"]
+    delta = FLModel(params={"weight": torch.tensor([0.5], dtype=torch.bfloat16)}, params_type=ParamsType.DIFF)
+    updated = FLModelUtils.update_model(FLModel(params=weights), delta)
+    torch.testing.assert_close(updated.params["weight"], torch.tensor([2.0], dtype=torch.bfloat16))

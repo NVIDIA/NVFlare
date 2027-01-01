@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
+
 import numpy as np
 from datasets import load_dataset
-from model import MODEL_NAME, create_model
-from transformers import AutoTokenizer, Trainer, TrainingArguments
+from model import MAX_LENGTH, create_model, create_tokenizer
+from transformers import Trainer, TrainingArguments, set_seed
 
 
 def compute_metrics(eval_pred):
@@ -25,15 +27,24 @@ def compute_metrics(eval_pred):
 
 
 def main():
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-    dataset = load_dataset("json", data_files={"train": "train.jsonl", "validation": "valid.jsonl"})
-    tokenized = dataset.map(lambda row: tokenizer(row["text"], truncation=True), batched=True)
+    set_seed(42)
+    tokenizer = create_tokenizer()
+    source_dir = Path(__file__).resolve().parent
+    dataset = load_dataset(
+        "json",
+        data_files={"train": str(source_dir / "train.jsonl"), "validation": str(source_dir / "valid.jsonl")},
+    )
+    tokenized = dataset.map(
+        lambda batch: tokenizer(batch["text"], padding="max_length", max_length=MAX_LENGTH, truncation=True),
+        batched=True,
+    )
     model = create_model()
     args = TrainingArguments(
         output_dir="outputs",
         num_train_epochs=1,
         per_device_train_batch_size=4,
         per_device_eval_batch_size=4,
+        save_strategy="no",
         report_to=[],
     )
     trainer = Trainer(
@@ -43,7 +54,7 @@ def main():
         eval_dataset=tokenized["validation"],
         compute_metrics=compute_metrics,
     )
-    trainer.evaluate()
+    print(trainer.evaluate())
     trainer.train()
 
 

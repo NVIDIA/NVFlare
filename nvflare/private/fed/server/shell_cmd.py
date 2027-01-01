@@ -17,7 +17,7 @@ import shlex
 from typing import List
 
 from nvflare.apis.fl_constant import SiteType
-from nvflare.fuel.hci.cmd_arg_utils import join_args, validate_text_file_name
+from nvflare.fuel.hci.cmd_arg_utils import validate_text_file_name
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import MetaStatusValue, make_meta
 from nvflare.fuel.hci.reg import CommandModule, CommandModuleSpec, CommandSpec
@@ -49,11 +49,7 @@ class _CommandExecutor(object):
             conn.append_error("syntax error: missing target")
             return PreAuthzReturnCode.ERROR
 
-        shell_cmd_args = [self.cmd_name]
-        for a in args[2:]:
-            shell_cmd_args.append(a)
-
-        shell_cmd = join_args(shell_cmd_args)
+        shell_cmd_args = [self.cmd_name, *args[2:]]
 
         result = None
         if self.validator:
@@ -69,7 +65,9 @@ class _CommandExecutor(object):
             return PreAuthzReturnCode.ERROR
 
         site_name = args[1]
-        conn.set_prop("shell_cmd", shell_cmd)
+        if self.validator:
+            shell_cmd_args = self.validator.get_execution_args(shell_cmd_args, result)
+        conn.set_prop("shell_cmd_args", shell_cmd_args)
         conn.set_prop("target_site", site_name)
 
         if site_name == SiteType.SERVER:
@@ -83,11 +81,9 @@ class _CommandExecutor(object):
 
     def execute_command(self, conn: Connection, args: List[str]):
         target = conn.get_prop("target_site")
-        shell_cmd = conn.get_prop("shell_cmd")
+        shell_cmd_args = conn.get_prop("shell_cmd_args")
         if target == SiteType.SERVER:
-            # run the shell command on server
-            cmd_args = shlex.split(shell_cmd)
-            output = execute_command_directly(cmd_args)
+            output = execute_command_directly(shell_cmd_args)
             conn.append_string(output)
             return
 
@@ -109,7 +105,8 @@ class _CommandExecutor(object):
         for c in clients:
             valid_tokens.append(c.token)
 
-        req = new_message(conn=conn, topic=SysCommandTopic.SHELL, body=shell_cmd, require_authz=True)
+        # Clients expect a command string and parse it with shlex.split.
+        req = new_message(conn=conn, topic=SysCommandTopic.SHELL, body=shlex.join(shell_cmd_args), require_authz=True)
         server = conn.get_prop(ConnProps.ADMIN_SERVER)
         reply = server.send_request_to_client(req, valid_tokens[0], timeout_secs=server.timeout)
         if reply is None:

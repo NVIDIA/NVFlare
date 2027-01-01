@@ -17,6 +17,7 @@ import os
 import stat
 import tempfile
 import zipfile
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -55,6 +56,7 @@ from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys
+from nvflare.private.fed.resource_stats.handoff import write_terminal_handoff
 from nvflare.private.fed.utils.job_cert_utils import job_cert_uris
 from tests.timing_utils import isolate_time
 
@@ -621,8 +623,13 @@ class TestWorkspaceBootstrapHelpers:
         monkeypatch.setenv(ENV_WORKSPACE_TRANSFER_TOKEN, "token-1")
         args = SimpleNamespace(workspace=str(tmp_path), job_id=JOB_ID, parent_url="tcp://parent")
 
+        run_dir = tmp_path / JOB_ID
+        with suppress(OSError):
+            write_terminal_handoff(run_dir, {}, launch_generation="test-launch")
+        assert not run_dir.exists(), "optional resource handoff recreated the result directory"
+
         with pytest.raises(RuntimeError, match="results workspace does not exist"):
-            upload_results(args, secure_mode=False)
+            upload_results_on_shutdown(args, secure_mode=False)
 
     def test_upload_results_publishes_ref_to_parent(self, monkeypatch):
         with tempfile.TemporaryDirectory() as ws_root:

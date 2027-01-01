@@ -18,14 +18,14 @@ from threading import Lock
 from typing import Any, Dict, Optional, Set, Union
 
 from nvflare.apis.controller_spec import TaskCompletionStatus
-from nvflare.apis.fl_constant import FLMetaKey
+from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
-    AggregationShapeError,
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
-    filter_aggregatable_metrics,
+    validate_aggregation_weight,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -45,6 +45,7 @@ from .base_fedavg import (
     _keeps_model,
     _make_unchanged_model_result,
     _release_params,
+    accumulate_fedavg_result,
     make_fedavg_metrics_aggregation_info,
     make_key_metric_info_from_stop_condition,
 )
@@ -62,16 +63,18 @@ class FedAvg(BaseFedAvg):
     addition is non-associative, so identical inputs can produce ulp-level differences
     between runs and bitwise reproducibility is not guaranteed for >=2 clients.
 
-    Built-in aggregation rejects a whole contribution when exposed parameter or aggregated
-    metric shapes are incompatible, and continues with accepted clients. A round with no
-    accepted contributions fails without updating or saving. Errors during accumulation
-    still fail the round because they may have partially changed its state.
+    Built-in aggregation stages parameters and metrics before accepting a contribution.
+    Invalid contributions are discarded. Unexpected errors or a round with no accepted
+    contributions fail the round before it updates or saves the global model.
     ``NUM_STEPS_CURRENT_ROUND`` is the number of optimizer steps a client completed this round:
     a positive value is its weight, a missing or ``None`` value (count unknown) gets weight 1, and
-    ``0`` skips the result, including its metrics. If every received reply reports ``0``, the global
-    model is kept unchanged and not saved, and the round counts as one without improvement for ``patience``.
+    ``0`` steps or an explicitly configured zero site weight skips the result, including its metrics.
+    When all replies are skipped for zero weight, the workflow keeps the global model and counts
+    one round without improvement for ``patience``.
 
     Supports custom aggregators via the ModelAggregator interface.
+    A custom aggregator can return ``False`` from ``accept_model`` to exclude a result
+    from the accepted count. Returning ``None`` continues to indicate acceptance.
 
     Provides the implementations for the `run` routine, controlling the main workflow:
         - def run(self)
@@ -106,9 +109,12 @@ class FedAvg(BaseFedAvg):
         aggregation_weights (dict, optional): Per-client aggregation weights.
             Defaults to None (equal weights). Only used when no custom aggregator is provided.
         enable_tensor_disk_offload (bool, optional): Download tensors to disk during FOBS streaming
-            instead of deserializing into memory. Reduces peak server memory from ~N× to ~1×
-            model size during aggregation. When used with a custom aggregator, lazy refs are
+            instead of deserializing all client models into memory. Built-in aggregation may hold
+            two model-sized totals plus temporary tensors while staging an update. With a custom aggregator, lazy refs are
             passed through directly and must be handled by that aggregator. Defaults to False.
+        evaluate_final_model: Broadcast the final aggregate for evaluation only and consider it for best-model
+            selection. Clients must handle validation tasks and return metrics only. Defaults to False.
+        final_evaluation_timeout: Positive timeout in seconds for the final validation task. Defaults to 6000.
         fedprox_mu (float or None, optional): Positive FedProx proximal coefficient sent to
             compatible clients. ``None`` or ``0.0`` disables FedProx. Defaults to None.
     """
@@ -165,9 +171,15 @@ class FedAvg(BaseFedAvg):
         self._warned_metric_keys: Set[str] = set()  # warn at most once per key (across clients/rounds)
         self._received_count: int = 0
         self._expected_count: int = 0
-        self._zero_step_count: int = 0
+        self._zero_weight_count: int = 0
         self._params_type = None  # Only store params_type, not full result
         self._site_metric_weights: Dict[str, Dict[str, Any]] = {}
+        self._train_task = None
+
+    def _prepare_task(self, data, task_name, timeout, callback):
+        task = super()._prepare_task(data=data, task_name=task_name, timeout=timeout, callback=callback)
+        self._train_task = task
+        return task
 
     def run(self) -> None:
         disk_offload_context = None
@@ -205,6 +217,8 @@ class FedAvg(BaseFedAvg):
             model.start_round = self.start_round
             model.total_rounds = self.num_rounds
 
+            has_aggregate = False
+            clients = []
             for self.current_round in range(self.start_round, self.start_round + self.num_rounds):
                 self.info(center_message(message=f"Round {self.current_round} started.", boarder_str="-"))
 
@@ -224,13 +238,15 @@ class FedAvg(BaseFedAvg):
                     self.aggregator.reset_stats()
                 else:
                     # Use built-in InTime aggregation
-                    self._aggr_helper = WeightedAggregationHelper(exclude_vars=self.exclude_vars)
-                    self._aggr_metrics_helper = WeightedAggregationHelper()
+                    self._aggr_helper = WeightedAggregationHelper(
+                        exclude_vars=self.exclude_vars, widen_fp16_params=True
+                    )
+                    self._aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
                     self._all_metrics = True  # Only used by built-in aggregation
                 # Shared state for both aggregator types
                 self._received_count = 0
                 self._expected_count = len(clients)
-                self._zero_step_count = 0
+                self._zero_weight_count = 0
                 self._reply_count = 0
                 self._params_type = None
                 self._site_metric_weights = {}
@@ -250,12 +266,17 @@ class FedAvg(BaseFedAvg):
 
                 # Non-blocking send with callback for streaming aggregation
                 set_fedprox_metadata(model, self.fedprox_mu)
-                self.send_model(
-                    task_name=self.task_name,
-                    targets=clients,
-                    data=model,
-                    callback=aggregate_one_result,
-                )
+                self._train_task = None
+                try:
+                    self.send_model(
+                        task_name=self.task_name,
+                        targets=clients,
+                        data=model,
+                        callback=aggregate_one_result,
+                    )
+                    train_task = self._train_task
+                finally:
+                    self._train_task = None
 
                 # Wait for all results to be processed
                 while self.get_num_standing_tasks():
@@ -275,6 +296,16 @@ class FedAvg(BaseFedAvg):
                     if round_state["failed"]:
                         raise RuntimeError("FedAvg aggregation failed; refusing to update or save the model")
 
+                if self.fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False):
+                    if self.abort_signal.triggered:
+                        return
+                    if (
+                        train_task is not None
+                        and not train_task.timeout
+                        and train_task.completion_status == TaskCompletionStatus.CLIENT_DEAD
+                    ):
+                        raise RuntimeError(f"Aborting job: response minimum unreachable for {train_task.name}")
+
                 self.event(AppEventType.BEFORE_AGGREGATION)
 
                 # Get final aggregated result
@@ -293,6 +324,7 @@ class FedAvg(BaseFedAvg):
                     continue
 
                 model = self.update_model(model, aggregate_results)
+                has_aggregate = True
 
                 # Early stopping: check if current model is better
                 if self.stop_condition:
@@ -318,6 +350,8 @@ class FedAvg(BaseFedAvg):
                 # Memory cleanup at end of round (if configured)
                 self._maybe_cleanup_memory()
 
+            if has_aggregate:
+                self.evaluate_final_global_model(model, clients)
             self.info(center_message("Finished FedAvg."))
         finally:
             cleanup_tensor_disk_offload(engine=getattr(self, "engine", None), context=disk_offload_context)
@@ -327,59 +361,48 @@ class FedAvg(BaseFedAvg):
         client_name = _get_client_name(result)
         if _is_zero_step_result(result):
             self.warning(f"Skipping result from client {client_name} at round {self.current_round}: 0 steps.")
-            self._zero_step_count += 1
+            self._zero_weight_count += 1
             _release_params(result)
             return False
+
+        site_weight = 1.0
+        if not self.aggregator:
+            try:
+                site_weight = validate_aggregation_weight(
+                    self.aggregation_weights.get(client_name, 1.0), "Site aggregation weight", allow_zero=True
+                )
+            except AggregationValidationError as e:
+                self.warning(f"Discarding result from client {client_name}: {e}")
+                _release_params(result)
+                return False
+            if site_weight == 0:
+                self.warning(f"Skipping result from client {client_name}: configured aggregation weight is 0.")
+                self._zero_weight_count += 1
+                _release_params(result)
+                return False
 
         if not result.params:
             self.warning(f"Empty result from client {client_name}, skipping.")
             return False
 
         if self.aggregator:
-            # Use custom aggregator
-            self.aggregator.accept_model(result)
-        else:
-            # Built-in InTime aggregation: add() materializes lazy refs on-demand.
-            # Cleanup relies on lazy ref object lifetime / GC.
-            # Get weight: use aggregation_weights if specified, else use NUM_STEPS
-            if self.aggregation_weights and client_name in self.aggregation_weights:
-                aggregation_weight = self.aggregation_weights[client_name]
-            else:
-                aggregation_weight = 1.0
-
-            weight = aggregation_weight * _get_num_steps_weight(result)
-
-            # The round callback lock serializes these checks with accumulation. Validate both
-            # helpers before changing either, and defer skipped-metric warnings until acceptance.
-            aggregatable = {}
-            skipped_metrics = []
-            try:
-                self._aggr_helper.validate_shapes(result.params, client_name, self.current_round)
-                if self._all_metrics and result.metrics:
-                    aggregatable = filter_aggregatable_metrics(
-                        result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
-                    )
-                    self._aggr_metrics_helper.validate_shapes(aggregatable, client_name, self.current_round)
-            except AggregationShapeError as e:
-                self.warning(f"Discarding result from client {client_name}: {e}")
+            # Match ModelAggregator.accept: existing aggregators can return None on success.
+            if self.aggregator.accept_model(result) is False:
                 return False
+        else:
+            weight = site_weight * _get_num_steps_weight(result)
 
-            # Do not recover errors here: parameters may already have changed when metrics
-            # accumulation or lazy tensor materialization fails. The round failure guard applies.
-            self._aggr_helper.add(
-                data=result.params,
+            if not accumulate_fedavg_result(
+                result,
+                self._aggr_helper,
+                self._aggr_metrics_helper if self._all_metrics else None,
                 weight=weight,
-                contributor_name=client_name,
-                contribution_round=self.current_round,
-            )
-
-            if aggregatable:
-                self._aggr_metrics_helper.add(
-                    data=aggregatable,
-                    weight=weight,
-                    contributor_name=client_name,
-                    contribution_round=self.current_round,
-                )
+                current_round=self.current_round,
+                warning=self.warning,
+                warned_metric_keys=self._warned_metric_keys,
+            ):
+                _release_params(result)
+                return False
 
             # Only accepted clients affect metric coverage, weights, and warning suppression.
             # An accepted client omitting metrics disables round-level metrics aggregation.
@@ -390,10 +413,6 @@ class FedAvg(BaseFedAvg):
                 "weight": weight,
                 "weight_key": "effective_fedavg_metric_weight",
             }
-            for key, type_name in skipped_metrics:
-                if key not in self._warned_metric_keys:
-                    self.warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
-                    self._warned_metric_keys.add(key)
 
         # Store only params_type from the first accepted result (not the full model).
         if self._params_type is None:
@@ -403,12 +422,12 @@ class FedAvg(BaseFedAvg):
         return True
 
     def _all_results_zero_step(self) -> bool:
-        return self._zero_step_count > 0 and self._zero_step_count == self._reply_count
+        return self._zero_weight_count > 0 and self._zero_weight_count == self._reply_count
 
     def _get_aggregated_result(self) -> FLModel:
         """Get the final aggregated result after all clients have responded."""
         if self._all_results_zero_step():
-            self.warning(f"All results reported 0 steps at round {self.current_round}, keeping the global model.")
+            self.warning(f"All replies had zero weight at round {self.current_round}, keeping the global model.")
             self._publish_zero_contribution_stats()
             return _make_unchanged_model_result(self.current_round)
         if self.aggregator:

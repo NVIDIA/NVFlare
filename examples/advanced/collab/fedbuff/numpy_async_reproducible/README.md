@@ -14,23 +14,14 @@ job is always live. No example-specific recipe subclass or scheduler is required
 
 ## Install
 
-Create and activate a virtual environment, then install NVFlare:
+With NVFlare 2.10 or later, run `nvflare examples get collab-numpy-async-reproducible`
+and enter `collab-numpy-async-reproducible/collab/numpy_async_reproducible`.
+In a checkout, enter `examples/advanced/collab/fedbuff/numpy_async_reproducible`.
+
+From the example directory, activate a virtual environment and run the following command.
 
 ```bash
-# Stable installation
-python -m pip install nvflare
-```
-
-Get the example with `nvflare examples get collab-numpy-async-reproducible`,
-then enter `collab-numpy-async-reproducible/collab/numpy_async_reproducible`.
-From a source checkout, install that checkout in editable mode instead, so the
-example and NVFlare revision stay aligned:
-
-```bash
-git clone https://github.com/NVIDIA/NVFlare.git
-cd NVFlare
-python -m pip install -e .
-cd examples/advanced/collab/fedbuff/numpy_async_reproducible
+python -m pip install -r requirements.txt
 ```
 
 The example has no other dependencies; only the optional
@@ -47,6 +38,7 @@ numpy_async_reproducible/
 ├── model.py          # NumPy model operations
 ├── seed_policy.py    # Independent seed streams from the run seed
 ├── pt_seed.py        # Optional PyTorch seed helpers
+├── requirements.txt  # NVFlare
 └── README.md
 ```
 

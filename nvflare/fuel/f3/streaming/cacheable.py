@@ -15,7 +15,13 @@ import threading
 from abc import abstractmethod
 from typing import Any, List, Optional, Tuple
 
-from nvflare.fuel.f3.streaming.download_service import Consumer, Downloadable, DownloadService, ProduceRC
+from nvflare.fuel.f3.streaming.download_service import (
+    Consumer,
+    Downloadable,
+    DownloadService,
+    ProduceRC,
+    download_ref_label,
+)
 from nvflare.fuel.f3.streaming.stream_types import DownloadUnavailableReason
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
@@ -88,7 +94,7 @@ class CacheableObject(Downloadable):
     def set_transaction(self, tx_id, ref_id):
         tx_info = DownloadService.get_transaction_info(tx_id)
         self.num_receivers = tx_info.num_receivers
-        self.logger.info(f"set transaction info: {tx_id=}, {ref_id=} {self.num_receivers=}")
+        self.logger.info(f"set transaction info: {tx_id=}, ref_id={download_ref_label(ref_id)} {self.num_receivers=}")
 
     def downloaded_to_all(self):
         self.logger.info(f"object has been downloaded to all {self.num_receivers} receivers - clear cache")
@@ -254,9 +260,9 @@ class ItemConsumer(Consumer):
 
     def download_failed(self, ref_id, reason: str):
         log = self.logger.debug if isinstance(reason, DownloadUnavailableReason) else self.logger.error
-        log(f"failed to download object with ref {ref_id}: {reason}")
+        log(f"failed to download object with ref {download_ref_label(ref_id)}: {reason}")
         self.error = reason
         self.result = None
 
     def download_completed(self, ref_id: str):
-        self.logger.debug(f"received object with ref {ref_id}")
+        self.logger.debug(f"received object with ref {download_ref_label(ref_id)}")

@@ -165,6 +165,25 @@ class TestInProcessClientAPI(unittest.TestCase):
             assert client_api._round_count == 4
             mock_cleanup.assert_called_once()
 
+    def test_cuda_cleanup_prediction_tracks_sends_without_advancing_count(self):
+        from unittest.mock import patch
+
+        client_api = InProcessClientAPI(self.task_metadata)
+        client_api.configure_memory_management(gc_rounds=0, cuda_empty_cache=True)
+        assert not client_api.should_clear_cuda_cache_on_send()
+        client_api.configure_memory_management(gc_rounds=1, cuda_empty_cache=False)
+        assert not client_api.should_clear_cuda_cache_on_send()
+        client_api.configure_memory_management(gc_rounds=2, cuda_empty_cache=True)
+        with patch("nvflare.fuel.utils.memory_utils.cleanup_memory") as cleanup:
+            assert not client_api.should_clear_cuda_cache_on_send()
+            client_api._maybe_cleanup_memory()
+            cleanup.assert_not_called()
+            assert client_api.should_clear_cuda_cache_on_send()
+            assert client_api.should_clear_cuda_cache_on_send()
+            client_api._maybe_cleanup_memory()
+            cleanup.assert_called_once_with(cuda_empty_cache=True)
+            assert not client_api.should_clear_cuda_cache_on_send()
+
     def test_maybe_cleanup_memory_every_round(self):
         """Test cleanup every round (gc_rounds=1)."""
         from unittest.mock import patch
@@ -304,6 +323,38 @@ class TestInProcessClientAPI(unittest.TestCase):
             self.assertEqual(result.data, {"accuracy": 0.75})
         finally:
             client_api.data_bus.unsubscribe(TOPIC_LOCAL_RESULT, capture)
+
+    def test_diff_omits_unchanged_pytorch_buffer(self):
+        from nvflare.apis.dxo import DataKind, from_shareable
+
+        torch = pytest.importorskip("torch")
+        exchange = self.task_metadata[ConfigKey.TASK_EXCHANGE]
+        exchange[ConfigKey.EXCHANGE_FORMAT] = "pytorch"
+        exchange[ConfigKey.SERVER_EXPECTED_FORMAT] = "pytorch"
+        client_api = InProcessClientAPI(self.task_metadata)
+        client_api.init()
+        sent = []
+
+        def capture(_topic, data, _databus):
+            sent.append(data)
+
+        client_api.data_bus.subscribe([TOPIC_LOCAL_RESULT], capture)
+        try:
+            self._fire_global_model(client_api, {"w": torch.tensor([1.0]), "mask": torch.tensor([True])})
+            received = client_api.receive()
+            module = torch.nn.Module()
+            module.register_parameter("w", torch.nn.Parameter(received.params["w"] + 2))
+            module.register_buffer("mask", received.params["mask"].clone())
+            client_api.send(FLModel(params=module.state_dict()))
+
+            (result,) = sent
+            diff = from_shareable(result)
+            assert diff.data_kind == DataKind.WEIGHT_DIFF
+            assert set(diff.data) == {"w"}
+            torch.testing.assert_close(diff.data["w"], torch.tensor([2.0]))
+        finally:
+            client_api.data_bus.unsubscribe(TOPIC_LOCAL_RESULT, capture)
+            client_api.close()
 
     def test_receive_timeout_does_not_arm_send_under_congestion(self):
         """A missing next-round model should time out cleanly and not permit send()."""

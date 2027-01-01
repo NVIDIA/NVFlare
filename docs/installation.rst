@@ -10,9 +10,9 @@ from the :ref:`fl_introduction` and have reviewed the :ref:`flare_overview` to u
 
 Prerequisites
 =============
-- Python 3.10+ (tested through Python 3.14, including Python 3.13)
+- Python 3.11 through 3.15
 - pip
-- Git
+- Git for installation from source. The PyPI package and example downloader do not require Git.
 
 .. note::
    The server and client versions of nvflare must match, we do not support cross-version compatibility.
@@ -24,6 +24,8 @@ Supported Operating Systems
 
 Installation Methods
 ====================
+
+.. _virtual_environment_setup:
 
 Virtual Environment Setup
 -------------------------
@@ -91,8 +93,7 @@ NVFlare provides several optional dependency groups that you can install based o
 
   .. note::
 
-     ``nvflare[HE]`` currently supports Python 3.10-3.13.
-     On Python 3.14, ``tenseal`` is not available yet, so the HE extra is not installed.
+     ``nvflare[HE]`` installs TenSEAL on Python 3.11 through 3.13.
 
 * **PSI** - Private Set Intersection support:
 
@@ -102,8 +103,7 @@ NVFlare provides several optional dependency groups that you can install based o
 
   .. note::
 
-     ``nvflare[PSI]`` currently supports Python 3.10-3.13.
-     On Python 3.14, ``openmined.psi`` is not available yet, so the PSI extra is not installed.
+     ``nvflare[PSI]`` installs ``openmined.psi`` on Python 3.11 through 3.13.
 
 * **PT** - PyTorch support:
 
@@ -151,16 +151,30 @@ For development, you can install all dependencies (except HE and PSI on macOS):
   # On macOS
   $ pip install nvflare[dev_mac]
 
+.. _install_from_source:
+
 Install from Source
 -------------------
 
-Clone NVFlare repo and install from source (useful for accessing unreleased features or testing custom builds):
+To try the development version from ``main``, activate a fresh virtual
+environment and run the following command. Pip uses Git to create a temporary
+checkout. The development branch can change between installations.
 
-.. code-block:: shell
+.. code-block:: bash
 
-  $ git clone https://github.com/NVIDIA/NVFlare.git
-  $ cd NVFlare
-  $ pip install -e .  # Install in editable mode
+   python -m pip install "git+https://github.com/NVIDIA/NVFlare.git@main"
+
+For the :ref:`Quick Start <quickstart>`, continue with
+``nvflare examples get hello-pt``. The downloader selects the same source
+revision as your installation.
+
+To edit NVFlare itself, use an editable checkout in a separate environment.
+
+.. code-block:: bash
+
+   git clone https://github.com/NVIDIA/NVFlare.git
+   cd NVFlare
+   python -m pip install -e .
 
 You can also install with optional dependencies from source:
 

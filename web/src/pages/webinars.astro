@@ -6,6 +6,24 @@ const base_url = import.meta.env.BASE_URL;
 
 const webinars = [
   {
+    quarter: "Q4 2026",
+    title: "What Federated Training Delivered: Co-Folding and ADMET Results from Apheris Pharma Networks, Apheris",
+    description:
+      "Explore Apheris' federated drug discovery results powered by NVIDIA FLARE: co-folding benchmarks, OpenFold3 training on five pharma companies' private structural data in under ten weeks, and ADMET learning across partners' private measurements. The talk covers comparisons with public baselines, data generation, engineering challenges, and deploying and customizing models with Apheris Foundry.",
+    link: "https://www.youtube.com/watch?v=hvnsL5JPCHE",
+    embed_link: "https://www.youtube-nocookie.com/embed/hvnsL5JPCHE?rel=0",
+    cta: "Watch recording",
+  },
+  {
+    quarter: "Q4 2026",
+    title: "Verify before you trust, Federated Confidential Computing with NVIDIA FLARE",
+    description:
+      "Watch Chester Chen's lightning talk on federated confidential computing with NVIDIA FLARE, part of the Q4 webinar on federated learning in drug discovery.",
+    link: "https://www.youtube.com/watch?v=OeHadPhUKAo",
+    embed_link: "https://www.youtube-nocookie.com/embed/OeHadPhUKAo?rel=0",
+    cta: "Watch recording",
+  },
+  {
     quarter: "Q3 2026",
     title: "From Skills to Scale with AI Agents",
     description:
@@ -100,7 +118,7 @@ const [featured_webinar, ...archived_webinars] = webinars;
         </div>
 
         <div class="mt-10 grid gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,0.7fr)]">
-          <div class="overflow-hidden rounded-3xl bg-black shadow-xl ring-1 ring-black/10">
+          <div class="self-start overflow-hidden rounded-3xl bg-black shadow-xl ring-1 ring-black/10">
             <div class="aspect-video">
               <iframe
                 class="h-full w-full"

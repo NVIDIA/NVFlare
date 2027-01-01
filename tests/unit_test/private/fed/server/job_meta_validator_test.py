@@ -25,8 +25,10 @@ from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.fl_constant import JobConstants
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.app_opt.flower.defs import Constant as FlowerConstant
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.zip_utils import get_all_file_paths, normpath_for_zip, split_path
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
+from nvflare.private.fed.utils.app_authz import AppAuthzService, AuthorizationService
 
 
 def _zip_directory_with_meta(root_dir: str, folder_name: str, meta: str, writer: io.BytesIO):
@@ -59,7 +61,7 @@ def _zip_job_with_meta(folder_name: str, meta: str) -> bytes:
 
 
 def _zip_minimal_job(
-    folder_name: str, meta: dict, server_config: dict, client_config=None, client_extension="json"
+    folder_name: str, meta: dict, server_config: dict, client_config=None, client_extension="json", app_member=None
 ) -> bytes:
     bio = io.BytesIO()
     with ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as z:
@@ -73,6 +75,8 @@ def _zip_minimal_job(
             f"{folder_name}/app/config/config_fed_client.{client_extension}",
             json.dumps(client_config if client_config is not None else {"format_version": 2, "executors": []}),
         )
+        if app_member is not None:
+            z.writestr(f"{folder_name}/app/{app_member}", "")
     return bio.getvalue()
 
 
@@ -318,6 +322,45 @@ class TestJobMetaValidator:
         """
         self._assert_invalid("valid_job", meta)
 
+    @pytest.mark.filterwarnings("ignore:Duplicate name:UserWarning")
+    @pytest.mark.parametrize(
+        "extension, alias, alias_first",
+        [
+            ("json", "app/config/./config_fed_server.json", False),
+            ("json", "app/config/./config_fed_server.json", True),
+            ("json", "app/config//config_fed_server.json", False),
+            ("json", "app/config\\config_fed_server.json", False),
+            ("json", "app/config/config_fed_server.json", False),
+            ("json", "app/config/CONFIG_FED_SERVER.JSON", False),
+            ("json", "APP/config/config_fed_server.json", False),
+            ("json.default", "app/config/CONFIG_FED_SERVER.JSON", False),
+            ("json.default", "app/CONFIG/nested/config_fed_server.json", False),
+            ("json.default", "app/CONFIG/nested/config_fed_server.json", True),
+            ("json.default", "APP/config/nested/config_fed_server.json", False),
+            ("json.default", "APP/config/nested/config_fed_server.json", True),
+        ],
+    )
+    def test_rejects_server_config_alias(self, tmp_path, extension, alias, alias_first):
+        archive = tmp_path / "job.zip"
+        members = [
+            ("app/config/", ""),
+            ("app/config/config_fed_client.json", "{}"),
+            (f"app/config/config_fed_server.{extension}", "{}"),
+            (alias, json.dumps({"flower_app_path": "local/app"})),
+        ]
+        if alias_first:
+            members.reverse()
+        with ZipFile(archive, "w") as z:
+            z.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["server", "site-1"]}}))
+            for name, content in members:
+                z.writestr(f"job/{name}", content)
+
+        valid, error, meta = self.validator.validate("job", str(archive))
+
+        assert not valid
+        assert "zip entry" in error
+        assert meta == {}
+
     def test_flower_predeployed_flag_is_derived_from_server_config(self):
         job_name = "flower_job"
         data = _zip_minimal_job(
@@ -365,6 +408,123 @@ class TestJobMetaValidator:
         assert valid
         assert error == ""
         assert FlowerConstant.FLOWER_PREDEPLOYED not in meta
+
+    @pytest.mark.parametrize(
+        "ordinary, flower, predeployed",
+        [
+            ("config_fed_server.json.default", "ordinary-subdir/config_fed_server.json", True),
+            ("nested/config_fed_server.json", "config_fed_server.json.default", False),
+            ("z/config_fed_server.json", "a/deep/config_fed_server.json", True),
+            ("config_fed_server.json", "a/config_fed_server.json", False),
+            ("config_fed_server.json.default", "a/config_fed_server.json.default", False),
+            ("config_fed_server.json.default", "config_fed_server.yaml", False),
+        ],
+    )
+    def test_flower_classification_matches_runtime(self, tmp_path, monkeypatch, ordinary, flower, predeployed):
+        server = JobConstants.SERVER_JOB_CONFIG
+        staged = {"workflows": [{"args": {"flower_app_path": "local/custom/preapproved/app"}}]}
+        data = io.BytesIO()
+        with ZipFile(data, "w") as archive:
+            archive.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["@ALL"]}}))
+            archive.writestr("job/app/config/", "")
+            archive.writestr("job/app/config/config_fed_client.json", "{}")
+            configs = {f"{server}.default": {}, ordinary: {}, flower: staged}
+            for path, config in configs.items():
+                archive.writestr(f"job/app/config/{path}", json.dumps(config))
+            archive.extractall(tmp_path)
+
+        runtime = ConfigService.load_config_dict(str(tmp_path / "job/app/config" / server))
+        assert runtime == (staged if predeployed else {})
+        valid, error, meta = self.validator.validate("job", data.getvalue())
+        assert valid, error
+        assert meta.get(FlowerConstant.FLOWER_PREDEPLOYED, False) is predeployed
+
+        monkeypatch.setattr(AuthorizationService, "authorize", lambda ctx: (ctx.right != "server-predeployed-flwr", ""))
+        authorized, _ = AppAuthzService.authorize_app_info({}, "lead", "org", "lead", job_meta=meta)
+        assert authorized is not predeployed
+
+    @pytest.mark.parametrize(
+        "app_member, expected",
+        [
+            ("custom/", True),
+            ("custom/resources/labels.txt", True),
+            ("CUSTOM/resources/labels.txt", True),
+            ("custom_resources/labels.txt", False),
+        ],
+    )
+    def test_derives_byoc_from_app_archive_members(self, app_member, expected):
+        job_name = "archive_job"
+        data = _zip_minimal_job(
+            job_name,
+            {"name": job_name, "deploy_map": {"app": ["@ALL"]}, "min_clients": 1},
+            {"format_version": 2, "workflows": []},
+            app_member=app_member,
+        )
+
+        valid, error, meta = self.validator.validate(job_name, data)
+
+        assert valid, error
+        assert (AppValidationKey.BYOC in meta) is expected
+
+    @pytest.mark.parametrize(
+        "launcher_spec",
+        [
+            {"default": {"docker": {"image": "repo/img:v1"}}},
+            {"site-1": {"docker": {"entrypoint": "/bin/sh"}}},
+            {"site-1": {"k8s": {"python_path": "/usr/bin/python"}}},
+            {"site-1": {"slurm": {"additional_node_command": "python setup.py"}}},
+        ],
+    )
+    def test_launcher_content_is_derived_as_byoc(self, launcher_spec):
+        job_name = "launcher_job"
+        data = _zip_minimal_job(
+            folder_name=job_name,
+            meta={
+                "deploy_map": {"app": ["server", "site-1"]},
+                JobMetaKey.JOB_LAUNCHER_SPEC.value: launcher_spec,
+            },
+            server_config={"format_version": 2, "workflows": []},
+        )
+
+        valid, error, meta = self.validator.validate(job_name, data)
+
+        assert valid
+        assert error == ""
+        assert meta[AppValidationKey.BYOC] is True
+
+    def test_resource_only_launcher_options_are_not_derived_as_byoc(self):
+        job_name = "resource_job"
+        data = _zip_minimal_job(
+            folder_name=job_name,
+            meta={
+                "deploy_map": {"app": ["server", "site-1"]},
+                JobMetaKey.JOB_LAUNCHER_SPEC.value: {"site-1": {"docker": {"shm_size": "8g"}}},
+            },
+            server_config={"format_version": 2, "workflows": []},
+        )
+
+        valid, error, meta = self.validator.validate(job_name, data)
+
+        assert valid
+        assert error == ""
+        assert AppValidationKey.BYOC not in meta
+
+    def test_null_launcher_image_is_not_derived_as_byoc(self):
+        job_name = "study_job"
+        data = _zip_minimal_job(
+            folder_name=job_name,
+            meta={
+                "deploy_map": {"app": ["server", "site-1"]},
+                JobMetaKey.JOB_LAUNCHER_SPEC.value: {"site-1": {"docker": {"image": None}}},
+            },
+            server_config={"format_version": 2, "workflows": []},
+        )
+
+        valid, error, meta = self.validator.validate(job_name, data)
+
+        assert valid
+        assert error == ""
+        assert AppValidationKey.BYOC not in meta
 
     def test_ignores_user_byoc_true_without_custom_folder(self):
         meta = """

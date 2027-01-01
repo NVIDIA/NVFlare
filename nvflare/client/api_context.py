@@ -20,6 +20,7 @@ from typing import Optional
 from nvflare.client.cell.bootstrap import (
     BOOTSTRAP_FILE_ENV_VAR,
     CELL_API_TYPE,
+    TASK_API_TYPE,
     get_bootstrap_client_api_type,
     read_bootstrap_config,
 )
@@ -37,6 +38,7 @@ class ClientAPIType(Enum):
     IN_PROCESS_API = "IN_PROCESS_API"
     # Trainer-side Cell engine selected by external_process or attach bootstrap.
     CELL_API = CELL_API_TYPE
+    TASK_API = TASK_API_TYPE
 
 
 class APIContext:
@@ -61,6 +63,15 @@ class APIContext:
 
     def _resolve_api_type(self) -> ClientAPIType:
         """Resolve the API engine from a typed bootstrap or the in-process environment."""
+        env_api_type_name = os.environ.get(CLIENT_API_TYPE_KEY)
+        if env_api_type_name == TASK_API_TYPE:
+            # A worker-owned assignment takes precedence over any app-supplied profile.
+            path = os.environ.get(BOOTSTRAP_FILE_ENV_VAR)
+            if not path or get_bootstrap_client_api_type(read_bootstrap_config(path), path) != TASK_API_TYPE:
+                raise ValueError("external task Client API requires the worker's task bootstrap")
+            self._typed_bootstrap_file = path
+            return ClientAPIType.TASK_API
+
         typed_api_type = None
         typed_config_path = None
         if self._explicit_config_file:
@@ -83,7 +94,6 @@ class APIContext:
                     raise ValueError(f"Client API bootstrap {bootstrap_path} is missing its typed envelope")
                 typed_config_path = bootstrap_path
 
-        env_api_type_name = os.environ.get(CLIENT_API_TYPE_KEY)
         if typed_api_type is not None:
             if env_api_type_name is not None and env_api_type_name != typed_api_type:
                 raise ValueError(
@@ -103,6 +113,10 @@ class APIContext:
             if not isinstance(api, InProcessClientAPI):
                 raise RuntimeError(f"api {api} is not a valid InProcessClientAPI")
             return api
+        elif api_type == ClientAPIType.TASK_API:
+            from nvflare.client.task_api import ExternalTaskClientAPI
+
+            return ExternalTaskClientAPI(self._typed_bootstrap_file)
         elif api_type == ClientAPIType.CELL_API:
             # Keep cellnet/payload imports out of the other Client API modes.
             from nvflare.client.cell.api import CellClientAPI

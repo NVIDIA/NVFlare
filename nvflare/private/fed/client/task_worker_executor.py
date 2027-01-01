@@ -68,13 +68,17 @@ class TaskWorkerExecutor(Executor):
         worker_timeout=None,
         result_wait_timeout=None,
         enable_task_result_disk_offload=False,
+        enable_task_input_disk_offload=False,
     ):
         super().__init__()
         if not isinstance(policy, TaskExecutionPolicy):
             raise TypeError("task adapter requires trusted site policy")
         if not isinstance(enable_task_result_disk_offload, bool):
             raise TypeError("enable_task_result_disk_offload must be bool")
+        if not isinstance(enable_task_input_disk_offload, bool):
+            raise TypeError("enable_task_input_disk_offload must be bool")
         self.enable_task_result_disk_offload = enable_task_result_disk_offload
+        self.enable_task_input_disk_offload = enable_task_input_disk_offload
         self.executor_spec = copy.deepcopy(executor)
         self.component_specs = copy.deepcopy(components)
         self.policy = policy
@@ -300,6 +304,7 @@ class TaskWorkerExecutor(Executor):
                 self.component_specs,
                 max_payload_bytes=self.policy.max_payload_bytes,
                 cell_session=session.bootstrap_fields(),
+                enable_task_input_disk_offload=self.enable_task_input_disk_offload,
             )
             outcome = self.supervisor.run(
                 bootstrap=bootstrap,

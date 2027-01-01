@@ -140,10 +140,14 @@ print("xgboost.federated import succeeded")
 PY
 }
 
-install_dashboard_browser() {
+install_dashboard_test_dependencies() {
     echo "Installing Playwright Chromium for the Dashboard browser tests..."
     "${PYTHON_BIN[@]}" -m pip install "playwright==${PLAYWRIGHT_VERSION}" || return $?
-    "${PYTHON_BIN[@]}" -m playwright install --with-deps chromium
+    "${PYTHON_BIN[@]}" -m playwright install --with-deps chromium || return $?
+    if [[ -n "${JENKINS_URL:-}" ]] && ! command -v zip >/dev/null 2>&1; then
+        # Chromium dependency setup already refreshed the APT index.
+        apt-get install --yes --no-install-recommends --no-remove zip
+    fi
 }
 
 run_flower_runtime_tests() {
@@ -156,6 +160,13 @@ run_flower_runtime_tests() {
     "${PYTHON_BIN[@]}" -m pip install "${FLOWER_REQUIREMENT}" || return $?
     NVFLARE_REQUIRE_FLOWER_RUNTIME=1 "${PYTHON_BIN[@]}" -m pytest "${PYTEST_ARGS[@]}" \
         --junitxml=./flower_runtime_test.xml fast/flower_runtime_test.py
+}
+
+install_monai_test_dependencies() {
+    # MONAI uses TorchScript APIs removed from newer PyTorch releases.
+    # Keep torch and torchvision paired; use the release's supported CI stack.
+    "${PYTHON_BIN[@]}" -m pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu || return $?
+    "${PYTHON_BIN[@]}" -m pip install monai==1.6.2 || return $?
 }
 
 run_system_test() {
@@ -185,15 +196,58 @@ run_tensorflow_test() {
     return $status
 }
 
+install_cvm_policy_test_dependencies() {
+    # Fast integration collects the engine-backed CVM suite by directory.
+    # Keep its compiler out of the unit/premerge dependency set.
+    export CVM_POLICY_EVAL_REQUIRED=1
+    if [[ -n "${CVM_POLICY_EVAL:-}" ]]; then
+        if [[ "${CVM_POLICY_EVAL}" != /* ]]; then
+            export CVM_POLICY_EVAL="${1:-$PWD}/${CVM_POLICY_EVAL}"
+        fi
+        if [[ ! -f "${CVM_POLICY_EVAL}" || ! -x "${CVM_POLICY_EVAL}" ]]; then
+            echo "ERROR: CVM_POLICY_EVAL must name an executable file" >&2
+            return 1
+        fi
+        return 0
+    fi
+    export PATH="${CARGO_HOME:-${HOME}/.cargo}/bin:${PATH}"
+    if command -v rustup >/dev/null 2>&1; then
+        if ! rustup run 1.100.1 cargo --version >/dev/null 2>&1; then
+            rustup toolchain install 1.100.1 --profile minimal || return $?
+        fi
+    else
+        local installer
+        installer=$(mktemp) || return $?
+        if ! curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "${installer}"; then
+            rm -f "${installer}"
+            return 1
+        fi
+        if ! sh "${installer}" -y --profile minimal --default-toolchain 1.100.1 --no-modify-path; then
+            rm -f "${installer}"
+            return 1
+        fi
+        rm -f "${installer}"
+    fi
+    export RUSTUP_TOOLCHAIN=1.100.1
+}
+
 run_pytest_mode() {
     local test_mode=$1
-    local status
+    local status policy_setup_status
     case $test_mode in
         fast)
-            install_dashboard_browser
+            policy_setup_status=0
+            install_cvm_policy_test_dependencies "${REPO_ROOT}" || policy_setup_status=$?
+            # The FedCE compatibility suite runs the shipped MONAI training script on synthetic data.
+            install_monai_test_dependencies || return $?
+            install_dashboard_test_dependencies
             status=$?
             run_pytest fast || status=$?
             run_flower_runtime_tests || status=$?
+            if [[ $policy_setup_status -ne 0 ]]; then
+                echo "ERROR: CVM policy evaluator setup failed (exit $policy_setup_status)" >&2
+                return "$policy_setup_status"
+            fi
             return $status
             ;;
         slow)
@@ -206,7 +260,11 @@ run_pytest_mode() {
         tensorflow)
             run_tensorflow_test
             ;;
-        numpy|pytorch|auth|cifar|stats|xgboost|client_api|client_api_qa)
+        stats)
+            install_monai_test_dependencies || return $?
+            run_system_test "$test_mode"
+            ;;
+        numpy|pytorch|auth|cifar|xgboost|client_api|client_api_qa)
             run_system_test "$test_mode"
             ;;
         *)

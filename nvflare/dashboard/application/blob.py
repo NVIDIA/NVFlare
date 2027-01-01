@@ -14,12 +14,12 @@
 
 import io
 import json
-import os
 import re
-import subprocess
 import tempfile
+from pathlib import Path
 
 from nvflare.dashboard.config import PropertyManager
+from nvflare.fuel.utils.optional_dependencies import DASHBOARD_OPTIONAL_MODULES, optional_dependency_import
 from nvflare.lighter.constants import PropKey
 from nvflare.lighter.entity import Project as ProvProject
 from nvflare.lighter.impl.aws import AWSBuilder
@@ -30,10 +30,22 @@ from nvflare.lighter.impl.static_file import StaticFileBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provisioner import Provisioner
 
+from .capacity import load_client_capacity
 from .cert import deserialize_ca_key
 from .models import Client, Project, User
 from .store import Store, inc_dl
-from .validation import CLIENT_NAMES, SERVER_NAMES, USER_NAMES, DashboardError, validate_names
+from .validation import (
+    CLIENT_NAMES,
+    SERVER_NAMES,
+    USER_NAMES,
+    DashboardError,
+    load_provisioning_properties,
+    validate_names,
+)
+
+with optional_dependency_import("NVFlare Dashboard", "dashboard", DASHBOARD_OPTIONAL_MODULES):
+    from pyzipper import WZ_AES, ZIP_DEFLATED, AESZipFile
+    from pyzipper.zipfile_aes import WZ_AES_V2
 
 
 class DummyLogger:
@@ -75,15 +87,18 @@ def _get_provisioner(prop_mgr: PropertyManager, root_dir: str, scheme, docker_im
     return Provisioner(root_dir, builders, packager)
 
 
+def get_download_pin(body):
+    return body.get("pin") if isinstance(body, dict) else None
+
+
 def gen_server_blob(key):
     return _gen_kit(key)
 
 
 def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
-    # validate download_key
-    allowed_pattern = r"^[A-Za-z0-9]+$"
-    if not re.match(allowed_pattern, download_key):
-        raise RuntimeError(f"ERROR: detected unsafe download key: {download_key}")
+    if not isinstance(download_key, str) or not re.fullmatch(r"[A-Za-z0-9]{32,128}", download_key):
+        message = "The startup kit PIN must contain 32 to 128 ASCII letters or digits."
+        raise DashboardError(message, status_code=400, errors={"pin": message})
 
     # Check legacy records before reading keys or creating provisioning files.
     project = Project.query.first()
@@ -94,6 +109,7 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             "The project administrator must finish project setup and freeze the project before download.",
             status_code=409,
         )
+    validate_names({"short_name": project.short_name}, {"short_name": "project_short_name"})
     prop_mgr = PropertyManager()
 
     u = Store.get_user(1)
@@ -101,16 +117,15 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
     fl_port = prop_mgr.get_server_prop(PropKey.FED_LEARN_PORT, 8002)
     admin_port = prop_mgr.get_server_prop(PropKey.ADMIN_PORT, fl_port)
     with tempfile.TemporaryDirectory() as tmp_dir:
-        project = Project.query.first()
         scheme = project.scheme if hasattr(project, "scheme") else "grpc"
         docker_image = project.app_location.split(" ")[-1] if project.app_location else "nvflare/nvflare"
         provisioner = _get_provisioner(prop_mgr, tmp_dir, scheme, docker_image)
 
         # the root key is protected by password
         root_pri_key = deserialize_ca_key(project.root_key)
-        proj_props = {PropKey.API_VERSION: 3}
-        if project.project_props:
-            proj_props.update(json.loads(project.project_props))
+        proj_props = load_provisioning_properties("project_props", project.project_props)
+        proj_props.update(prop_mgr.get_project_props())
+        proj_props[PropKey.API_VERSION] = 3
 
         prov_project = ProvProject(
             project.short_name,
@@ -129,8 +144,7 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             PropKey.ADMIN_PORT: admin_port,
             PropKey.DEFAULT_HOST: server_name,
         }
-        if project.server_props:
-            server_props.update(json.loads(project.server_props))
+        server_props.update(load_provisioning_properties("server_props", project.server_props))
 
         extra = prop_mgr.get_server_props()
         if extra:
@@ -148,11 +162,15 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
 
         ctx = provisioner.provision(prov_project, logger=DummyLogger())
         result_dir = ctx.get_result_location()
-        ent_dir = os.path.join(result_dir, target.name)
-        subprocess.run(["zip", "-rq", "-P", download_key, "tmp.zip", "."], cwd=ent_dir)
+        kit_dir = Path(result_dir) / target.name if result_dir else None
+        if kit_dir is None or not kit_dir.is_dir():
+            raise RuntimeError("Provisioning did not create the startup kit directory")
         fileobj = io.BytesIO()
-        with open(os.path.join(ent_dir, "tmp.zip"), "rb") as fo:
-            fileobj.write(fo.read())
+        with AESZipFile(fileobj, "w", compression=ZIP_DEFLATED) as archive:
+            archive.setpassword(download_key.encode("ascii"))
+            archive.setencryption(WZ_AES, nbits=256, force_wz_aes_version=WZ_AES_V2)
+            for entry in kit_dir.rglob("*"):
+                archive.write(entry, arcname=entry.relative_to(kit_dir).as_posix())
         fileobj.seek(0)
     return fileobj, f"{target.name}.zip"
 
@@ -170,8 +188,9 @@ def _prepare_client(prop_mgr: PropertyManager, prov_project: ProvProject, client
     # them in kits; additional properties must come from operator configuration.
     props = {}
 
-    if client.capacity:
-        props[PropKey.CAPACITY] = json.loads(client.capacity)
+    capacity = load_client_capacity(client.capacity)
+    if capacity:
+        props[PropKey.CAPACITY] = capacity
 
     extra = prop_mgr.get_client_props()
     if extra:

@@ -20,7 +20,10 @@ from typing import List, Optional
 import numpy as np
 
 from nvflare.app_common.abstract.fl_model import FLModel
-from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
+from nvflare.app_common.aggregators.weighted_aggregation_helper import (
+    AggregationValidationError,
+    WeightedAggregationHelper,
+)
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.np.constants import NPConstants
@@ -46,7 +49,7 @@ class FedAvgLR(BaseFedAvg):
         model_dir: str = "models",
         model_name: str = "weights.npy",
         n_features: int = 13,
-        aggregator: WeightedAggregationHelper = WeightedAggregationHelper(),
+        aggregator: Optional[WeightedAggregationHelper] = None,
         persistor: Optional[NPModelPersistor] = None,
         *args,
         **kwargs,
@@ -75,7 +78,7 @@ class FedAvgLR(BaseFedAvg):
         self.model_dir = model_dir
         self.model_name = model_name
         self.n_features = n_features
-        self.aggregator = aggregator
+        self.aggregator = aggregator if aggregator is not None else WeightedAggregationHelper()
         self._default_persistor = LRModelPersistor(
             model_dir=self.model_dir, model_name=self.model_name, n_features=self.n_features
         )
@@ -102,6 +105,7 @@ class FedAvgLR(BaseFedAvg):
 
         self.info("Server side model loader: {}".format(model))
 
+        has_update = False
         for self.current_round in range(self.start_round, self.start_round + self.num_rounds):
             self.info(f"Round {self.current_round} started.")
 
@@ -139,11 +143,14 @@ class FedAvgLR(BaseFedAvg):
             # weights = weights + updates, where
             # updates = -damping_factor * Hessian^{-1} . Gradient
             self.update_model(model, aggregate_results)
+            has_update = has_update or not _keeps_model(aggregate_results)
 
             # Save global model.
             self.save_model(model)
             self.event(AppEventType.ROUND_DONE)
 
+        if has_update:
+            self.evaluate_final_global_model(model, clients)
         self.info("Finished FedAvg.")
 
     def newton_raphson_aggregator_fn(self, results: List[FLModel]):
@@ -168,13 +175,17 @@ class FedAvgLR(BaseFedAvg):
 
         # On client side the `NUM_STEPS_CURRENT_ROUND` key
         # is used to track the number of samples for each client.
-        for curr_result in results:
-            self.aggregator.add(
-                data=curr_result.params,
-                weight=_get_num_steps_weight(curr_result),
-                contributor_name=_get_client_name(curr_result),
-                contribution_round=curr_result.current_round,
-            )
+        try:
+            for curr_result in results:
+                self.aggregator.add(
+                    data=curr_result.params,
+                    weight=_get_num_steps_weight(curr_result),
+                    contributor_name=_get_client_name(curr_result),
+                    contribution_round=curr_result.current_round,
+                )
+        except AggregationValidationError:
+            self.aggregator.reset_stats()
+            raise
 
         aggregated_dict = self.aggregator.get_result()
         # self.info("aggregated result: {}".format(aggregated_dict))

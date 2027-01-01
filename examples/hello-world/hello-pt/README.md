@@ -2,46 +2,28 @@
 
 This quickstart trains a small image classifier with federated averaging (FedAvg). Two simulated clients train on
 independently generated local datasets for three rounds, and then evaluate the persisted final global model on
-separate evaluation data. The zero-argument path is deterministic, runs on CPU, downloads no dataset, and requires no
+separate evaluation data. The default run is deterministic, runs on CPU, downloads no dataset, and requires no
 tracking service.
 
 ## Install
 
-Create and activate a virtual environment. If you downloaded this directory
-with `nvflare examples get hello-pt` using a released package, add its `PT` extra:
-
-```bash
-# Stable installation
-python -m pip install "nvflare[PT]"
-```
-
-For a local wheel installation, install the same wheel with `[PT]` appended to
-its filename; see the [installation guide](https://nvflare.readthedocs.io/en/main/installation.html#building-wheels).
-
-If you are working from a source checkout instead,
-install that checkout in editable mode so the example and NVFlare revision
-stay aligned:
-
-```bash
-git clone https://github.com/NVIDIA/NVFlare.git
-cd NVFlare
-python -m pip install -e ".[PT]"
-cd examples/hello-world/hello-pt
-```
-
-Install the remaining example dependencies from the example directory:
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-For other installation options, see the [NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html).
+Start in this directory with a [virtual environment](https://nvflare.readthedocs.io/en/main/installation.html#virtual-environment-setup)
+active. In a checkout, this directory is `examples/hello-world/hello-pt`.
+If you need the example, run `nvflare examples get hello-pt` with NVFlare 2.10 or later and enter `hello-pt`.
 
 ## Run the default quickstart
 
 ```bash
-python job.py
+python -m pip install -r requirements.txt
+python job.py --log_config progress
 ```
+
+After three rounds, look for **Completed** and the **Model evaluation** table.
+In a sample run, accuracy started at 1% and the final global model scored 75% on site-1 and 77% on site-2.
+Your results may vary. The **Models** directory contains `FL_global_model.pt`.
+
+The requirements file installs NVFlare and PyTorch. Pip keeps a compatible installation.
+The `progress` setting shows round metrics and result paths. Use `python job.py` for the default application logs.
 
 The default run uses:
 
@@ -72,6 +54,11 @@ persisted model after the last aggregation, use the `SRV_FL_global_model.pt` res
 `cross_val_results.json`. A `best` model can also appear because training-round metrics score the global model received
 at the start of a round; the final aggregate is produced after the last such score. The final model can therefore
 outperform both the last reported training-round accuracy and the model selected earlier as `best` in this short run.
+With `--num_rounds 1`, training can save `FL_global_model.pt` without creating
+`best_FL_global_model.pt`: the first round evaluates the initial model, which the best-model selector skips.
+The post-training evaluation still scores the final aggregate, but does not automatically promote it to the
+training-time best checkpoint.
+
 The automated acceptance test requires initial global-model accuracy at or below 20%,
 at least 60% final accuracy on both sites, and at least a 40 percentage-point improvement over the initial global model.
 These thresholds are calibrated to the fixed model and data seeds with the three-round default. They verify that this
@@ -305,8 +292,8 @@ nvflare examples get hello-pt-environments
 cd hello-pt-environments/advanced/hello-pt-environments
 ```
 
-Keep using the same revision-matched NVFlare installation and `PT` extra from
-the beginner example. Then follow that directory's README to run the same
+Keep using the same NVFlare and PyTorch environment as the beginner example.
+Then follow that directory's README to run the same
 learning application in a local POC or an already-running production
 deployment. It also covers experiment tracking, full cross-site evaluation,
 external-process execution, and memory tuning.

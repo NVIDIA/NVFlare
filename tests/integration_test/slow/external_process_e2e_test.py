@@ -688,7 +688,15 @@ _METRICS_CLIENT_JSON = textwrap.dedent(
       ],
       "task_data_filters": [],
       "task_result_filters": [],
-      "components": []
+      "components": [
+        {
+          "id": "event_to_fed",
+          "path": "nvflare.app_common.widgets.convert_to_fed_event.ConvertToFedEvent",
+          "args": {
+            "events_to_convert": ["analytix_log_stats"]
+          }
+        }
+      ]
     }
     """
 )

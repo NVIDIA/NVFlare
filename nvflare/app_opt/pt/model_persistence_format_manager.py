@@ -14,6 +14,7 @@
 
 from collections import OrderedDict
 
+import numpy as np
 import torch
 
 from nvflare.apis.dxo import MetaKey
@@ -25,6 +26,20 @@ from nvflare.app_common.abstract.model import (
 )
 from nvflare.app_common.app_constant import ModelFormat
 from nvflare.app_opt.pt.utils import inspect_model_params
+
+
+def _checkpoint_metadata(value):
+    """Copy nested metadata for weights-only loading, leaving tensors and live values intact."""
+    # NumPy's tolist() also turns zero-dimensional arrays into native scalars.
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {_checkpoint_metadata(k): _checkpoint_metadata(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_checkpoint_metadata(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_checkpoint_metadata(v) for v in value)
+    return value
 
 
 class PTModelPersistenceFormatManager(object):
@@ -39,9 +54,9 @@ class PTModelPersistenceFormatManager(object):
         Args:
             data (dict): either the dictionary mapping variables to values or a dict of dict.
             default_train_conf (dict, optional): configuration for train. Defaults to None.
-            allow_numpy_conversion (bool): If set to True, enables conversion between PyTorch tensors and NumPy arrays.
-                PyTorch tensors will be converted to NumPy arrays during 'load_model',
-                and NumPy arrays will be converted to PyTorch tensors during 'save_model'. Defaults to True.
+            allow_numpy_conversion (bool): If True, converts PyTorch tensors to NumPy arrays during
+                'load_model'. Defaults to True. Ordinary NumPy weights are always converted to tensors
+                when saving, independently of this load policy. Filter-processed weights remain unchanged.
 
         Raises:
             TypeError: when data is not a dictionary
@@ -92,15 +107,13 @@ class PTModelPersistenceFormatManager(object):
                 continue
 
             is_processed = processed_vars.get(k, False)
-            if not is_processed and self._allow_numpy_conversion:
-                # convert to numpy
-                # BFloat16 is not supported by numpy, convert to float32 first
-                if v.dtype == torch.bfloat16:
-                    weights[k] = v.cpu().to(torch.float32).numpy()
-                else:
-                    weights[k] = v.cpu().numpy()
-            else:
-                weights[k] = v
+            if not is_processed and isinstance(v, torch.Tensor):
+                # Downloaded updates are CPU tensors, even when the checkpoint was loaded on a GPU.
+                v = v.cpu()
+                if self._allow_numpy_conversion:
+                    # NumPy does not support bfloat16.
+                    v = v.float().numpy() if v.dtype == torch.bfloat16 else v.numpy()
+            weights[k] = v
 
         return make_model_learnable(weights, self.meta)
 
@@ -109,8 +122,8 @@ class PTModelPersistenceFormatManager(object):
         weights_dict = OrderedDict()
         for k, v in self.var_dict.items():
             is_processed = processed_vars.get(k, False)
-            if not is_processed and self._allow_numpy_conversion:
-                # convert back to tensor
+            if not is_processed and (self._allow_numpy_conversion or isinstance(v, (np.ndarray, np.generic))):
+                # Native checkpoints store ordinary NumPy weights as tensors for weights-only loading.
                 weights_dict[k] = torch.as_tensor(v)
             else:
                 weights_dict[k] = v
@@ -119,7 +132,7 @@ class PTModelPersistenceFormatManager(object):
         persistence_dict = OrderedDict()
         persistence_dict[self.PERSISTENCE_KEY_MODEL] = weights_dict
         if self.meta:
-            persistence_dict[self.PERSISTENCE_KEY_META_PROPS] = self.meta
+            persistence_dict[self.PERSISTENCE_KEY_META_PROPS] = _checkpoint_metadata(self.meta)
         if self.train_conf:
             persistence_dict[self.PERSISTENCE_KEY_TRAIN_CONF] = self.train_conf
         if self.other_props:

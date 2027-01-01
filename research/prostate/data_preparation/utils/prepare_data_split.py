@@ -31,9 +31,9 @@ parser.add_argument(
 )
 parser.add_argument("--data_dir", type=str, help="Path to data folder")
 parser.add_argument("--site_name", type=str, help="Path to particular set")
-parser.add_argument("--train", type=float, default=0.5, help="Portion of training set, default 50%")
-parser.add_argument("--valid", type=float, default=0.25, help="Portion of validation set, default 25%")
-parser.add_argument("--test", type=float, default=0.25, help="Portion of testing set, default 25%")
+parser.add_argument("--train", type=float, default=0.5, help="Portion of training set, default 50%%")
+parser.add_argument("--valid", type=float, default=0.25, help="Portion of validation set, default 25%%")
+parser.add_argument("--test", type=float, default=0.25, help="Portion of testing set, default 25%%")
 parser.add_argument("--out_path", type=str, help="Path to datalist json file")
 
 

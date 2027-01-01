@@ -154,6 +154,7 @@ class FLContextKey:
     WORKSPACE_OBJECT = ReservedKey.WORKSPACE_OBJECT
     SECURE_MODE = ReservedKey.SECURE_MODE
     SIMULATE_MODE = ReservedKey.SIMULATE_MODE
+    FAILED_SIMULATOR_CLIENTS = "__failed_simulator_clients__"
     JOB_INFO = ReservedKey.JOB_INFO
     JOB_META = ReservedKey.JOB_META
     CURRENT_JOB_ID = ReservedKey.CURRENT_JOB_ID
@@ -401,6 +402,7 @@ class RunProcessKey:
     PARTICIPANTS = "_participants"
     PROCESS_FINISHED = "_process_finished"
     PROCESS_EXITED = "_process_exited"
+    COMPLETION_OBSERVED_AT = "_completion_observed_at"
     ABORT_REQUESTED = "_abort_requested"
     STARTUP_FAILED = "_startup_failed"
     PROCESS_EXE_ERROR = "_process_exe_error"
@@ -506,6 +508,20 @@ class SecureTrainConst:
     PRIVATE_KEY = "ssl_private_key"
 
 
+class FLModelConst:
+    PARAMS_TYPE = "params_type"
+    PARAMS = "params"
+    OPTIMIZER_PARAMS = "optimizer_params"
+    METRICS = "metrics"
+    CURRENT_ROUND = "current_round"
+    START_ROUND = "start_round"
+    TOTAL_ROUNDS = "total_rounds"
+    META = "meta"
+    PARAMS_TYPE_FULL = "FULL"
+    PARAMS_TYPE_DIFF = "DIFF"
+    DATA_FIELDS = (PARAMS_TYPE, PARAMS, METRICS, OPTIMIZER_PARAMS, START_ROUND, CURRENT_ROUND, TOTAL_ROUNDS, META)
+
+
 class FLMetaKey:
     NUM_STEPS_CURRENT_ROUND = "NUM_STEPS_CURRENT_ROUND"
     PROCESSED_ALGORITHM = "PROCESSED_ALGORITHM"
@@ -596,7 +612,7 @@ class ConfigVarName:
     # server: require prior positive job observation before reporting "missing job on client" as dead-job
     SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT = "sync_client_jobs_require_previous_report"
 
-    # server: max time to wait for client terminal outcomes after the server process exits
+    # server: seconds to allow client cleanup after a successful server job before heartbeat cancellation
     CLIENT_OUTCOME_WAIT_TIMEOUT = "client_outcome_wait_timeout"
 
     # server: validity in days of the per-job certificates issued at job deploy

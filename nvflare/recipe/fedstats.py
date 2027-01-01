@@ -15,6 +15,7 @@
 from typing import Any, Dict, List
 
 from nvflare.app_common.abstract.statistics_spec import Statistics
+from nvflare.app_common.app_constant import StatisticsConstants
 from nvflare.fuel.utils.secret_utils import warn_on_potential_secrets, warn_on_unsupported_secret_refs
 from nvflare.job_config.stats_job import StatsJob
 from nvflare.recipe.spec import Recipe
@@ -45,13 +46,16 @@ class FedStatsRecipe(Recipe):
         statistic_configs (Dict[str, Any]): Configuration dictionary specifying
             which statistics to compute and their parameters. The structure
             depends on the specific statistics generator being used.
-        stats_generator (Statistics): An instance of a Statistics class that
-            implements the actual statistics computation logic. This object
-            must implement the Statistics interface.
+        stats_generator (Statistics): Create an instance of your Statistics
+            subclass, for example ``MyStatsGenerator()``. Passing the class,
+            its import path or a configuration dictionary raises TypeError
+            during recipe construction.
         min_count (int): The minimum number of samples required to compute a statistic.
         min_noise_level (float): The minimum noise level for the statistics.
         max_noise_level (float): The maximum noise level for the statistics.
         max_bins_percent (float): The maximum percentage of bins for the statistics.
+        precision (int): Nonnegative number of decimal places for site and global results.
+            Defaults to 4. Histogram edges retain extra digits when needed to keep bins distinct.
 
     Example:
         >>> from nvflare.recipe.fedstats import FedStatsRecipe
@@ -61,7 +65,7 @@ class FedStatsRecipe(Recipe):
         ...     "count": {},
         ...     "sum": {},
         ...     "mean": {},
-        ...     "std": {}
+        ...     "stddev": {}
         ... }
         >>>
         >>> recipe = FedStatsRecipe(
@@ -69,7 +73,8 @@ class FedStatsRecipe(Recipe):
         ...     stats_output_path="path/to/output",
         ...     sites=["site1", "site2", "site3"],
         ...     statistic_configs=config,
-        ...     stats_generator=MyStatsGenerator()
+        ...     stats_generator=MyStatsGenerator(),
+        ...     precision=2,
         ... )
     """
 
@@ -84,6 +89,7 @@ class FedStatsRecipe(Recipe):
         min_noise_level: float = 0.1,
         max_noise_level: float = 0.3,
         max_bins_percent: float = 10,
+        precision: int = StatisticsConstants.DEFAULT_PRECISION,
     ):
         warn_on_potential_secrets(
             statistic_configs,
@@ -102,6 +108,7 @@ class FedStatsRecipe(Recipe):
             min_noise_level=min_noise_level,
             max_noise_level=max_noise_level,
             max_bins_percent=max_bins_percent,
+            precision=precision,
         )
 
         job.setup_clients(sites)

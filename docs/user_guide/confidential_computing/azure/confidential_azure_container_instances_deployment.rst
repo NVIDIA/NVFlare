@@ -324,16 +324,10 @@ also requires rebuilding the fixed image and regenerating its policy. Existing
 ACI configurations without the expected policy fingerprint must be
 reprovisioned; there is no signature-only fallback. Previously signed archives
 remain valid: this workflow does not impose an archive expiration or version
-counter. Each participant must still supply its configured checker labels, which
-select the configured verification components. A label alone does not establish
-the evidence type. The Azure confidential-virtual-machine checker,
-``AZCVMAuthorizer``, currently validates the evidence signature and applicable
-time limits but does not require a statement identifying an Azure compliant
-confidential virtual machine. An enrolled client can therefore present
-otherwise-accepted ACI evidence under its required Azure virtual-machine checker
-label. The client's transport identity must still authenticate. This limitation
-concerns the Azure virtual-machine checker; it does not establish a bypass of
-Confidential-Containers verification.
+counter. Azure confidential-VM clients require a separate approved host-data
+reference in their participant configuration. Follow
+:ref:`azure_confidential_virtual_machine_deployment` to configure VM
+attestation before provisioning the federation.
 
 Recovery after a credential compromise
 ======================================

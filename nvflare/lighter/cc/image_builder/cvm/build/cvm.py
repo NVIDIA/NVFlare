@@ -34,6 +34,7 @@ from ..artifacts.packaging import package_bundle
 from ..common.errors import BuildError, require
 from ..common.evidence import require_approved_snp_tcb, require_approved_tdx_tcb, serial_evidence, verify_reference
 from ..common.firewall import firewall_rules
+from ..common.gpu_claims import nras_claims_version
 from ..common.gpu_policy import render
 from ..common.io import digest_file, read_json, write_json
 from ..common.linux import lock, run
@@ -145,6 +146,7 @@ def contract(profile, source=config.SOURCE):
         ]
         value["gpu_packages"] = profile["gpu_packages"]
         value["gpu_attestation_url"] = profile["gpu_attestation_url"]
+        value["nras_claims_version"] = nras_claims_version(profile)
     return value
 
 
@@ -341,6 +343,7 @@ def provision(ssh, profile, platform, build_id, job, *, dev=False, source=config
         profile_version=profile["profile_version"],
         build_id=build_id,
         platform=platform,
+        trustee_commit=profile["trustee_commit"],
         kbs_client="/usr/lib/cvm/bin/kbs-client",
         kbs_cert="/etc/cvm/kbs-ca.pem",
         as_public_key="/etc/cvm/as-public.pem",
@@ -348,7 +351,9 @@ def provision(ssh, profile, platform, build_id, job, *, dev=False, source=config
     if dev:
         runtime["platform"] = "none"
     if profile["gpu"] == "nvidia_cc":
-        runtime.update(gpu_attestation_url=profile["gpu_attestation_url"])
+        runtime.update(
+            gpu_attestation_url=profile["gpu_attestation_url"], nras_claims_version=nras_claims_version(profile)
+        )
     write_json(job / "runtime.json", runtime)
     archive = provisioning_payload(profile, platform, build_id, job, source, job / "runtime.json")
     # No application secrets are ever supplied to Stage 1. Its log is useful
@@ -667,7 +672,11 @@ def build(
         if profile["gpu"] == "nvidia_cc":
 
             (directory / "gpu_attestation_policy.rego").write_text(
-                render(read_json(profile["gpu_policy"]), reference_id)
+                render(
+                    read_json(profile["gpu_policy"]),
+                    reference_id,
+                    claims_version=nras_claims_version(profile),
+                )
             )
             artifacts.append("gpu_attestation_policy.rego")
         if settings.get("shim") and not dev:

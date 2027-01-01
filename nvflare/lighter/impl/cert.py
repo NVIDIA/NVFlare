@@ -33,6 +33,7 @@ from nvflare.lighter.spec import Builder
 from nvflare.lighter.utils import (
     Identity,
     bounded_validity,
+    build_subject_alt_names,
     generate_cert,
     generate_keys,
     load_crt_bytes,
@@ -44,6 +45,36 @@ from nvflare.lighter.utils import (
 
 MAX_CN_LENGTH = 64
 DEFAULT_CERT_VALID_DAYS = 360
+
+
+def job_ca_subject(project_name: str) -> str:
+    return f"job_ca.{project_name}"[:MAX_CN_LENGTH]
+
+
+def build_job_ca_cert(
+    project_name: str,
+    issuer: x509.Name,
+    signing_pri_key,
+    subject_pub_key,
+    not_valid_before: datetime.datetime,
+    not_valid_after: datetime.datetime,
+) -> x509.Certificate:
+    """The job-signing intermediate CA: issues only leaf certs (pathlen:0) and carries the job-CA marker.
+
+    The marker lets site-scope verification reject anything this CA issues by issuer, even a cert
+    minted without the job URI by a stolen CA key.
+    """
+    return generate_cert(
+        subject=Identity(job_ca_subject(project_name)),
+        issuer=issuer,
+        signing_pri_key=signing_pri_key,
+        subject_pub_key=subject_pub_key,
+        ca=True,
+        ca_path_length=0,
+        not_valid_before=not_valid_before,
+        not_valid_after=not_valid_after,
+        uri_names=[job_ca_marker_uri()],
+    )
 
 
 class _CertState:
@@ -107,8 +138,9 @@ class _CertState:
 
     def persist(self):
         cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
-        with open(cert_file, "wt") as f:
-            json.dump(self.content, f)
+        tmp_file = cert_file + ".tmp"
+        write_pri_key_file(tmp_file, json.dumps(self.content).encode())
+        os.replace(tmp_file, cert_file)
 
 
 class CertBuilder(Builder):
@@ -324,6 +356,18 @@ class CertBuilder(Builder):
                 subject_pri_key.encode("ascii"), password=None, backend=default_backend()
             )
 
+            if participant.type == ParticipantType.SERVER:
+                expected_names = build_subject_alt_names(
+                    participant.get_default_host(), participant.get_prop(PropKey.HOST_NAMES), subject
+                )
+                try:
+                    current_names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+                except x509.ExtensionNotFound:
+                    current_names = ()
+                if set(current_names) != set(expected_names):
+                    cert = self._generate_participant_cert(participant, pri_key.public_key())
+                    self.persistent_state.add_subject_cert(subject, serialize_cert(cert).decode("ascii"))
+
             if participant.type == ParticipantType.ADMIN:
                 cn_list = cert.subject.get_attributes_for_oid(NameOID.UNSTRUCTURED_NAME)
                 for cn in cn_list:
@@ -437,7 +481,7 @@ class CertBuilder(Builder):
         short-lived per-job certificates that chain to the project root.
         """
         assert isinstance(self.persistent_state, _CertState)
-        subject = f"job_ca.{project.name}"[:MAX_CN_LENGTH]
+        subject = job_ca_subject(project.name)
         cert_pem = None
         key_pem = None
         if self.persistent_state.has_subject(subject):
@@ -452,20 +496,7 @@ class CertBuilder(Builder):
         if cert_pem is None:
             pri_key, pub_key = generate_keys()
             now, not_valid_after = self._bounded_not_valid_after("job CA")
-            # the marker lets site-scope verification reject anything this CA issues by
-            # issuer, even a cert minted without the job URI by a stolen CA key
-            cert = self._generate_cert(
-                subject,
-                None,
-                self.issuer,
-                self.pri_key,
-                pub_key,
-                ca=True,
-                ca_path_length=0,
-                not_valid_before=now,
-                not_valid_after=not_valid_after,
-                uri_names=[job_ca_marker_uri()],
-            )
+            cert = build_job_ca_cert(project.name, self.issuer, self.pri_key, pub_key, now, not_valid_after)
             cert_pem = serialize_cert(cert)
             key_pem = serialize_pri_key(pri_key)
             self.persistent_state.add_subject_cert(subject, cert_pem.decode("ascii"))
@@ -485,6 +516,9 @@ class CertBuilder(Builder):
 
     def get_pri_key_cert(self, participant: Participant):
         pri_key, pub_key = generate_keys()
+        return pri_key, self._generate_participant_cert(participant, pub_key)
+
+    def _generate_participant_cert(self, participant: Participant, pub_key):
         subject = participant.subject
         subject_org = participant.org
         if participant.type == ParticipantType.ADMIN:
@@ -495,7 +529,7 @@ class CertBuilder(Builder):
         now, not_valid_after = self._bounded_not_valid_after(participant.name)
 
         server = participant if participant.type == ParticipantType.SERVER else None
-        cert = self._generate_cert(
+        return self._generate_cert(
             subject,
             subject_org,
             self.issuer,
@@ -506,7 +540,6 @@ class CertBuilder(Builder):
             not_valid_before=now,
             not_valid_after=not_valid_after,
         )
-        return pri_key, cert
 
     @staticmethod
     def _generate_cert(

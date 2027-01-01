@@ -218,7 +218,7 @@ class TestFedEvalRecipe:
         assert recipe.eval_ckpt == checkpoint_path
         assert recipe.launch_external_process is False
         assert recipe.command == "python3 -u"
-        assert recipe.server_expected_format == ExchangeFormat.NUMPY
+        assert recipe.server_expected_format == ExchangeFormat.PYTORCH
         assert recipe.validation_timeout == 6000
         assert recipe.per_site_config is None
 

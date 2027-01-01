@@ -13,18 +13,16 @@
 # limitations under the License.
 import io
 import json
-from pathlib import Path
-from subprocess import CompletedProcess
-from types import SimpleNamespace
 from uuid import uuid4
-from zipfile import ZipFile
 
 import pytest
+from pyzipper import AESZipFile
 
 from nvflare.dashboard.application import db
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE
 from nvflare.dashboard.application.models import Client, Project
 from nvflare.dashboard.application.store import Store
+from tests.dashboard_test_utils import KIT_PIN
 
 CLIENT1 = {"name": "site-1", "organization": "test_org", "capacity": {"num_gpus": 16, "mem_per_gpu_in_GiB": 64}}
 
@@ -161,23 +159,10 @@ class TestClientPropsRejection:
             assert response.status_code == 200
 
     @pytest.mark.parametrize("malformed_props", [False, True])
-    def test_blob_ignores_legacy_props(
-        self, app, client, auth_header, creator_header, tmp_path, monkeypatch, malformed_props
+    @pytest.mark.parametrize("malformed_capacity", [False, True])
+    def test_blob_handles_legacy_capacity_and_ignores_legacy_props(
+        self, app, client, auth_header, creator_header, tmp_path, monkeypatch, malformed_props, malformed_capacity
     ):
-        def package_kit(command, *, cwd):
-            assert command == ["zip", "-rq", "-P", "1234", "tmp.zip", "."]
-            kit_dir = Path(cwd)
-            archive = io.BytesIO()
-            with ZipFile(archive, "w") as kit:
-                for path in sorted(kit_dir.rglob("*")):
-                    kit.write(path, path.relative_to(kit_dir))
-            (kit_dir / "tmp.zip").write_bytes(archive.getvalue())
-            return CompletedProcess(command, 0)
-
-        # Exercise real provisioning and inspect its files without requiring a system zip
-        # executable. This unencrypted test archive does not test production PIN encryption.
-        # Replace only blob's subprocess reference, not subprocess.run globally.
-        monkeypatch.setattr("nvflare.dashboard.application.blob.subprocess", SimpleNamespace(run=package_kit))
         secret = b"legacy-client-props-must-not-disclose-this-file"
         target = tmp_path / "private-file"
         target.write_bytes(secret)
@@ -209,14 +194,20 @@ class TestClientPropsRejection:
             Store.build_project(project)
             legacy_client = db.session.get(Client, client_id)
             legacy_client.props = legacy_props
+            legacy_client.capacity = (
+                "invalid capacity"
+                if malformed_capacity
+                else json.dumps({"num_gpus": 2, "mem_per_gpu_in_GiB": 16, "legacy_label": "GPU node"})
+            )
             legacy_client.approval_state = 200
             db.session.commit()
 
         try:
-            response = client.post(url + "/blob", json={"pin": "1234"}, headers=creator_header)
+            response = client.post(url + "/blob", json={"pin": KIT_PIN}, headers=creator_header)
             assert response.status_code == 200
             assert response.headers["Content-Type"] == "zip"
-            with ZipFile(io.BytesIO(response.data)) as kit:
+            with AESZipFile(io.BytesIO(response.data)) as kit:
+                kit.setpassword(KIT_PIN.encode())
                 assert not any(name.endswith("customRootCA.pem") for name in kit.namelist())
                 for name in kit.namelist():
                     if not name.endswith("/"):
@@ -224,7 +215,7 @@ class TestClientPropsRejection:
                 resources = json.loads(kit.read("local/resources.json.default"))
                 resource_manager = next(c for c in resources["components"] if c["id"] == "resource_manager")
                 for key, value in capacity.items():
-                    assert resource_manager["args"][key] == value
+                    assert resource_manager["args"][key] == (0 if malformed_capacity else value)
                 config = json.loads(kit.read("startup/fed_client.json"))
                 assert config["client"]["connection_security"] == "mtls"
                 assert config["servers"][0]["service"]["scheme"] == "agrpc"

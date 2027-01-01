@@ -15,13 +15,18 @@ import copy
 import itertools
 import json
 import sys
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_common.abstract.statistics_spec import StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants
+from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
+from nvflare.app_opt.statistics import quantile_stats
+from nvflare.app_opt.statistics.df import df_core_statistics
 from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
 from nvflare.app_opt.statistics.quantile_stats import compute_quantiles, get_quantiles, merge_quantiles
 
@@ -73,6 +78,23 @@ class MockDFStats2(DFStatisticsCore):
 
 
 class TestQuantile:
+    @pytest.mark.parametrize("value, precision, expected", [(0.015, 2, 0.01), (1.23456789, 6, 1.234568)])
+    def test_site_and_global_quantiles_use_configured_precision(self, monkeypatch, value, precision, expected):
+        digest = Mock()
+        digest.quantile.return_value = np.float64(value)
+        digest.to_dict.return_value = {"mean": value}
+        monkeypatch.setattr(df_core_statistics, "optional_import", lambda *a, **kw: (Mock(return_value=digest), True))
+        monkeypatch.setattr(quantile_stats, "TDIGEST_AVAILABLE", True)
+        handler = StatisticsTaskHandler("generator", precision=precision)
+        handler.stats_generator = MockDFStats2([value])
+        handler.stats_generator.load_data()
+        config = StatisticConfig(StatisticsConstants.STATS_QUANTILE, {"Feature": [0.5]})
+        site = handler.get_quantiles_and_centroids("train", "Feature", config, None, None)
+        aggregated = compute_quantiles({"train": {"Feature": digest}}, config.config, precision)
+
+        assert site[StatisticsConstants.STATS_QUANTILE][0.5] == aggregated["train"]["Feature"][0.5] == expected
+        assert site[StatisticsConstants.STATS_DIGEST_COORD] == {"mean": value}
+
     @pytest.mark.skipif(not TDIGEST_AVAILABLE, reason="fastdigest is not installed")
     @pytest.mark.parametrize("client_order", list(itertools.permutations(("low", "empty", "high"))))
     def test_empty_client_preserves_global_quantiles(self, client_order):

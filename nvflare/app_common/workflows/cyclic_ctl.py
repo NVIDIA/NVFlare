@@ -19,13 +19,15 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
 from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
+from nvflare.app_common.abstract.model import ModelLearnable, ModelLearnableKey, make_model_learnable
 from nvflare.app_common.abstract.shareable_generator import ShareableGenerator
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.workflows.final_model_evaluation import broadcast_final_model, validate_final_evaluation_options
 from nvflare.fuel.utils.memory_utils import cleanup_memory
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
 from nvflare.security.logging import secure_format_exception
@@ -48,12 +50,14 @@ class CyclicController(Controller):
         persistor_id="persistor",
         shareable_generator_id="shareable_generator",
         task_name="train",
-        task_check_period: float = 0.5,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
         order: Union[str, List[str]] = RelayOrder.FIXED,
         allow_early_termination=False,
         memory_gc_rounds: int = 1,
+        evaluate_final_model: bool = False,
+        final_evaluation_timeout: int = 6000,
     ):
         """A sample implementation to demonstrate how to use relay method for Cyclic Federated Learning.
 
@@ -65,7 +69,7 @@ class CyclicController(Controller):
                 Defaults to "persistor".
             shareable_generator_id (str, optional): id of shareable generator. Defaults to "shareable_generator".
             task_name (str, optional): the task name that clients know how to handle. Defaults to "train".
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             persist_every_n_rounds (int, optional): persist the global model every n rounds. Defaults to 1.
                 If n is 0 then no persist.
             snapshot_every_n_rounds (int, optional): persist the server state every n rounds. Defaults to 1.
@@ -83,6 +87,8 @@ class CyclicController(Controller):
             allow_early_termination: whether to allow early workflow termination from clients
             memory_gc_rounds (int, optional): Run memory cleanup (gc.collect + malloc_trim) every N rounds.
                 Set to 0 to disable. Defaults to 1 (every round).
+            evaluate_final_model: Ask each site in the last completed relay to score the same final model.
+            final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
 
         Raises:
             TypeError: when any of input arguments does not have correct type
@@ -124,6 +130,9 @@ class CyclicController(Controller):
         self._last_client = None
         self._order = order
         self._allow_early_termination = allow_early_termination
+        validate_final_evaluation_options(evaluate_final_model, final_evaluation_timeout)
+        self.evaluate_final_model = evaluate_final_model
+        self.final_evaluation_timeout = final_evaluation_timeout
 
     def _maybe_cleanup_memory(self):
         """Perform memory cleanup if configured (every N rounds based on memory_gc_rounds)."""
@@ -302,6 +311,8 @@ class CyclicController(Controller):
                     and not abort_signal.triggered
                 ):
                     self.fire_event(AppEventType.ROUND_DONE, fl_ctx)
+                    if self.evaluate_final_model and self._current_round + 1 == self._end_round:
+                        self._evaluate_last_cycle(targets_names, fl_ctx, abort_signal)
                 self.log_debug(fl_ctx, "Ending current round={}.".format(self._current_round))
 
                 # Memory cleanup at end of round (if configured)
@@ -312,6 +323,17 @@ class CyclicController(Controller):
             error_msg = f"Cyclic control_flow exception: {secure_format_exception(e)}"
             self.log_error(fl_ctx, error_msg)
             self.system_panic(error_msg, fl_ctx)
+
+    def _evaluate_last_cycle(self, targets, fl_ctx, abort_signal):
+        # Relay scores describe different models. Send the last weights to every site
+        # without forwarding the last client's training metrics or private metadata.
+        model = self._last_learnable
+        fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, model, private=True, sticky=True)
+        if isinstance(model, ModelLearnable):
+            model = make_model_learnable(model[ModelLearnableKey.WEIGHTS], {})
+        data = self.shareable_generator.learnable_to_shareable(model, fl_ctx)
+        data.set_header(AppConstants.NUM_ROUNDS, self._num_rounds)
+        broadcast_final_model(self, data, targets, self._current_round + 1, fl_ctx, abort_signal)
 
     def stop_controller(self, fl_ctx: FLContext):
         self.persistor.save(learnable=self._last_learnable, fl_ctx=fl_ctx)

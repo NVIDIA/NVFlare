@@ -12,8 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
+import importlib.util
+import inspect
+import sys
+import threading
+import time
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -23,7 +30,9 @@ from nvflare.apis.dxo import DXO, DataKind, from_file
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode, TaskResultReceipt
 from nvflare.apis.fl_context import FLContextManager
-from nvflare.apis.impl.task_manager import TaskCheckStatus
+from nvflare.apis.impl import bcast_manager, wf_comm_server
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
+from nvflare.apis.impl.task_manager import TaskCheckStatus, TaskManager
 from nvflare.apis.impl.wf_comm_server import WFCommServer, _DeadClientStatus
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.server_engine_spec import ServerEngineSpec
@@ -33,6 +42,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
+from tests.timing_utils import ManualClock, isolate_time
 
 
 def _make_wf_comm(clients, dead_names, min_sites=1, required_sites=None):
@@ -729,3 +739,373 @@ class TestJobPolicyViolated:
         clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
         wf = _make_wf_comm(clients, dead_names=["site-1"], min_sites=1, required_sites=["site-1"])
         assert wf._job_policy_violated() is True
+
+
+@pytest.mark.parametrize("controller_args, expected_period", [({"task_check_period": 0.05}, 0.05), ({}, 0.2)])
+def test_wait_for_task_polls_at_controller_task_check_period(monkeypatch, controller_args, expected_period):
+    controller = ScatterAndGather(**controller_args)
+    communicator = WFCommServer()
+    controller.set_communicator(communicator)
+    task = Task(name="train", data=Shareable())
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        task.completion_status = TaskCompletionStatus.OK
+
+    monkeypatch.setattr("nvflare.apis.impl.wf_comm_server.time", SimpleNamespace(sleep=fake_sleep))
+    communicator.wait_for_task(task, abort_signal=None)
+
+    assert sleeps == [expected_period]
+
+
+@pytest.mark.parametrize("period", [0, -1, float("nan"), float("inf"), True, "0.2", None])
+def test_invalid_task_check_period_is_rejected(period):
+    with pytest.raises((TypeError, ValueError), match="task_check_period"):
+        WFCommServer(task_check_period=period)
+    communicator = WFCommServer(task_check_period=0.05)
+    with pytest.raises((TypeError, ValueError), match="task_check_period"):
+        communicator.task_check_period = period
+    assert communicator.task_check_period == 0.05
+
+
+@pytest.mark.parametrize(
+    "elapsed, task_exit, late, expected_status",
+    [
+        (0.5, (False, TaskCompletionStatus.IGNORED), False, None),
+        (1.25, (False, TaskCompletionStatus.IGNORED), True, TaskCompletionStatus.TIMEOUT),
+        (1.25, (True, TaskCompletionStatus.OK), True, TaskCompletionStatus.OK),
+    ],
+)
+def test_result_after_task_deadline_is_late_before_monitor_scan(elapsed, task_exit, late, expected_status):
+    wf, client_task, fl_ctx = _assignment()
+    task = client_task.task
+    task.timeout = 1
+    task.schedule_time = time.time() - elapsed
+    task.props["___mgr"] = Mock(spec=TaskManager)
+    task.props["___mgr"].check_task_exit.return_value = task_exit
+    wf._tasks = [task]
+    wf._engine = Mock()
+    wf._engine.new_context.return_value = fl_ctx
+    result = Shareable()
+    result.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, client_task.attempt_id)
+    wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
+    # Only the monitor completes the task.
+    assert task.completion_status is None
+    if late:
+        task.result_received_cb.assert_not_called()
+        wf.controller.process_result_of_unknown_task.assert_called_once()
+        assert client_task.result_received_time is None
+    else:
+        task.result_received_cb.assert_called_once()
+        wf.controller.process_result_of_unknown_task.assert_not_called()
+    wf.check_tasks()
+    assert task.completion_status == expected_status
+
+
+def test_duplicate_after_deadline_keeps_completed_task_ok():
+    wf, client_task, fl_ctx = _assignment()
+    task = client_task.task
+    task.timeout = 1
+    task.schedule_time = time.time() - 0.5
+    task.props["___mgr"] = Mock(spec=TaskManager)
+    task.props["___mgr"].check_task_exit.return_value = (False, TaskCompletionStatus.IGNORED)
+    wf._tasks = [task]
+    wf._engine = Mock()
+    wf._engine.new_context.return_value = fl_ctx
+    result = Shareable()
+    result.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, client_task.attempt_id)
+    wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
+    # The deadline passes with every result in, before the monitor scans; then a duplicate arrives.
+    task.schedule_time = time.time() - 1.25
+    task.props["___mgr"].check_task_exit.return_value = (True, TaskCompletionStatus.OK)
+    wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
+    assert task.completion_status is None
+    task.result_received_cb.assert_called_once()
+    assert fl_ctx.get_prop(FLContextKey.TASK_RESULT_RECEIPT) == TaskResultReceipt.RECEIVED
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+
+
+@pytest.mark.parametrize("first_reply_late", [False, True])
+def test_task_done_cb_runs_before_finalize_after_a_post_deadline_submission(first_reply_late):
+    client = Client("site-1", "tok-1")
+    wf = _make_wf_comm([client], dead_names=[])
+    wf.controller = Mock()
+    fl_ctx = wf._engine.new_context()
+    task_done_cb = Mock()
+    task = Task("train", Shareable(), timeout=1, task_done_cb=task_done_cb)
+    wf.broadcast(task, fl_ctx, targets=["site-1"], min_responses=1)
+    name, task_id, data = wf.process_task_request(client, fl_ctx)
+    fl_ctx.set_peer_context(FLContextManager(identity_name="site-1", job_id="job_1").new_context())
+    reply = Shareable()
+    reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+    if not first_reply_late:
+        wf.process_submission(client, name, task_id, reply, fl_ctx)
+    task.schedule_time = time.time() - 1.25
+    # A reply (the first, or a duplicate) arrives after the deadline, before the monitor scans.
+    wf.process_submission(client, name, task_id, reply, fl_ctx)
+
+    waiter = threading.Thread(target=wf.wait_for_task, args=(task, None), daemon=True)
+    waiter.start()
+    waiter.join(timeout=3 * wf.task_check_period)
+    assert waiter.is_alive(), "wait_for_task returned before the monitor completed the task"
+
+    wf.check_tasks()
+    waiter.join(timeout=5)
+    assert not waiter.is_alive()
+    wf.finalize_run(fl_ctx)
+    task_done_cb.assert_called_once()
+    expected = TaskCompletionStatus.TIMEOUT if first_reply_late else TaskCompletionStatus.OK
+    assert task.completion_status == expected
+
+
+def test_first_result_after_deadline_is_late_when_minimum_is_met():
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    wf.controller = Mock()
+    fl_ctx = wf._engine.new_context()
+    task = Task("train", Shareable(), timeout=1, result_received_cb=Mock(), task_done_cb=Mock())
+    wf.broadcast(task, fl_ctx, min_responses=1)
+    replies = []
+    for client in clients:
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        replies.append((client, name, task_id, reply))
+    fl_ctx.set_peer_context(FLContextManager(identity_name="site-1", job_id="job_1").new_context())
+    wf.process_submission(*replies[0], fl_ctx)
+    # The minimum is met; site-2's first result arrives after the deadline, before the monitor scans.
+    task.schedule_time = time.time() - 1.25
+    fl_ctx.set_peer_context(FLContextManager(identity_name="site-2", job_id="job_1").new_context())
+    wf.process_submission(*replies[1], fl_ctx)
+    task.result_received_cb.assert_called_once()
+    wf.controller.process_result_of_unknown_task.assert_called_once()
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    task.task_done_cb.assert_called_once()
+
+
+def test_result_claimed_before_deadline_stays_on_time_when_task_expires_during_filtering():
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    wf.controller = Mock()
+    fl_ctx = wf._engine.new_context()
+    task = Task("train", Shareable(), timeout=1, result_received_cb=Mock(), task_done_cb=Mock())
+    wf.broadcast(task, fl_ctx, min_responses=1)
+    submissions = []
+    for client in clients:
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        ctx = fl_ctx.clone()
+        ctx.set_peer_context(FLContextManager(identity_name=client.name, job_id="job_1").new_context())
+        submissions.append(((client, name, task_id, reply), ctx))
+    # site-1's result is claimed before the deadline; while its filters run, site-2's result arrives late.
+    assert wf.claim_submission(*submissions[0][0], submissions[0][1])
+    task.schedule_time = time.time() - 1.25
+    wf.process_submission(*submissions[1][0], submissions[1][1])
+    wf.controller.process_result_of_unknown_task.assert_called_once()
+    wf.process_submission(*submissions[0][0], submissions[0][1])
+    task.result_received_cb.assert_called_once()
+    assert wf.controller.process_result_of_unknown_task.call_count == 1
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    task.task_done_cb.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "module, class_name",
+    [
+        ("nvflare.app_common.workflows.scatter_and_gather", "ScatterAndGather"),
+        ("nvflare.app_common.workflows.scatter_and_gather_scaffold", "ScatterAndGatherScaffold"),
+        ("nvflare.app_common.workflows.cyclic_ctl", "CyclicController"),
+        ("nvflare.app_common.workflows.base_model_controller", "BaseModelController"),
+        ("nvflare.app_common.workflows.cross_site_model_eval", "CrossSiteModelEval"),
+        ("nvflare.app_common.workflows.global_model_eval", "GlobalModelEval"),
+        ("nvflare.app_opt.he.cross_site_model_eval", "HECrossSiteModelEval"),
+        ("nvflare.edge.controllers.sage", "ScatterAndGatherForEdge"),
+        ("nvflare.app_common.ccwf.swarm_server_ctl", "SwarmServerController"),
+        ("nvflare.app_common.ccwf.cyclic_server_ctl", "CyclicServerController"),
+        ("nvflare.app_common.ccwf.cse_server_ctl", "CrossSiteEvalServerController"),
+    ],
+)
+def test_builtin_controllers_default_to_shared_task_check_period(module, class_name):
+    if module.startswith("nvflare.app_opt.he.") and importlib.util.find_spec("tenseal") is None:
+        with patch.dict(sys.modules, {"tenseal": Mock()}):
+            controller_class = getattr(importlib.import_module(module), class_name)
+    else:
+        controller_class = getattr(importlib.import_module(module), class_name)
+    default = inspect.signature(controller_class.__init__).parameters["task_check_period"].default
+    assert default == DEFAULT_TASK_CHECK_PERIOD
+
+
+@pytest.mark.parametrize(
+    "minimum, failed_has_result, timeout, unreachable",
+    [
+        (2, False, 0, True),
+        (0, False, 0, True),
+        (1, False, 0, False),
+        (2, True, 0, False),
+        (3, True, 0, False),
+        (2, False, 60, False),
+    ],
+)
+def test_simulator_broadcast_quorum_counts_received_results(minimum, failed_has_result, timeout, unreachable):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    wf._simulate_mode = True
+    task = Task("train", Shareable(), timeout=timeout)
+    wf.broadcast(task, fl_ctx, min_responses=minimum)
+    if failed_has_result:
+        completed = ClientTask(clients[0], task)
+        completed.result_received_time = 1.0
+        task.client_tasks.append(completed)
+        wf._client_task_map[completed.id] = completed
+
+    wf._check_dead_clients()
+    wf.check_tasks()
+
+    assert wf.get_client_disconnect_time("site-1") is not None
+    assert task.completion_status == (TaskCompletionStatus.CLIENT_DEAD if unreachable else None)
+
+
+def test_simulator_monitor_retires_only_the_unreachable_broadcast(monkeypatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
+    fl_ctx = wf._engine.new_context()
+    optional = Task("optional", Shareable(), task_done_cb=Mock())
+    required = Task("required", Shareable())
+    wf.broadcast(optional, fl_ctx, targets=["site-1"])
+    wf.broadcast(required, fl_ctx, targets=["site-2"])
+    wf._simulate_mode = True
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = lambda _: setattr(wf, "_all_done", True)
+    panic = Mock()
+    monkeypatch.setattr(wf, "system_panic", panic)
+
+    wf._monitor_tasks()
+
+    panic.assert_not_called()
+    assert optional.completion_status == TaskCompletionStatus.CLIENT_DEAD
+    optional.task_done_cb.assert_called_once_with(task=optional, fl_ctx=fl_ctx)
+    assert wf.get_num_standing_tasks() == 1
+    assert required.completion_status is None
+    name, task_id, data = wf.process_task_request(clients[1], fl_ctx)
+    assert name == required.name
+    reply = Shareable()
+    reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+    wf.process_submission(clients[1], name, task_id, reply, fl_ctx)
+    wf.check_tasks()
+    assert required.completion_status == TaskCompletionStatus.OK
+    assert wf.get_num_standing_tasks() == 0
+
+
+@pytest.mark.parametrize("dispatch", ["broadcast", "send", "relay"])
+def test_simulator_monitor_keeps_claimed_result_until_filtering_finishes(monkeypatch, dispatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
+    fl_ctx = wf._engine.new_context()
+    wf._simulate_mode = True
+    task = Task("train", Shareable(), result_received_cb=Mock())
+    if dispatch == "broadcast":
+        wf.broadcast(task, fl_ctx, min_responses=2)
+        replying_clients = list(reversed(clients))
+    else:
+        getattr(wf, dispatch)(task, fl_ctx, targets=["site-1"])
+        replying_clients = clients[:1]
+
+    submissions = []
+    for client in replying_clients:
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        assert name == task.name
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        submissions.append((client, name, task_id, reply, fl_ctx))
+    filtering = submissions[-1]
+    for received in submissions[:-1]:
+        wf.process_submission(*received)
+    assert wf.claim_submission(*filtering)
+    assert task.last_client_task_map["site-1"].result_received_time is None
+
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = lambda _: setattr(wf, "_all_done", True)
+    panic = Mock()
+    monkeypatch.setattr(wf, "system_panic", panic)
+    wf._monitor_tasks()
+
+    panic.assert_not_called()
+    assert task.completion_status is None
+    assert task.result_received_cb.call_count == len(submissions) - 1
+    wf.process_submission(*filtering)
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    assert task.result_received_cb.call_count == len(submissions)
+
+
+def test_simulator_abort_also_unblocks_late_task_without_an_abort_signal(monkeypatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=2)
+    fl_ctx = wf._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    wf._simulate_mode = True
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = Mock(side_effect=AssertionError("task waited after the simulator monitor stopped"))
+    monkeypatch.setattr(wf, "system_panic", Mock())
+    wf._monitor_tasks()
+
+    task = Task("train", Shareable())
+    wf.broadcast_and_wait(task, fl_ctx)
+
+    assert task.completion_status == TaskCompletionStatus.ABORTED
+    assert not task.is_standing
+    assert not wf._tasks
+
+
+@pytest.mark.parametrize("timeout", [0, 60])
+def test_simulator_broadcast_keeps_grace_period_after_reaching_quorum(monkeypatch, timeout):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    wf._simulate_mode = True
+    clock = ManualClock()
+    monkeypatch.setattr(wf_comm_server, "time", clock)
+    monkeypatch.setattr(bcast_manager, "time", clock)
+    task = Task("train", Shareable(), timeout=timeout)
+    wf.broadcast(task, fl_ctx, min_responses=1, wait_time_after_min_received=10)
+    completed = ClientTask(clients[1], task)
+    completed.result_received_time = clock.time()
+    task.client_tasks.append(completed)
+    wf._client_task_map[completed.id] = completed
+
+    wf._check_dead_clients()
+    wf.check_tasks()
+    assert task.completion_status is None
+
+    clock.advance(10)
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+
+
+def test_simulator_client_failure_survives_workflow_transition_and_delayed_activity():
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    first = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = first._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.SIMULATE_MODE, True)
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    second = WFCommServer()
+
+    for wf in (first, second):
+        with patch.object(wf._task_monitor, "start"):
+            wf.initialize_run(fl_ctx)
+        wf._check_dead_clients()
+        disconnected = wf.get_client_disconnect_time("site-1")
+        assert disconnected is not None
+        wf.client_is_active("site-1", "queued task check", fl_ctx)
+        wf._check_dead_clients()
+        assert wf.get_client_disconnect_time("site-1") == disconnected

@@ -1,5 +1,9 @@
 # XGBoost Encryption Plugins
 
+> **Deprecated as of NVFlare 2.10:** These plugins depend on custom XGBoost
+> federated features. Existing APIs remain available in 2.10. Tree-based
+> bagging/cyclic with standard XGBoost remains supported.
+
 ## Install required dependencies for building encryption plugins
 
 Following libraries are required:

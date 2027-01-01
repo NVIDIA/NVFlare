@@ -14,6 +14,9 @@
 from abc import ABC, abstractmethod
 
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_opt.xgboost._federated_deprecation import warn_federated_deprecated
+
+warn_federated_deprecated()
 
 
 class AppRunner(ABC):

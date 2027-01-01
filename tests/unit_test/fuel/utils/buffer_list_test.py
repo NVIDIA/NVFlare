@@ -14,7 +14,7 @@
 
 import pytest
 
-from nvflare.fuel.utils.buffer_list import BufferList
+from nvflare.fuel.utils.buffer_list import BufferList, ConsumableBufferList
 
 
 @pytest.mark.parametrize(
@@ -67,3 +67,15 @@ def test_discard_before_releases_complete_buffers_and_keeps_absolute_offsets():
 def test_read_bytes_rejects_invalid_range(start, end, error):
     with pytest.raises(ValueError, match=error):
         BufferList([b"abc"]).read_bytes(start, end)
+
+
+class _UnrenderableChunk:
+    def __repr__(self):
+        raise AssertionError("chunk was rendered")
+
+
+def test_consumable_buffer_list_formatting_does_not_render_chunks():
+    chunks = ConsumableBufferList([b"abc", _UnrenderableChunk()])
+
+    for text in (repr(chunks), str(chunks), f"{chunks}"):
+        assert text == "<ConsumableBufferList: 2 chunks>"

@@ -15,3 +15,4 @@
 
 TEST_USER = "admin@test.com"
 TEST_PW = "testing1234"
+KIT_PIN = "0123456789abcdef" * 2

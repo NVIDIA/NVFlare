@@ -20,6 +20,7 @@ from nvflare.fuel.utils.validation_utils import (
     check_non_empty_str,
     check_non_negative_int,
     check_number_range,
+    check_positive_finite_number,
     check_positive_int,
     check_positive_number,
     normalize_config_arg,
@@ -120,6 +121,15 @@ class TestValidationUtils:
     def test_check_positive_number_error(self, name, num):
         with pytest.raises(Exception):
             check_positive_number(name, num)
+
+    @pytest.mark.parametrize("num", [1, 0.001, 1.3e5])
+    def test_check_positive_finite_number(self, num):
+        check_positive_finite_number("x", num)
+
+    @pytest.mark.parametrize("num", [0, 0.0, -1.0, "1", None, True, float("nan"), float("inf")])
+    def test_check_positive_finite_number_error(self, num):
+        with pytest.raises((TypeError, ValueError), match="x must"):
+            check_positive_finite_number("x", num)
 
     @pytest.mark.parametrize(
         "name, value",

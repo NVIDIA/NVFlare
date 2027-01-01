@@ -39,6 +39,16 @@ class BcastTaskManager(TaskManager):
         task.props[_KEY_WAIT_TIME_AFTER_MIN_RESPS] = wait_time_after_min_received
         task.props[_KEY_MIN_RESPS_RCV_TIME] = None
 
+    def can_reach_minimum(self, task: Task, unavailable_clients: frozenset[str]) -> bool:
+        """Count existing replies plus targets that can still respond."""
+        missing = unavailable_clients.intersection(task.targets)
+        if not missing:
+            return True
+        missing = missing.difference(ct.client.name for ct in task.client_tasks if ct.result_received_time is not None)
+        # A broadcast can also complete once every target has responded.
+        minimum = min(task.props[_KEY_MIN_RESPS] or len(task.targets), len(task.targets))
+        return len(task.targets) - len(missing) >= minimum
+
     def check_task_exit(self, task: Task) -> Tuple[bool, TaskCompletionStatus]:
         """Determine if the task should exit.
 

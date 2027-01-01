@@ -31,6 +31,9 @@ class AppConstants(object):
     MODEL_URL = "model_url"
     START_ROUND = "start_round"
     CURRENT_ROUND = "current_round"
+    FINAL_MODEL_EVALUATION = "final_model_evaluation"
+    MODEL_HISTORY_INTERVAL = "model_history_interval"
+    MODEL_HISTORY_ROUND = "model_history_round"
     CONTRIBUTION_ROUND = "contribution_round"
     CONTRIBUTION_CLIENT = "contribution_client"
     NUM_ROUNDS = "num_rounds"
@@ -82,6 +85,7 @@ class AppConstants(object):
     METRICS_SELECTION_INFO = "metrics_selection_info"
     AGGREGATION_TRIGGERED = "_aggregation_triggered"
     AGGREGATION_ACCEPTED = "_aggregation_accepted"
+    ALL_ZERO_STEPS = "_all_zero_steps"
     NUM_REJECTED_RESULTS = "_num_rejected_results"
     TRAIN_SHAREABLE = "_train_shareable_"
     TRAINING_RESULT = "_training_result_"
@@ -165,6 +169,8 @@ class AlgorithmConstants(object):
 
 
 class StatisticsConstants(AppConstants):
+    DEFAULT_PRECISION = 4
+
     STATS_COUNT = "count"
     STATS_FAILURE_COUNT = "failure_count"
     STATS_MEAN = "mean"

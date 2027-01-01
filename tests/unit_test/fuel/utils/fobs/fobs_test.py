@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 import queue
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -189,6 +191,21 @@ class TestFobs:
 
         assert data["blob"] == expected
         assert not network_chunks
+
+    def test_lobs_does_not_import_fobs_package_root(self):
+        from nvflare.fuel.utils.fobs import lobs
+
+        tree = ast.parse(Path(lobs.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.module != "nvflare.fuel.utils.fobs"
+                if node.level == 1:
+                    assert node.module is not None
+                if node.module == "nvflare.fuel.utils":
+                    assert all(alias.name != "fobs" for alias in node.names)
+            elif isinstance(node, ast.Import):
+                assert all(alias.name != "nvflare.fuel.utils.fobs" for alias in node.names)
+        assert fobs.dumps is lobs.dump_to_bytes
 
 
 class ExampleClass:

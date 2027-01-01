@@ -194,6 +194,11 @@ class TFModelPersistor(ModelPersistor):
             layer.set_weights(result[k])
         self.model.save_weights(self._model_save_path)
 
+    def save_model_history(self, model_learnable: ModelLearnable, fl_ctx: FLContext):
+        from nvflare.app_common.widgets.model_history import model_history_path
+
+        self.model.save_weights(model_history_path(self._model_save_path, fl_ctx))
+
     def get_model(self, model_file: str, fl_ctx: FLContext) -> ModelLearnable:
         """Get a specific model by file name for cross-site evaluation.
 

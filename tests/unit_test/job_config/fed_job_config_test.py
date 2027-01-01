@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import argparse
 import logging
 import os
 import sys
@@ -278,6 +279,23 @@ class TestFedJobConfig:
         with open(source_file, "r") as sf:
             imports = list(job_config.locate_imports(sf))
         assert imports == expected
+
+    @pytest.mark.parametrize(
+        "component_class, class_path",
+        [
+            (pytest.MonkeyPatch, "_pytest.monkeypatch.MonkeyPatch"),
+            (argparse.ArgumentParser, "argparse.ArgumentParser"),
+        ],
+        ids=["site-packages", "stdlib"],
+    )
+    def test_installed_package_component_is_referenced_without_copying_its_source(
+        self, tmp_path, component_class, class_path
+    ):
+        custom_dir = tmp_path / "custom"
+        job_config = FedJobConfig(job_name="job_name", min_clients=1)
+
+        assert job_config._get_class_path(component_class(), str(custom_dir)) == class_path
+        assert not custom_dir.exists()
 
     @pytest.mark.parametrize("script", ["client.py", "./client.py"])
     def test_copy_ext_script_finds_top_level_import_in_parent_directory(self, tmp_path, monkeypatch, script):
@@ -722,3 +740,29 @@ class TestFedJobConfig:
         assert args[args.index("-w") + 1] == workspace
         assert args[args.index("-c") + 1] == "site-1,site-2"
         assert args[-1] == "-l" + log_config
+
+
+@pytest.mark.parametrize("registration", ["ext_dir", "custom_file_source", "config_file_source"])
+def test_directory_copy_cache_policy(tmp_path, registration):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "module.py").write_text("VALUE = 1\n")
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__" / "module.pyc").write_bytes(b"cache")
+    (source / "legacy.pyc").write_bytes(b"cache")
+    (source / "legacy.pyo").write_bytes(b"cache")
+    custom = tmp_path / "custom"
+    config = tmp_path / "config"
+    exporter = FedJobConfig("cache_policy", min_clients=1)
+    if registration == "ext_dir":
+        app = ClientAppConfig()
+        app.add_ext_dir(str(source))
+        exporter._copy_ext_dirs(str(custom), app)
+        target = custom
+    else:
+        folder = "config" if registration == "config_file_source" else "custom"
+        exporter._copy_file_sources(str(config), str(custom), [(str(source), None, folder)])
+        target = config if folder == "config" else custom
+    assert (target / "module.py").read_text() == "VALUE = 1\n"
+    for generated in ["__pycache__/module.pyc", "legacy.pyc", "legacy.pyo"]:
+        assert (target / generated).exists() is (registration == "config_file_source")

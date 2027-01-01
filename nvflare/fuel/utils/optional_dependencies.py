@@ -21,7 +21,7 @@ from typing import Iterator, Sequence
 
 from packaging.version import InvalidVersion, Version
 
-DASHBOARD_OPTIONAL_MODULES = ("flask", "flask_jwt_extended", "flask_sqlalchemy")
+DASHBOARD_OPTIONAL_MODULES = ("flask", "flask_jwt_extended", "flask_sqlalchemy", "pyzipper")
 EDGE_HTTP_OPTIONAL_MODULES = ("flask",)
 
 

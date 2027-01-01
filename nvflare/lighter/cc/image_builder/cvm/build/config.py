@@ -21,7 +21,7 @@ import os
 import re
 import struct
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import yaml
 
@@ -34,11 +34,12 @@ from ..common.contracts import (
     minimum_proof_lifetime,
 )
 from ..common.errors import BuildError, ConfigurationError, require, require_config
+from ..common.gpu_claims import NVREMOTE_CLAIMS_VERSION, REMOTE_CLAIMS_VERSION, nras_claims_version
 from ..common.io import canonical, digest_file, read_json
 from ..common.references import validate_references
 from ..common.services import validate_service
 from ..common.validation import DEFAULT_CAPABILITIES, DEFAULT_PIDS_LIMIT, capabilities, cidrs, ports, validate_nfs_mount
-from ..common.versions import GUEST_COMPONENTS_SELECTOR_COMMIT, NVAT_COMMIT, TRUSTEE_COMMIT
+from ..common.versions import GUEST_COMPONENTS_SELECTOR_COMMIT, NVAT_COMMIT, TRUSTEE_COMMIT, TRUSTEE_NVREMOTE_COMMIT
 from .provisioning import DEFAULT_TIME_SERVERS, validate_apt_repositories, validate_time_servers
 
 PRIVATE_KEY_MARKERS = (
@@ -390,9 +391,9 @@ def resolve_root_overlay_max_mib(profile):
 def validate_gpu_policy(path):
     """Refuse a GPU policy that would accept a non-confidential or debug GPU.
 
-    The AS compares the verified NRAS version 3.0 claims against every
-    rule stated here. Require the full safe rule set at Stage 1 so a profile
-    cannot weaken appraisal by omitting a claim.
+    The AS applies these rules to its verified NRAS claims. Require the full
+    safe rule set at Stage 1 so a profile cannot omit a required check. The
+    policy generator checks the selected claims version separately.
     See config/gpu_policy.json for a conforming policy.
     """
 
@@ -453,6 +454,31 @@ def gpu_inputs(path, value):
     require(provenance.get("build_environment") == "ubuntu-26.04-x86_64", "Build NVAT for the guest environment")
 
 
+def nvidia_verifier_config(profile):
+    """Translate a measured GPU endpoint into the selected Trustee verifier's settings."""
+    version = nras_claims_version(profile)
+    require(version in (REMOTE_CLAIMS_VERSION, NVREMOTE_CLAIMS_VERSION), "nras_claims_version must be '3.0' or '4.0'")
+    endpoint = urlsplit(profile["gpu_attestation_url"])
+    path = endpoint.path.rstrip("/")
+    require(
+        endpoint.scheme == "https"
+        and endpoint.hostname
+        and endpoint.username is None
+        and not endpoint.query
+        and not endpoint.fragment
+        and path.endswith("/gpu"),
+        "NVIDIA verifier URL must end in /gpu and use HTTPS without credentials, query, or fragment",
+    )
+    if version == NVREMOTE_CLAIMS_VERSION:
+        require(profile.get("trustee_commit") == TRUSTEE_NVREMOTE_COMMIT, "NRAS claims 4.0 requires Trustee v0.23.0")
+        suffix = "/v4/attest/gpu"
+        require(path.endswith(suffix), "NvRemote GPU URL must end in /v4/attest/gpu")
+        url = urlunsplit((endpoint.scheme, endpoint.netloc, path.removesuffix(suffix), "", ""))
+        return {"type": "NvRemote", "nras_url": url}
+    url = urlunsplit((endpoint.scheme, endpoint.netloc, path.removesuffix("/gpu"), "", ""))
+    return {"type": "Remote", "verifier_url": url}
+
+
 def validate_kbs_client_provenance(record, kbs_client, trustee_commit):
     """Bind the attester binary to upstream code plus the reviewed CLI patch.
 
@@ -487,6 +513,7 @@ def profile(path):
         "gpu_packages",
         "gpu_attestation_url",
         "gpu_apt_repositories",
+        "nras_claims_version",
         "root_overlay_max_mib",
     }
     unknown = set(value) - allowed
@@ -509,6 +536,9 @@ def profile(path):
     require(type(value.get("production_ready")) is bool, "production_ready must be boolean")
     require(value.get("gpu") in ("none", "nvidia_cc"), "gpu must be none or nvidia_cc")
     require(
+        "nras_claims_version" not in value or value["gpu"] == "nvidia_cc", "nras_claims_version requires a GPU profile"
+    )
+    require(
         type(value.get("gpu_count")) is int and 1 <= value["gpu_count"] <= 8,
         "gpu_count must be an integer from 1 through 8",
     )
@@ -522,6 +552,10 @@ def profile(path):
         raise BuildError(str(error)) from None
     require(value.get("guest_release") == "26.04", "This implementation targets an Ubuntu 26.04 guest")
     require(re.fullmatch(r"[a-f0-9]{40}", value.get("trustee_commit", "")), "Pin trustee_commit to a full revision")
+    client_commit = value["trustee_commit"]
+    if client_commit == TRUSTEE_NVREMOTE_COMMIT:
+        # The reviewed selector client uses the same KBS protocol and treats the EAR as opaque.
+        client_commit = TRUSTEE_COMMIT
     for key in ("attestation_policy_selector", "attestation_policy_id"):
         require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value.get(key, "")), f"Invalid {key}")
     require(
@@ -580,9 +614,7 @@ def profile(path):
         validate_kbs_client_linkage(settings["kbs_client"], value["gpu"])
         if settings.get("kbs_client_provenance") is not None:
             settings["kbs_client_provenance"] = local_path(path, settings["kbs_client_provenance"])
-            validate_kbs_client_provenance(
-                settings["kbs_client_provenance"], settings["kbs_client"], value["trustee_commit"]
-            )
+            validate_kbs_client_provenance(settings["kbs_client_provenance"], settings["kbs_client"], client_commit)
         require(
             not str(settings["firmware"]).endswith(".ms.fd") or settings.get("shim"),
             "Secure Boot firmware requires a reviewed signed shim/kernel path; use inputs/OVMF.inteltdx.fd for measured direct boot",
@@ -608,6 +640,12 @@ def profile(path):
         gpu_inputs(path, value)
         validate_gpu_policy(value["gpu_policy"])
         require(urlparse(value.get("gpu_attestation_url", "")).scheme == "https", "GPU attestation requires HTTPS")
+        version = nras_claims_version(value)
+        require(
+            version in (REMOTE_CLAIMS_VERSION, NVREMOTE_CLAIMS_VERSION), "nras_claims_version must be '3.0' or '4.0'"
+        )
+        if value["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT or version == NVREMOTE_CLAIMS_VERSION:
+            nvidia_verifier_config(value)
         gpu_packages = value.get("gpu_packages")
         require(isinstance(gpu_packages, list) and gpu_packages, "Pin GPU driver/toolkit and NVAT packages")
         require(all(isinstance(p, str) and "=" in p for p in gpu_packages), "Pin every GPU package to an exact version")

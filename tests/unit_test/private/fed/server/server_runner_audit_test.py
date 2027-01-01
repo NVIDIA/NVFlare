@@ -14,6 +14,7 @@
 
 import json
 import threading
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -28,6 +29,11 @@ from nvflare.apis.impl.wf_comm_server import WFCommServer
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_reply
 from nvflare.apis.signal import Signal
+from nvflare.app_common.abstract.fl_model import FLModel
+from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.app_common.workflows.cross_site_eval import CrossSiteEval
+from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.fuel.sec import task_audit
 from nvflare.fuel.sec.audit import Auditor, AuditService
 from nvflare.private.defs import SpecialTaskName
@@ -45,9 +51,9 @@ def audit_file(tmp_path, monkeypatch):
     writer.close()
 
 
-def _new_records(path):
+def _new_records(path, actions=("task.", "workflow.")):
     events = [json.loads(line) for line in path.read_text().splitlines()]
-    events = [event for event in events if event.get("action", "").startswith(("task.", "workflow."))]
+    events = [event for event in events if event.get("action", "").startswith(actions)]
     for event in events:
         assert set(event) <= FIELDS
         assert all(isinstance(value, str) for value in event.values())
@@ -335,6 +341,7 @@ def test_workflow_lifecycle_separates_return_abort_and_finalization(audit_file, 
     assert ("workflow.finalization.error" in actions) == (failure in {"stop", "finalize"})
     assert ("workflow.finalization.returned" in actions) == (failure not in {"stop", "finalize"})
     assert runner.current_wf is None
+    assert task_audit.current_context() == task_audit.TaskAuditContext()
     assert EventType.END_WORKFLOW in [call.args[0] for call in runner.fire_event.call_args_list]
     if failure != "initialize":
         origin = next(e for e in events if e["action"] == "workflow.execution.initialized")["event_id"]
@@ -373,6 +380,55 @@ def test_workflow_audit_scope_survives_initialization_callbacks(audit_file, muta
     ]
     assert all(event["scope"] == "research cohort" for event in (initialized, controlled, finalized))
     assert controlled["reference"] == finalized["reference"] == initialized["event_id"]
+
+
+def test_evaluation_summaries_reference_their_workflow_initialization(audit_file, tmp_path, monkeypatch):
+    _, path = audit_file
+    runner, _ = _runner()
+    runner.current_wf = None
+    summaries = {}
+
+    def save_after_result(controller):
+        result_context = runner.engine.new_context()
+        result_context.set_prop(FLContextKey.EFFECTIVE_JOB_SCOPE_NAME, "replacement scope", private=True, sticky=False)
+        task = Task(AppConstants.TASK_VALIDATION, Shareable(), props={AppConstants.META_DATA: {}})
+        client_task = ClientTask(Client("site-1", "client-token"), task)
+        client_task.result = FLModelUtils.to_shareable(FLModel(metrics={"accuracy": 0.9}))
+        controller._process_result(client_task, result_context)
+        assert controller.fl_ctx is result_context
+        controller.save_results()
+
+    for workflow_id in ("evaluation-1", "evaluation-2"):
+        controller = CrossSiteEval()
+        run_dir = tmp_path / workflow_id
+        monkeypatch.setattr(controller, "communicator", Mock())
+        monkeypatch.setattr(controller, "initialize", Mock())
+        monkeypatch.setattr(controller, "stop_controller", Mock())
+        monkeypatch.setattr(controller, "get_run_dir", Mock(return_value=str(run_dir)))
+        monkeypatch.setattr(controller, "info", Mock())
+        monkeypatch.setattr(controller, "event", Mock())
+        monkeypatch.setattr(controller, "run", partial(save_after_result, controller))
+        runner.config.workflows.append(SimpleNamespace(id=workflow_id, controller=controller))
+        summaries[workflow_id] = run_dir / controller._results_dir / controller._json_file_name
+
+    runner._execute_run()
+
+    initialized = _new_records(path, "workflow.execution.initialized")
+    outputs = _new_records(path, "evaluation.output.")
+    assert len(initialized) == len(summaries)
+    assert len(outputs) == 4 * len(summaries)
+    for index, (workflow_id, event) in enumerate(zip(summaries, initialized)):
+        assert event["message"] == f'workflow="{workflow_id}"'
+        assert json.loads(summaries[workflow_id].read_text()) == {}
+        linked = outputs[4 * index : 4 * (index + 1)]
+        assert [record["action"] for record in linked] == [
+            "evaluation.output.started",
+            "evaluation.output.stage_returned",
+            "evaluation.output.stage_returned",
+            "evaluation.output.returned",
+        ]
+        assert all(record["scope"] == event["scope"] for record in linked)
+        assert all(record.get("reference") == event["event_id"] for record in linked)
 
 
 def test_new_recording_failure_does_not_replay_assignment(audit_file, monkeypatch):
@@ -492,3 +548,29 @@ def test_result_filter_cannot_replace_approved_scope_or_workflow(audit_file, mon
     assigned.task.props["___mgr"].check_task_result.assert_called_once()
     assert assigned.result.get_return_code() == (ReturnCode.TASK_RESULT_FILTER_ERROR if filter_error else ReturnCode.OK)
     assert ("task.result.filter_error" in [event["action"] for event in events]) == filter_error
+
+
+def test_evaluation_result_preserves_approved_scope_after_filtering(audit_file, monkeypatch):
+    _, path = audit_file
+    runner, assigned, context = _assignment()
+    controller = CrossSiteModelEval()
+    monkeypatch.setattr(controller, "fire_event", Mock())
+    assigned.task.result_received_cb = controller._receive_val_result_cb
+
+    def filter_result(_name, result, fl_ctx, *args, **kwargs):
+        fl_ctx.set_prop(FLContextKey.EFFECTIVE_JOB_SCOPE_NAME, "replacement scope", private=True, sticky=False)
+        result.set_return_code(ReturnCode.EXECUTION_RESULT_ERROR)
+        return result
+
+    monkeypatch.setattr(subject, "apply_filters", filter_result)
+    runner.process_submission(assigned.client, assigned.task.name, assigned.id, _result(assigned), context)
+
+    assert context.get_prop(FLContextKey.EFFECTIVE_JOB_SCOPE_NAME) == "replacement scope"
+    assert context.get_prop(FLContextKey.TASK_RESULT_RECEIPT) == TaskResultReceipt.RECEIVED
+    (receipt,) = _new_records(path, "task.result.received")
+    assert receipt["scope"] == "research cohort"
+    assert receipt["reference"] == _legacy_result_receipt(path)["event_id"]
+    evaluation = _new_records(path, "evaluation.result.")
+    assert [record["action"] for record in evaluation] == ["evaluation.result.started", "evaluation.result.rejected"]
+    assert all(record["scope"] == receipt["scope"] for record in evaluation)
+    assert all(record.get("reference") == receipt["reference"] for record in evaluation)

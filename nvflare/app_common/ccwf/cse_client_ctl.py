@@ -255,14 +255,10 @@ class CrossSiteEvalClientController(ClientSideController):
         already saved to disk by PTFileModelPersistor during _process_final_result(),
         so loading from the persistor is both correct and efficient (RC12 Bug 2).
 
-        Inventory key selection: the server sends model_name="best_model" (a semantic
-        label from ModelName.BEST_MODEL), but PTFileModelPersistor keys are
-        filesystem-derived ("FL_global_model", "best_FL_global_model").
-        persistor.get("best_model") always returns None, so we scan the inventory.
-        When model_name contains "best", we prefer an inventory key containing "best".
-        We take the LAST such key (not the first) because PTFileModelPersistor adds
-        the source/initial checkpoint first — if it happens to contain "best" in its
-        name (e.g. "best_initial_model"), we must not mistake it for the trained best.
+        The server requests "best_model", while file persistors typically use
+        checkpoint filenames. Exclude initial checkpoints from both direct and
+        fallback lookup, even if the source file is named "best_model". They
+        remain available for explicit global evaluation.
         """
         # ── Persistor path (preferred for external-process executors) ─────────────
         if self.persistor:
@@ -275,35 +271,32 @@ class CrossSiteEvalClientController(ClientSideController):
                 )
             else:
                 try:
-                    model_learnable = self.persistor.get(model_name, fl_ctx)
-                    if not model_learnable:
-                        # model_name (e.g. "best_model") may not match inventory keys
-                        # (e.g. "FL_global_model", "best_FL_global_model").
-                        inventory = self.persistor.get_model_inventory(fl_ctx)
-                        if inventory:
-                            want_best = "best" in model_name.lower()
-                            best_key = None
-                            fallback_key = None
-                            for key in inventory:
-                                if want_best and "best" in key.lower():
-                                    best_key = key  # keep iterating — last "best" key wins
-                                if fallback_key is None:
-                                    fallback_key = key
-                            chosen_key = best_key or fallback_key
-                            if chosen_key:
-                                model_learnable = self.persistor.get(chosen_key, fl_ctx)
-                                if model_learnable:
-                                    self.log_info(
-                                        fl_ctx,
-                                        f"loaded local model from inventory key '{chosen_key}' "
-                                        f"(requested name: '{model_name}')",
-                                    )
-                                else:
-                                    self.log_warning(
-                                        fl_ctx,
-                                        f"persistor inventory key '{chosen_key}' found but returned None "
-                                        f"(checkpoint may have been deleted); falling back to executor",
-                                    )
+                    inventory = self.persistor.get_model_inventory(fl_ctx) or {}
+                    candidates = [
+                        key for key, desc in inventory.items() if (desc.props or {}).get("source") != "initial_ckpt"
+                    ]
+                    # Some persistors resolve semantic names without listing them in the inventory.
+                    model_learnable = None
+                    if model_name not in inventory or model_name in candidates:
+                        model_learnable = self.persistor.get(model_name, fl_ctx)
+                    if not model_learnable and candidates:
+                        chosen_key = candidates[0]
+                        if "best" in model_name.lower():
+                            # Preserve the last matching key for inventories with multiple best models.
+                            chosen_key = next((k for k in reversed(candidates) if "best" in k.lower()), chosen_key)
+                        model_learnable = self.persistor.get(chosen_key, fl_ctx)
+                        if model_learnable:
+                            self.log_info(
+                                fl_ctx,
+                                f"loaded local model from inventory key '{chosen_key}' "
+                                f"(requested name: '{model_name}')",
+                            )
+                        else:
+                            self.log_warning(
+                                fl_ctx,
+                                f"persistor inventory key '{chosen_key}' found but returned None "
+                                f"(checkpoint may have been deleted); falling back to executor",
+                            )
                     if model_learnable:
                         dxo = model_learnable_to_dxo(model_learnable)
                         model = dxo.to_shareable()

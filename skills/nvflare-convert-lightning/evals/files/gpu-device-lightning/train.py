@@ -20,9 +20,13 @@ from torch.utils.data import DataLoader, TensorDataset
 
 def main():
     accelerator = "gpu" if torch.cuda.is_available() else "cpu"
-    dataset = TensorDataset(torch.randn(8, 4), torch.randint(0, 2, (8,)))
+    generator = torch.Generator().manual_seed(42)
+    features = torch.randn(12, 4, generator=generator)
+    labels = torch.randint(0, 2, (12,), generator=generator)
+    train_loader = DataLoader(TensorDataset(features[:8], labels[:8]), batch_size=4)
+    val_loader = DataLoader(TensorDataset(features[8:], labels[8:]), batch_size=4)
     trainer = pl.Trainer(max_epochs=1, accelerator=accelerator, devices=1, logger=False)
-    trainer.fit(LitNet(), DataLoader(dataset, batch_size=4))
+    trainer.fit(LitNet(), train_loader, val_loader)
 
 
 if __name__ == "__main__":

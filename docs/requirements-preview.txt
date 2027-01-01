@@ -1,5 +1,5 @@
 # Sphinx extensions only for the local --skip-api preview.
-# Linux x86_64 / Python 3.10 uses docs/constraints.txt for exact versions.
+# Linux x86_64 / Python 3.11 uses docs/constraints.txt for exact versions.
 sphinx>=5
 sphinx_rtd_theme
 recommonmark

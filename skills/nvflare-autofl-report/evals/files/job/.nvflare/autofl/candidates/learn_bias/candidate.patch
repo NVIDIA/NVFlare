@@ -1,0 +1,28 @@
+--- a/client.py
++++ b/client.py
+@@ -38,9 +38,11 @@
+     while flare.is_running():
+         model = flare.receive()
+         weights = np.asarray(model.params[NPConstants.NUMPY_KEY])
+-        probabilities = 1 / (1 + np.exp(-np.clip(train_x @ weights, -30, 30)))
+-        updated = weights - args.lr * (train_x.T @ (probabilities - train_y)) / len(train_x)
+-        accuracy = float(np.mean((valid_x @ updated > 0) == valid_y))
++        probabilities = 1 / (1 + np.exp(-np.clip(train_x @ weights[:2] + weights[2], -30, 30)))
++        error = probabilities - train_y
++        gradient = np.r_[train_x.T @ error / len(train_x), error.mean()]
++        updated = weights - args.lr * gradient
++        accuracy = float(np.mean((valid_x @ updated[:2] + updated[2] > 0) == valid_y))
+         flare.send(
+             flare.FLModel(
+                 params={NPConstants.NUMPY_KEY: updated},
+--- a/job.py
++++ b/job.py
+@@ -30,7 +30,7 @@
+         name=args.name,
+         min_clients=args.n_clients,
+         num_rounds=args.num_rounds,
+-        model=[0.0, 0.0],
++        model=[0.0, 0.0, 0.0],
+         train_script="client.py",
+         train_args=f"--lr {args.lr}",
+         key_metric="accuracy",

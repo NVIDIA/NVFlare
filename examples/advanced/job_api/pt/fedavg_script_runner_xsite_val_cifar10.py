@@ -23,6 +23,7 @@ from nvflare import FedJob
 from nvflare.apis.dxo import DataKind
 from nvflare.app_common.aggregators.intime_accumulate_model_aggregator import InTimeAccumulateWeightedAggregator
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
 from nvflare.app_common.widgets.validation_json_generator import ValidationJsonGenerator
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
@@ -173,7 +174,7 @@ if __name__ == "__main__":
 
     job = FedJob(name="cifar10_fedavg_xsite_val")
 
-    # Add TensorBoard receiver on server (for external process mode)
+    # Add TensorBoard receiver on server
     job.to_server(TBAnalyticsReceiver(events=["fed.analytix_log_stats"]))
 
     # Set up model persistor and shareable generator
@@ -228,6 +229,8 @@ if __name__ == "__main__":
         job.to(executor, target, tasks=["train", "validate", "submit_model"])
         # Add local TB receiver for each client
         job.to(TBAnalyticsReceiver(events=["analytix_log_stats"]), target)
+        # Send each client's metrics to the server receiver
+        job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), target, id="event_to_fed")
 
     # job.export_job("/tmp/nvflare/jobs/job_config")
     job.simulator_run("/tmp/nvflare/jobs/workdir/pt_xsite_val", gpu="0")

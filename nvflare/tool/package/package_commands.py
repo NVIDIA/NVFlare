@@ -34,7 +34,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 
 from nvflare.apis.utils.format_check import name_check
-from nvflare.lighter.constants import AdminRole, CtxKey, ParticipantType, PropKey
+from nvflare.lighter.constants import AdminRole, CtxKey, ParticipantType, PropKey, ProvFileName
 from nvflare.lighter.entity import Project
 from nvflare.lighter.impl.cert import CertBuilder
 from nvflare.lighter.impl.signature import SignatureBuilder
@@ -49,6 +49,8 @@ from nvflare.tool.cert.cert_constants import (
     ADMIN_CERT_TYPES,
     CA_INFO_FIELD,
     DEFAULT_PROVISION_VERSION,
+    JOB_CA_CERT_HASH_FIELD,
+    JOB_CA_CSR_HASH_FIELD,
     KIT_TYPE_TO_ROLE,
     PROVISION_VERSION_FIELD,
     ROOTCA_FINGERPRINT_FIELD,
@@ -297,12 +299,16 @@ class PrebuiltCertBuilder(Builder):
         rootca_path: str = None,
         target_name: str = None,
         cert_map: dict = None,
+        job_ca_cert_path: str = None,
+        job_ca_key_path: str = None,
     ):
         self.cert_path = cert_path
         self.key_path = key_path
         self.rootca_path = rootca_path
         self.target_name = target_name
         self.cert_map = cert_map  # {participant_name: (cert_path, key_path)}
+        self.job_ca_cert_path = job_ca_cert_path
+        self.job_ca_key_path = job_ca_key_path
 
     def build(self, project: Project, ctx):
         built_count = 0
@@ -323,6 +329,17 @@ class PrebuiltCertBuilder(Builder):
             if p.type == ParticipantType.SERVER:
                 cert_dst = os.path.join(kit_dir, "server.crt")
                 key_dst = os.path.join(kit_dir, "server.key")
+                if self.job_ca_cert_path:
+                    _write_file_nofollow(
+                        os.path.join(kit_dir, ProvFileName.JOB_CA_CERT),
+                        _read_file_nofollow(self.job_ca_cert_path),
+                        mode=0o644,
+                    )
+                    _write_file_nofollow(
+                        os.path.join(kit_dir, ProvFileName.JOB_CA_KEY),
+                        _read_file_nofollow(self.job_ca_key_path),
+                        mode=0o600,
+                    )
             else:
                 cert_dst = os.path.join(kit_dir, "client.crt")
                 key_dst = os.path.join(kit_dir, "client.key")
@@ -742,6 +759,8 @@ def _build_selected_participant_package(
     custom_builders=None,
     provision_version: str = None,
     rootca_fingerprint: str = None,
+    job_ca_cert_path: str = None,
+    job_ca_key_path: str = None,
 ):
     """Build exactly one participant through the existing provisioner/builders."""
     if name == _DUMMY_SERVER_NAME:
@@ -841,6 +860,8 @@ def _build_selected_participant_package(
         key_path=key_path,
         rootca_path=rootca_path,
         target_name=name,
+        job_ca_cert_path=job_ca_cert_path,
+        job_ca_key_path=job_ca_key_path,
     )
     provisioner = Provisioner(
         root_dir=workspace,
@@ -1409,6 +1430,21 @@ def _validate_signed_hashes(signed_meta: dict, file_contents: dict) -> bool:
                 exit_code=4,
             )
             return False
+
+    # A job CA approval is the approved request hash, the certificate hash and the certificate:
+    # all three together, or none for a request made before job CA support.
+    expected = _expected_hash(signed_meta, JOB_CA_CERT_HASH_FIELD)
+    job_ca_cert = file_contents.get(ProvFileName.JOB_CA_CERT)
+    job_ca_items = (bool(_expected_hash(signed_meta, JOB_CA_CSR_HASH_FIELD)), bool(expected), job_ca_cert is not None)
+    if len(set(job_ca_items)) != 1 or (expected and _hash_bytes(job_ca_cert) != expected):
+        output_error_message(
+            "INVALID_SIGNED_ZIP",
+            f"{ProvFileName.JOB_CA_CERT} in signed zip does not match the signed metadata.",
+            "Ask the Project Admin to regenerate the signed zip.",
+            None,
+            exit_code=4,
+        )
+        return False
     return True
 
 
@@ -1516,6 +1552,11 @@ def _load_signed_zip(input_path: str):
                 )
                 return signed_meta, site_meta, cert_name, file_contents
             cert_names = sorted(n for n in names if n.endswith(".crt"))
+            # job_ca.crt is the job CA only beside a participant certificate; alone it is the
+            # certificate of a participant approved under that name before it was reserved
+            has_job_ca = len(cert_names) == 2 and ProvFileName.JOB_CA_CERT in cert_names
+            if has_job_ca:
+                cert_names.remove(ProvFileName.JOB_CA_CERT)
             if len(cert_names) != 1:
                 output_error_message(
                     "INVALID_SIGNED_ZIP",
@@ -1527,6 +1568,8 @@ def _load_signed_zip(input_path: str):
                 return signed_meta, site_meta, cert_name, file_contents
             cert_name = cert_names[0]
             expected = required | {cert_name}
+            if has_job_ca:
+                expected.add(ProvFileName.JOB_CA_CERT)
             if names != expected:
                 extra = ", ".join(sorted(names - expected))
                 output_error_message(
@@ -1543,6 +1586,7 @@ def _load_signed_zip(input_path: str):
                 ("site.yaml", "site.yaml"),
                 ("rootCA.pem", "rootCA.pem"),
                 ("cert", cert_name),
+                *([(ProvFileName.JOB_CA_CERT, ProvFileName.JOB_CA_CERT)] if has_job_ca else []),
             ):
                 content = _read_zip_member_limited(zf, member_name, input_path)
                 if content is None:
@@ -2105,6 +2149,12 @@ def _validate_local_request_metadata(request_meta: dict, signed_meta: dict) -> b
     if signed_csr_hash and _normalize_hash(request_meta["csr_sha256"]) != signed_csr_hash:
         _request_metadata_mismatch("csr_sha256 differs")
         return False
+
+    # the approval must answer the job CA request this server made: the same one, or none if it made none
+    requested_job_ca = _normalize_hash(request_meta.get(JOB_CA_CSR_HASH_FIELD) or "")
+    if requested_job_ca != _expected_hash(signed_meta, JOB_CA_CSR_HASH_FIELD):
+        _request_metadata_mismatch(f"{JOB_CA_CSR_HASH_FIELD} differs")
+        return False
     return True
 
 
@@ -2121,6 +2171,10 @@ def _write_materialized_signed_files(
             _write_file_nofollow(site_yaml_path, yaml.safe_dump(site_meta).encode("utf-8"))
         _write_file_nofollow(os.path.join(request_dir, f"{identity['name']}.crt"), file_contents["cert"])
         _write_file_nofollow(os.path.join(request_dir, "rootCA.pem"), file_contents["rootCA.pem"])
+        if ProvFileName.JOB_CA_CERT in file_contents:
+            _write_file_nofollow(
+                os.path.join(request_dir, ProvFileName.JOB_CA_CERT), file_contents[ProvFileName.JOB_CA_CERT]
+            )
     except OSError as e:
         output_error("OUTPUT_DIR_NOT_WRITABLE", path=request_dir, detail=str(e))
         return False
@@ -2282,6 +2336,33 @@ def _handle_signed_zip_package(args):
         if cert is None:
             return 1
 
+        job_ca_cert_path = None
+        job_ca_key_path = None
+        if ProvFileName.JOB_CA_CERT in file_contents:
+            if cert_kit_type != "server":
+                output_error_message(
+                    "INVALID_SIGNED_ZIP",
+                    f"Signed zip for a {cert_kit_type} must not contain {ProvFileName.JOB_CA_CERT}.",
+                    "Ask the Project Admin to regenerate the signed zip.",
+                    None,
+                    exit_code=4,
+                )
+                return 1
+            job_ca_key_path = os.path.join(resolved_request_dir, ProvFileName.JOB_CA_KEY)
+            if not os.path.isfile(job_ca_key_path):
+                output_error(
+                    "KEY_NOT_FOUND",
+                    exit_code=1,
+                    path=job_ca_key_path,
+                    detail="Use --request-dir to point to the local request folder that contains the job CA key.",
+                )
+                return 1
+            temp_job_ca_cert = os.path.join(tmp_dir, ProvFileName.JOB_CA_CERT)
+            _write_file_nofollow(temp_job_ca_cert, file_contents[ProvFileName.JOB_CA_CERT])
+            if _validate_cert_material(temp_job_ca_cert, job_ca_key_path, temp_rootca, validate_key_match=True) is None:
+                return 1
+            job_ca_cert_path = os.path.join(resolved_request_dir, ProvFileName.JOB_CA_CERT)
+
         local_project = None
         local_participant = None
         local_custom_builders = None
@@ -2336,6 +2417,8 @@ def _handle_signed_zip_package(args):
             custom_builders=custom_builders,
             provision_version=ca_info[PROVISION_VERSION_FIELD],
             rootca_fingerprint=ca_info[ROOTCA_FINGERPRINT_FIELD],
+            job_ca_cert_path=job_ca_cert_path,
+            job_ca_key_path=job_ca_key_path,
         )
         if not isinstance(result, dict):
             return result

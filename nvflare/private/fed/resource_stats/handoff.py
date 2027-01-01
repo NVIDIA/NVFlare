@@ -21,17 +21,22 @@ bounded regular-file reads prevent file symlinks from redirecting parent I/O.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
 import stat
+import time
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
 
 from .measurements import canonical_json_bytes
 
 MAX_TERMINAL_HANDOFF_BYTES = 1024 * 1024
+_OPEN_RETRY_TIMEOUT = 0.25
+_OPEN_RETRY_INTERVAL = 0.01
 
 LAUNCH_GENERATION_OPTION = "resource_launch_generation"
 _DIRECTORY_OPEN_FLAGS = (
@@ -60,13 +65,17 @@ def launch_generation_from_options(options: list[str], *, option_name: str = LAU
     return ""
 
 
-def _handoff_filename(generation: str) -> str:
+def _check_generation(generation: str) -> None:
     if (
         not isinstance(generation, str)
         or not 1 <= len(generation) <= 128
         or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in generation)
     ):
         raise InvalidTerminalHandoff("invalid launch generation")
+
+
+def _handoff_filename(generation: str) -> str:
+    _check_generation(generation)
     return f"terminal_handoff.{generation}.json"
 
 
@@ -74,16 +83,27 @@ def terminal_handoff_path(run_dir: str | Path, *, launch_generation: str) -> Pat
     return Path(run_dir) / _handoff_filename(launch_generation)
 
 
-def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int:
-    """Anchor file operations to the assigned run directory without following a symlink."""
+def _open_handoff_directory(run_dir: str | Path) -> int:
+    """Anchor file operations to the existing run directory without following a symlink."""
 
-    root = Path(run_dir)
-    if not _SECURE_HANDOFF_DIR_FD or (create and not _SECURE_HANDOFF_WRITE_DIR_FD):
+    if not _SECURE_HANDOFF_DIR_FD:
         raise OSError("resource handoff requires directory-relative filesystem operations")
-    if create:
-        root.mkdir(parents=True, exist_ok=True)
+    return os.open(run_dir, _DIRECTORY_OPEN_FLAGS)
 
-    return os.open(root, _DIRECTORY_OPEN_FLAGS)
+
+def _publish_report(directory_fd: int, filename: str, data: bytes, temporary: str) -> None:
+    """Publish bytes atomically within the caller's open directory."""
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=directory_fd)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as stream:
+            stream.write(data)
+        os.replace(temporary, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=directory_fd)
+        raise
+    finally:
+        os.close(fd)
 
 
 def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, launch_generation: str) -> Path:
@@ -94,26 +114,14 @@ def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, l
     data = canonical_json_bytes(handoff)
     if len(data) > MAX_TERMINAL_HANDOFF_BYTES:
         raise InvalidTerminalHandoff("terminal handoff exceeds its size limit")
-    path = Path(run_dir) / filename
-    directory_fd = _open_handoff_directory(run_dir, create=True)
-    temp_name = f".terminal-{secrets.token_hex(16)}.tmp"
-    fd = None
+    if not _SECURE_HANDOFF_WRITE_DIR_FD:
+        raise OSError("resource handoff requires directory-relative filesystem operations")
+    directory_fd = _open_handoff_directory(run_dir)
     try:
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=directory_fd)
-        with os.fdopen(fd, "wb", closefd=False) as stream:
-            stream.write(data)
-        os.replace(temp_name, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
-        return path
+        _publish_report(directory_fd, filename, data, f".terminal-{secrets.token_hex(16)}.tmp")
     finally:
-        try:
-            if fd is not None:
-                os.close(fd)
-                try:
-                    os.unlink(temp_name, dir_fd=directory_fd)
-                except FileNotFoundError:
-                    pass
-        finally:
-            os.close(directory_fd)
+        os.close(directory_fd)
+    return Path(run_dir) / filename
 
 
 def read_terminal_handoff(run_dir: str | Path, *, expected_generation: str) -> Optional[dict[str, Any]]:
@@ -134,7 +142,22 @@ def read_terminal_handoff(run_dir: str | Path, *, expected_generation: str) -> O
         flags |= getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NONBLOCK", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(filename, flags, dir_fd=directory_fd)
+        # NFS can reject a nonblocking open while recalling a write delegation.
+        retry_deadline = None
+        while True:
+            try:
+                fd = os.open(filename, flags, dir_fd=directory_fd)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                now = time.monotonic()
+                if retry_deadline is None:
+                    retry_deadline = now + _OPEN_RETRY_TIMEOUT
+                remaining = retry_deadline - now
+                if remaining <= 0:
+                    raise
+                time.sleep(min(_OPEN_RETRY_INTERVAL, remaining))
         file_stat = os.fstat(fd)
         if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > MAX_TERMINAL_HANDOFF_BYTES:
             return None

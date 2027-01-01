@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import random
 import re
 
@@ -60,6 +61,13 @@ def check_positive_number(name, value):
         raise TypeError(f"{name} must be a number, but got {type(value)}.")
     if value <= 0:
         raise ValueError(f"{name} must > 0, but got {value}")
+
+
+def check_positive_finite_number(name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number, but got {type(value)}.")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be finite and > 0, but got {value}")
 
 
 def check_number_range(name, value, min_value=None, max_value=None):

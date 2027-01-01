@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DataKind
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME, USER_SETTABLE_JOB_META_KEYS, JobMetaKey
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
 from nvflare.fuel.utils.import_utils import optional_import
 from nvflare.fuel.utils.secret_utils import warn_on_potential_secrets, warn_on_unsupported_secret_refs
 from nvflare.job_config.api import FedJob, validate_target_name
@@ -350,13 +351,10 @@ def add_experiment_tracking(
     recipe: Recipe,
     tracking_type: str,
     tracking_config: Optional[dict] = None,
-    client_side: bool = False,
-    server_side: bool = True,
-    clients: Optional[List[str]] = None,
 ):
     """Add experiment tracking to a recipe.
 
-    Adds tracking receivers to the server and/or clients to collect and log metrics during training.
+    Every client streams its metrics to the server, where a tracking receiver records them.
 
     Args:
         recipe: Recipe instance to augment with experiment tracking.
@@ -367,36 +365,13 @@ def add_experiment_tracking(
             generated job definition and must never contain actual credentials; configure
             authentication through the executing site's environment or a mounted secret
             instead.
-        client_side: If True, add tracking to clients (each client tracks locally).
-        server_side: If True, add tracking to server (aggregates metrics from all clients). Default: True.
-        clients: Optional list of client names for client-side tracking. If None, the
-            client-side receiver is added to all clients. Only valid with client_side=True.
-            To give sites different receiver configs (e.g. per-site experiment names), call this
-            function once per site with that site's tracking_config and clients=[site].
-            Targeting specific clients requires the recipe's client apps to be per-site
-            (call set_per_site_config immediately after constructing a supported recipe), and
-            each name must match an existing per-site client app; with the default
-            all-clients topology or unknown site names, targeted placement raises ValueError.
 
     Examples:
-        # Server-side MLflow tracking with local storage and recipe-derived names
+        # MLflow with local storage and recipe-derived names
         add_experiment_tracking(recipe, "mlflow")
 
-        # Client-side tracking only (each client tracks independently)
-        add_experiment_tracking(recipe, "mlflow", client_side=True, server_side=False)
-
-        # Both server and client tracking
-        add_experiment_tracking(recipe, "mlflow", {...}, client_side=True, server_side=True)
-
-        # Per-site client tracking configs (one call per site)
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-1-experiment"}},
-            client_side=True, server_side=False, clients=["site-1"],
-        )
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-2-experiment"}},
-            client_side=True, server_side=False, clients=["site-2"],
-        )
+        # MLflow with an explicit experiment name
+        add_experiment_tracking(recipe, "mlflow", {"kw_args": {"experiment_name": "my-experiment"}})
     """
     tracking_config = tracking_config or {}
     warn_on_potential_secrets(tracking_config, context="tracking_config")
@@ -404,7 +379,7 @@ def add_experiment_tracking(
     if tracking_type not in TRACKING_REGISTRY:
         raise ValueError(f"Invalid tracking type: {tracking_type}")
 
-    tracking_config = copy.deepcopy(tracking_config) if tracking_config else {}
+    tracking_config = copy.deepcopy(tracking_config)
     if tracking_type == "mlflow":
         kw_args = tracking_config.get("kw_args")
         if kw_args is None:
@@ -414,17 +389,7 @@ def add_experiment_tracking(
             raise TypeError(f"MLflow kw_args must be a dict, got {type(kw_args).__name__}")
         recipe_name = getattr(recipe, "name", None) or getattr(recipe._job, "name", None) or "nvflare"
         kw_args.setdefault("experiment_name", f"{recipe_name}-experiment")
-
-    if not server_side and not client_side:
-        raise ValueError("At least one of server_side or client_side must be True")
-
-    if clients is not None:
-        if not client_side:
-            raise ValueError("clients is only used for client-side tracking; set client_side=True")
-        if not isinstance(clients, list) or not all(isinstance(c, str) for c in clients):
-            raise TypeError(f"clients must be a list of str, got {clients!r}")
-        if not clients:
-            raise ValueError("clients must not be empty; omit it to add tracking to all clients")
+        kw_args.setdefault("run_name", f"{recipe_name}-Server")
 
     _, flag = optional_import(TRACKING_REGISTRY[tracking_type]["package"])
     if not flag:
@@ -435,29 +400,11 @@ def add_experiment_tracking(
     module = importlib.import_module(TRACKING_REGISTRY[tracking_type]["receiver_module"])
     receiver_class = getattr(module, TRACKING_REGISTRY[tracking_type]["receiver_class"])
 
-    # Add server-side tracking
-    if server_side:
-        server_config = copy.deepcopy(tracking_config)
-        if tracking_type == "mlflow":
-            server_config["kw_args"].setdefault("run_name", f"{recipe_name}-Server")
-        receiver = receiver_class(**server_config)
-        recipe._job.to_server(receiver, "receiver")
-
-    # Add client-side tracking
-    if client_side:
-        # For client-side tracking, need to configure local events
-        # Deep copy to avoid shared mutable state (tracking_config may contain nested dicts)
-        client_config = copy.deepcopy(tracking_config)
-        if tracking_type == "mlflow":
-            client_config["kw_args"].setdefault("run_name", f"{recipe_name}-Client")
-        # Override events to track local analytics (not federated)
-        if "events" not in client_config:
-            client_config["events"] = [ANALYTIC_EVENT_TYPE]
-
-        client_receiver = receiver_class(**client_config)
-        # Route through the recipe placement layer so existing per-site client apps
-        # are preserved (to_clients would target ALL_SITES even when per-site apps exist).
-        recipe._add_to_client_apps(client_receiver, clients=clients, id="client_receiver")
+    receiver = receiver_class(**tracking_config)
+    recipe._job.to_server(receiver, "receiver")
+    # Do not send client metrics unless a server receiver subscribes to them.
+    if FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE in receiver.events:
+        recipe._stream_client_metrics = True
 
 
 def add_final_global_evaluation(
@@ -468,8 +415,11 @@ def add_final_global_evaluation(
     """Evaluate a PyTorch recipe's final global model on selected clients.
 
     Unlike full cross-site evaluation, this helper does not ask clients to
-    submit their local models. It locates the recipe's persisted global model
-    and sends only that model for validation after training.
+    submit their local models. Clients must handle ``flare.is_evaluate()`` and
+    return metrics only. File locators can also report other checkpoints under
+    separate names. Disk-backed FedAvg and FedProx stream the last aggregate
+    directly, even when early stopping retained an earlier best checkpoint.
+    If every round was skipped, they stream the unchanged starting checkpoint.
 
     Args:
         recipe: PyTorch recipe to augment with final global model evaluation.
@@ -481,12 +431,11 @@ def add_final_global_evaluation(
     Raises:
         TypeError: If ``participating_clients`` is not a list of strings.
         ValueError: If ``participating_clients`` is empty, the recipe is not
-            PyTorch, or the recipe has no model persistor.
+            PyTorch, or the recipe lacks a compatible model persistor.
         RuntimeError: If a cross-site evaluation workflow is already configured.
     """
     from nvflare.app_common.widgets.validation_json_generator import ValidationJsonGenerator
     from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
-    from nvflare.app_opt.pt.file_model_locator import PTFileModelLocator
     from nvflare.job_config.script_runner import FrameworkType
 
     if getattr(recipe, "_cse_added", False) or _has_cross_site_eval_workflow(recipe._job):
@@ -507,6 +456,32 @@ def add_final_global_evaluation(
     if not isinstance(comp_ids, dict):
         raise ValueError("final global evaluation requires a recipe that tracks component IDs")
 
+    if getattr(recipe, "enable_disk_aggregation", False):
+        from nvflare.app_opt.pt.disk_fedavg_components import DiskFedAvgFinalEval, DiskFedAvgPersistor
+
+        if not comp_ids.get("persistor_id") or not isinstance(
+            getattr(recipe, "model_persistor", None), DiskFedAvgPersistor
+        ):
+            raise ValueError("final global evaluation with enable_disk_aggregation=True requires DiskFedAvgPersistor")
+        controller = DiskFedAvgFinalEval(
+            participating_clients=participating_clients, validation_timeout=validation_timeout
+        )
+    else:
+        controller = CrossSiteModelEval(
+            model_locator_id=_final_model_locator_id(recipe, comp_ids),
+            submit_model_task_name="",
+            validation_timeout=validation_timeout,
+            participating_clients=participating_clients,
+        )
+
+    recipe._job.to_server(ValidationJsonGenerator())
+    recipe._job.to_server(controller)
+    recipe._cse_added = True
+
+
+def _final_model_locator_id(recipe: Recipe, comp_ids: dict) -> str:
+    from nvflare.app_opt.pt.file_model_locator import PTFileModelLocator
+
     model_locator_id = comp_ids.get("locator_id", "")
     if not model_locator_id:
         persistor_id = comp_ids.get("persistor_id", "")
@@ -518,17 +493,7 @@ def add_final_global_evaluation(
         if not isinstance(model_locator_id, str) or not model_locator_id:
             raise RuntimeError("failed to register the final global model locator")
         comp_ids["locator_id"] = model_locator_id
-
-    recipe._job.to_server(ValidationJsonGenerator())
-    recipe._job.to_server(
-        CrossSiteModelEval(
-            model_locator_id=model_locator_id,
-            submit_model_task_name="",
-            validation_timeout=validation_timeout,
-            participating_clients=participating_clients,
-        )
-    )
-    recipe._cse_added = True
+    return model_locator_id
 
 
 def add_cross_site_evaluation(
@@ -640,14 +605,16 @@ def add_cross_site_evaluation(
             all clients connected at controller start are used.
 
     Raises:
-        ValueError: If the recipe doesn't have a framework attribute or uses an unsupported framework.
+        ValueError: If the recipe doesn't have a framework attribute, uses an unsupported framework,
+            or enables disk-backed aggregation.
         RuntimeError: If cross-site evaluation has already been added to this recipe.
 
     Note:
         - Currently supports PyTorch, NumPy, and TensorFlow frameworks.
         - **NumPy recipes using `NumpyFedAvgRecipe`**: Validators (NPValidator) are automatically
           added to clients to handle validation tasks. The idempotency check prevents duplicate
-          CSE augmentation and validator registration.
+          CSE augmentation and validator registration. With `evaluate_final_model=True`, no validator
+          is added and the client script handles all validation tasks through `flare.is_evaluate()`.
         - **Unified `FedAvgRecipe` with `framework=FrameworkType.NUMPY`**: Uses the same Client API
           validation pattern as PyTorch and TensorFlow. Your client script should handle
           `flare.is_evaluate()` and return metrics for validation tasks.
@@ -671,6 +638,12 @@ def add_cross_site_evaluation(
             "Calling add_cross_site_evaluation() multiple times would create duplicate "
             "model locators, validators, and controllers, which can cause unexpected behavior. "
             "Please call this function only once per recipe instance."
+        )
+
+    if getattr(recipe, "enable_disk_aggregation", False):
+        raise ValueError(
+            "add_cross_site_evaluation is not supported when enable_disk_aggregation=True: "
+            "disk-backed aggregation does not support model inventory. Use add_final_global_evaluation instead."
         )
 
     # Auto-detect framework from recipe

@@ -1,199 +1,518 @@
-# SDK GPU validation and operating limits
+# GPU validation and operating limits
 
-The [GB300 SDK validation report](../SDK_VALIDATION_GB300.md) covers the current
-nested-auditor API and context-attribute baseline. It includes 24 fresh, prespecified
-training-and-evaluation workflows at
-[`6270840c1`](https://github.com/holgerroth/NVFlare/commit/6270840c1d32510b22eb91a8a848bfb87246468d)
-and a separate complete GPU/Hugging Face probe of the inference-mask fix at
-[`28c5defc4`](https://github.com/holgerroth/NVFlare/commit/28c5defc4433d5ed8cf7c7dc47828d722230eed9).
-Both GPU probes reran fresh reference preparation, numerical parity, real two-client
-training, expected audit coverage, job export and final global-checkpoint auditing.
-The 24-workflow matrix was not replayed or relabeled as the later revision.
+The [Hugging Face walkthrough](README.md#run) was exercised on one H100 NVL on
+December 9, 2026. It prepares a public reference, trains two federated clients,
+checks scheduled audits, exports the job and evaluates validation-selected global
+checkpoints. The [results](README.md#measured-h100-comparison) cover weights
+0, 0.5, 1, 2 and 4 on the same seed, initialization, reference and cohorts.
 
-**The H100 measurements below remain historical**, validated November 6, 2026 at
-[`778d632e35bd46c8b40a928837d43a55d0931373`](https://github.com/holgerroth/NVFlare/commit/778d632e35bd46c8b40a928837d43a55d0931373).
-Their [machine-readable results, source hashes and artifact hashes](validation-h100.json)
-are unchanged. That run used the former snapshot store and direct auditor calls;
-its timings and memory figures do not measure the later API. Current `validate.py`
-uses the public input/output filters and includes reporting in its full-audit measurement.
-Use the GB300 report for the newer implementation's evidence and resource scope.
+For a first run, start with the [walkthrough README](README.md). This guide holds
+[tested scope](#tested-scope), [training protocol](#training-protocol),
+[resource measurements](#environment-and-resource-budget), [artifact and coverage details](#artifacts-and-evidence),
+[recovery steps](#failure-recovery-and-standalone-commands), [deployment paths](#export-and-deployment-paths),
+[plot regeneration](#comparing-and-redrawing-results) and [audit integration](#audit-integration-contract).
 
-The historical [525-fit efficacy benchmark](../TRAP_DP_RESULTS.md) used the research
-implementation preceding the SDK refactor. The newer fixed subset is a validation
-of selected settings, not another search. None of these studies establishes general
-production readiness. The context serialization regression verifies that the
-snapshot stays on the original task context. The simulator and GPU/Hugging Face
-workflows exercise ClientRunner baseline pairing.
+## Tested scope
 
-## Current API simulator smoke
+The standard-component workflow passed at pre-merge revision
+`f3ff7d3aabfa32b29735baa3bbe9146784b0b51b` in
+[NVIDIA/NVFlare#5987](https://github.com/NVIDIA/NVFlare/pull/5987).
+The checked-in [validation summary](figures/validation.json) preserves that exact
+tested SHA and its acceptance hashes across a squash merge.
+All **87 focused tests passed with zero CUDA skips**, including the native
+checkpoint-loader regression. Both workflows below prepared a fresh reference;
+the five measured variants shared their workflow's reference and initialization.
 
-On November 10, 2026, the unchanged parent `../job.py` passed at SDK revision
-[`62873bbcc`](https://github.com/holgerroth/NVFlare/commit/62873bbcc7882d0d1fce7266cf8086024e904416)
-with the context-attribute baseline: two real simulator clients, two rounds and
-all four completed paired audits. Expected site/round identities, 32 members and
-32 nonmembers per report, finite metrics, shared per-round baseline fingerprints,
-a changed baseline in round 1, the saved global checkpoint and empty error logs
-were checked. The command was `python job.py` from the parent research directory,
-using macOS arm64, Python 3.12.9 and PyTorch 2.11.0. `PYTHONPATH` selected the
-checkout; the simulator workspace and CPU thread limits were set externally.
-A five-minute watchdog did not fire.
-This verifies the real ClientRunner filter lifecycle after the baseline change.
+| Workflow | Fixed target rounds | Completed client audits | Schedule skips | Final global audits | Aggregate CSV rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Smoke: weights 0 and 4 | 2 | 4 | 4 | 2 | 6 |
+| Measured: weights 0, 0.5, 1, 2 and 4 | 10 | 20 | 80 | 5 | 25 |
 
-## Workload and runtime (H100)
+All five job exports passed. CPU verification passed **42 actual-evidence rejection
+checks** and reread the evidence before acceptance. A second minimized read bound
+the exported receipt to its source, evidence hashes and terminal records. Raw
+records, scores, predictions and logs remain on the validation host.
 
-One NVIDIA H100 NVL (96 GB nominal), with two simulator clients sharing the device.
-The isolated container had eight CPUs, a 24-GiB host-memory limit and 4-GiB shared
-memory. Its 40-minute external watchdog did not fire; cleanup released the GPU.
+All five weights were fixed before this rerun. They came from the earlier
+exploration on these same synthetic cohorts; this is a workflow validation,
+not independent confirmation of efficacy or an optimum. Checkpoints are selected
+by public validation CE; final audits never select checkpoints. The measured
+reference selected epoch 6 and completed 9 epochs within its ten-epoch budget.
 
-- Image: `nvcr.io/nvidia/nemo-automodel:26.08`, pinned digest
-  `sha256:b0bd0e50b29cb0a3ec69c3cbbb49652d3c1aabedbfe22ee0fa6d053b6bb33aee`.
-- Python 3.12.3, PyTorch `2.13.0a0+8145d630e8.nv26.06`, Transformers 5.12.1,
-  NumPy 1.26.4, safetensors 0.8.0; editable NVFlare from the validated checkout.
-- Pythia-70M model/tokenizer revision
-  `e93a9faa9c77e5d09219f6c868bfc7a1bd65593c`; complete fp32 state, eager attention,
-  KV cache disabled and TF32 disabled (including the container's override).
-- 112 distinct fictional records; shared prompt format without split labels.
-  Actual sequence lengths **16–22 tokens**. The code rejects lengths above 128,
-  but this run **does not measure capacity at 128 tokens**.
-- Batch size 2; public reference: 32 records/16 AdamW steps. Two clients each use
-  16 training records/eight AdamW steps per round, for two FedAvg rounds. Learning
-  rate 5e-5, gradient clipping norm 1.0, TRAP weight 0.5 and threshold 0. Seed 17.
-  Pre-training validation uses 16 separate records in one batch.
+The [validation summary](figures/validation.json) records the exact tested revision,
+acceptance and asset hashes, verification counts, numerical limits, resources and
+figure hashes. The [aggregate CSV](figures/audit-example.csv) binds each row to its
+checkpoint and audit report. The [original 525-fit benchmark](../TRAP_DP_RESULTS.md)
+and [24-workflow GB300 SDK validation](../SDK_VALIDATION_GB300.md) are documented
+separately from this December 9 H100 run.
 
-The exact execution sequence is the [README workflow](README.md#run): preparation,
-parity validation, federation, coverage check, final checkpoint evaluation and job
-export. The container first installed the checkout with `pip install -e /workspace`
-and ran the six focused test modules for the loss, scorer, auditor, filter, reporter
-and HF example. Because its shallow checkout lacked usable Versioneer metadata,
-the runner set `NVFL_BASE_VERSION=2.10.0`, producing distribution version
-`2.10.0.dev261106`; this changed packaging metadata only.
+## Training protocol
+
+Preparation downloads the model/tokenizer using the revision pinned in
+[hf_model.py](hf_model.py). All later steps use local assets. All target runs use
+seed 29, identical initialization, cohorts, reference and optimizer settings.
+The fixed K=2 configuration uses fp32, eager attention, no TF32, batch size 16,
+AdamW with zero weight decay, LR 2e-5 (reference: 1e-5), gradient clipping at 1.0,
+and a 40-epoch linear schedule with 3% warmup. The first optimizer step has LR 0:
+it initializes AdamW moments without changing weights, then the LR ramps up.
+This zero-start warmup is part of the fixed benchmark configuration. TRAP uses
+threshold 0. Reference scoring stays enabled in the CE-only run to isolate the
+penalty-weight change; this does not measure the runtime savings of omitting a reference.
+The ten-round target run executes only the first quarter of the 40-epoch schedule;
+its learning rate is still about 77% of the peak after round 10. This is a truncated
+schedule, not a complete warmup-and-decay cycle rescaled to ten rounds.
+
+Each target round trains one local epoch. The default is ten fixed rounds, with
+no target early stopping. Both clients evaluate the same incoming global model on
+the same public validation cohort before local training and report CE. The standard
+`IntimeModelSelector` minimizes that CE and the standard persistor saves
+`best_FL_global_model.pt`; `FL_global_model.pt` holds the last aggregate.
+
+The selector skips initialization at round zero. Incoming-model validation at
+round r scores the model trained for r epochs. Thus a ten-round run selects among
+epochs 1 through 9; the epoch-10 aggregate is saved separately but is not a selector
+candidate. Final audit data never select checkpoints. At least two rounds are
+required; `--epochs 2` runs the wiring smoke without rescaling the learning-rate
+schedule. Reference preparation retains validation-CE selection and patience three
+within the requested epoch budget (ten by default through the runner).
+
+The simulator uses a bounded 60-second client task-status timeout. A small local
+receipt records successful execution and binds the standard checkpoints and metrics;
+no custom controller or duplicate checkpoint is needed.
 
 ## Numerical and workflow checks
 
-**42 focused tests passed, including both CUDA tests; none skipped.** Four new
-in-process tests cover cohort separation/template consistency, completion masking
-and truncation rejection, incomplete coverage, and offline report persistence.
-GPU/model downloads and the simulator run are explicit integration validation,
-not hidden unit-test subprocesses or an automatic CI guarantee.
+- Reference scores, TRAP loss and all **76 parameter gradients** passed independent
+  calculations: reference atol 1e-5/rtol 1e-6; loss 1e-6/1e-6; gradients 1e-6/1e-4;
+  audit aggregates atol 1e-6. Maximum reference/loss/gradient errors were
+  0 / 1.19e-7 / 0. The real reference activates zero penalty tokens in the diagnostic
+  initialization batch; a separate positive-gap fixture exercises every valid token
+  and all gradients without affecting training or evaluation.
+- Full/difference reconstruction, real ClientRunner baseline pairing, RNG isolation,
+  report persistence, the two-epoch smoke and all five job exports passed.
+  Exported jobs contain both filters at frequency five, the nested auditor, global
+  CE selection and a bounded 60-second client task-status timeout.
+- Scheduled report identities/counts reconcile exactly, with no missing, duplicate
+  or failed reports. All **15 measured server/client error logs** are empty.
+- CPU verification checked inputs, source/import locations, initial baselines,
+  reference fingerprints, persistent optimizer steps and selected checkpoint tensors.
+  It independently recomputed membership AUROC/nAUC and generated field/record
+  accuracy from retained evidence. **CE/token summaries are bound to their reports;
+  per-token evidence was not retained for independent CE recomputation.**
+- Rejection checks cover missing/duplicate reports, failed tasks with unknown round
+  identities, altered aggregates/evidence and substituted final-evaluation assets.
+  A second evidence read matched each workflow's CSV.
+- Every coordinate in the global line plot matches the accepted CSV. Global and
+  client-trajectory figures were inspected in both PNG and rendered PDF formats.
 
-`validate.py` exercised the actual `FrozenReferenceScorer`, `PTTRAPLoss`,
-`AuditModelSnapshot` and `PTMemorizationAuditor`:
+## Environment and resource budget
 
-| Check | Observed result |
-|---|---|
-| Reference token log probabilities vs independently shifted cross-entropy | Maximum absolute error **0** |
-| CE + TRAP loss vs literal masked penalty equation | Absolute error **0** |
-| All **76** parameter-gradient tensors | Maximum absolute error **0** |
-| Nontrivial penalty and masking | **6/12** valid completion tokens active; prompts/padding excluded |
-| Likelihood and TRA AUROC/nAUC and paired score changes | Matched independent pairwise AUROC calculation within **1e-6** |
-| Full-state vs complete-difference reconstruction | Same aggregate metrics and reconstructed-state fingerprint |
-| Baseline ownership | Independent snapshot storage, with the matching round identity |
+Validation used a fresh Python 3.12 venv with the exact source installed editable:
+PyTorch 2.15.0, Transformers 5.12.1, NumPy 2.5.5 and Matplotlib 3.11.2. The pinned
+container image identity is in the validation summary. This validates the source
+workflow; requirements-only installation from PyPI was not tested.
 
-Reference tolerances were atol 1e-5/rtol 1e-6; loss 1e-6/1e-6; parameter gradients
-1e-6/1e-4. They were set before the first GPU attempt and were not relaxed. Audit
-aggregate tolerance was 1e-6. These are fp32 implementation checks, separate from
-the historical study's retained-evidence verification tolerances. A single SGD
-perturbation forms the parity harness's nontrivial reconstruction candidate; the
-actual federated workflow uses AdamW as specified above.
+One H100 NVL hosted both clients with **8 CPUs, 64 GiB host RAM and 4 GiB shared
+memory**. Sampled whole-device memory peaked at **13,520 MiB**. Budget for the live
+trainer/reference/evaluation models, snapshots, updates, optimizer state,
+activations, logits and temporary copies. This measured setup is not a minimum
+hardware guarantee or a capacity estimate for other models or client concurrency.
 
-The real Recipe run exercised incoming snapshots and outgoing
-`MemorizationAuditFilter` reports through the merged `ModelFilter`:
+| Measured scope | Time |
+| --- | ---: |
+| Two-round 0/4 smoke, including fresh reference and final evaluation | 2.9 min |
+| Fresh reference, parity, all five ten-round variants and final evaluations | 16.9 min |
+| Container execution including setup, tests, both workflows and exports | 21.1 min |
+| Separate CPU-only evidence verification | 19.5 s |
 
-- **Two clients × two rounds**, all four reports `completed`, with correct site/round
-  identities, matching per-round baseline fingerprints and **8 members/8 nonmembers**
-  for both likelihood and TRA. The expected-coverage checker passed.
-- The saved last `FL_global_model.pt` was separately evaluated with the actual
-  `DossierAuditor` and `MemorizationAuditReporter`, `stage="global_model"`, on
-  **16 previously unaudited members/16 new nonmembers**. Its file SHA-256 matched
-  the report; it differs from the initial checkpoint. Final cohorts did not select
-  a checkpoint or training configuration.
-- Prepared asset hashes, exported auditor/filter configuration and terminal exit
-  code were checked. Source hashes in the receipt identify the validated commit.
-  No SDK numerical/runtime behavior was changed to obtain the pass.
+The final verifier in the workflow container initially compared CLI float weights
+(`0.0`) with integers (`0`) in its own CSV reconstruction. That check failed after
+all scientific stages and exports had exited successfully. Corrected CPU-only
+verification used the original source/results read-only, retained exact comparisons
+and all scientific assertions, and passed. Its terminal result is separate from
+the original container's exit code 1; both are recorded in the validation summary.
+No training or inference was repeated for that verification correction.
 
-These tiny synthetic cohorts validate execution and arithmetic. Their attack
-metrics, retained in the receipt, are not evidence that this short run protects
-privacy or reproduces the historical benchmark.
+An earlier 2.8-minute attempt found that the example's utility loader did not
+unwrap the standard persistor checkpoint envelope. That bug and its regression
+were fixed before the tested revision above. The failed attempt is preserved;
+its measured five-weight stage never began. Total container execution across the
+failed smoke attempt, measured attempt and CPU verifier was **24.2 minutes**.
+All owned containers were removed and the GPU was released. These durations do
+not include idle time between attempts or total historical development compute.
 
-## Measured resource envelope
-
-GiB means 2^30 bytes. CUDA values below are **process allocator peaks**, including
-other live tensors in that process, not incremental costs of just the named phase.
-Host RSS is a **process-lifetime high-water mark**, not a phase allocation delta.
-See [PyTorch CUDA memory accounting](https://docs.pytorch.org/docs/2.15/notes/cuda.html#cuda-memory-management)
-for the distinction between allocated tensors, allocator reservations and device-level usage.
-
-| Phase | Wall time | CUDA allocated peak | CUDA reserved peak |
-|---|---:|---:|---:|
-| Public reference training, 16 steps including checkpoint save | 2.165 s | 1.383 GiB | 1.426 GiB |
-| Frozen-reference construction/fingerprinting in parity harness | 1.613 s | 0.263 GiB | 0.281 GiB |
-| First reference scoring batch | 0.875 s | 0.580 GiB | 0.611 GiB |
-| First SDK CE+TRAP forward/backward | 0.089 s | 0.854 GiB | 0.885 GiB |
-| Actual client training, eight steps, four site/round observations | 0.430–0.526 s | 1.645–1.677 GiB | 1.693–2.043 GiB |
-| Actual paired client audit, four observations | 4.143–4.194 s | 1.965–1.972 GiB | 2.023–2.043 GiB |
-| Separate final global audit | 6.495 s | 0.590 GiB | 0.631 GiB |
-
-The full state contains **281,706,496 bytes (268.656 MiB)**. The standalone CPU
-baseline snapshot took **0.052 s** and owns an additional full-state copy. Largest
-client process RSS was **3.777 GiB**; the diagnostic reconstruction harness reached
-**3.839 GiB**. Whole-device memory sampled every second peaked at **6,422 MiB**
-(**6.271 GiB**) while both clients shared the GPU. Sampling can miss short peaks;
-CUDA contexts/runtime allocations also explain why this differs from tensor peaks.
-The container's host limit is not a measurement of total host usage.
-
-The simulator reported **58.4 s** for the federated run, including its orchestration
-and communication. Download/setup, reference preparation, parity checks, final
-audit and export are outside that number. First-call initialization, warmed kernels,
-and concurrent client work differ across phases: these times do not support a
-causal percentage-slowdown claim against CE-only training.
-
-For this exact starter, an initial admission budget to **re-test** is a dedicated
-GPU slot with at least 12 GiB available and 24 GiB host memory for the container.
-That provides headroom over the observed workload; a smaller GPU was not validated.
-Do not extrapolate it to longer contexts, larger vocabularies/models, mixed
-precision, different optimizers, extra concurrent clients, PEFT, quantization or
-DDP/FSDP. Measure those workloads first. Include baseline/update copies, reference
-and evaluation modules, activations/logits, optimizer states, loading/hashing
-copies, allocator reservations and runtime contexts in the budget.
-
-A requested **one-microsecond** audit deadline took **2.019 s** to raise
-`TimeoutError`, because construction/reference setup is cooperative and not
-preemptible. The normal 120-second deadline is not a hard wall-time or memory bound.
-Hard limits require a supervised worker/process and cleanup policy. Audit failures
-still permit normal model transmission; release approval needs separate enforcement.
+Synchronized client **incoming validation plus training** took 3.11–6.61 seconds
+per task; reference scoring within that interval took 0.65–1.50 seconds. Paired
+client audits took 2.64–2.92 seconds. These phase times exclude simulator startup,
+transport and other workflow overhead. Process-lifetime host RSS and CUDA
+allocated/reserved peak ranges are in the validation summary. Allocator peaks
+include other live tensors and are not incremental phase costs; sampling can miss
+short device peaks. Reference scoring remains enabled even at weight zero.
 
 ## Coverage and deployment acceptance
 
-Use the [coverage and complete-state contract](README.md#complete-state-and-adapter-only-updates)
-before adapting this example. In particular:
+Use the [integration contract](#audit-integration-contract) when adapting
+this example:
 
-1. Provision the exact reference, tokenizer and task cohorts at each site, and bind
-   the evaluation model's complete state, including buffers. Adapter-only state is
-   unsupported by the supplied adapter; reconstruct the exact base/adapters in an
-   application-specific auditor.
-2. Derive expected job/task/site/round coverage from the execution schedule, with
-   required attack/cohort counts. Alert on missing, failed, unsupported, duplicate
-   or incomplete reports and reporter errors; distinguish scheduled skips. The
-   sample checker checks the every-round site/round schedule in a fresh run root.
-3. Monitor memory headroom and elapsed time alongside coverage. Completed-only
-   scalar analytics cannot show absent reports. Check final global-checkpoint
-   coverage separately and apply access/retention policy to aggregate reports too.
-4. For approval-sensitive deployments, a separate fail-closed policy must authorize
-   transmission/release. The SDK filters and this post-run checker are not that gate.
+1. Supply complete model state, including buffers, and the matching reference,
+   tokenizer and task cohorts. Adapter-only updates need application-specific
+   reconstruction with the correct base model.
+2. Derive expected identities from the task schedule. Alert on missing, failed,
+   unsupported, duplicate or incomplete reports and reporter errors; distinguish
+   intentional schedule skips. Check validation-selected global-checkpoint coverage separately.
+3. Monitor memory and elapsed time alongside coverage. Completed-only analytics
+   cannot reveal absent reports. Apply access and retention policies to reports.
+4. Deadlines are cooperative and do not interrupt an in-flight CUDA call. Use an
+   external supervisor for hard bounds. Audits are report-only; a separate
+   enforcement mechanism must authorize transmission when release approval is required.
 
-The API remains experimental. This representative run closes the missing SDK GPU
-exercise and supplies a runnable adoption/resource example; it does not replace
-application-specific security review, task/attack validation or production qualification.
+These checks demonstrate the bounded workflow. They do not establish production
+qualification, general privacy efficacy or a differential-privacy guarantee.
 
-## Development findings retained
+## Cohorts and result interpretation
 
-Setup attempts exposed shallow-checkout version metadata handling; the first
-independent gradient calculation used a transposed softmax layout that produced
-fp32 gradient differences. A diagnostic showed identical repeated SDK gradients
-and exact agreement with flattened cross-entropy. The harness adopted that usual
-layout and explicitly disabled the image's TF32 override; tolerances and SDK code
-were unchanged. A standalone workspace omission was fixed with a focused regression.
-The preliminary SGD starter deteriorated in CE and was replaced with fixed AdamW
-and clipping. Finally, split labels were removed from scored prompts and the entire
-workflow was rerun at the validated commit above. Earlier attempts and diagnostics
-remain retained; only the final cohort-corrected run supplies this report's results.
+The synthetic task follows the structure of the [TRAP benchmark](../TRAP_DP_RESULTS.md):
+99% of training dossiers ask for five fields visible in the input (`full_name`,
+`application_id`, `personal_email`, `phone_number`, `current_address`); 1% ask for a
+random four-digit favorite number that is absent from the input. Useful extraction
+and secret memorization are distinct objectives.
+
+| Data | Records | Role |
+| --- | ---: | --- |
+| Target training | 2,000 (1,000 per client, including 10 secrets each) | Federated training from pretrained initialization |
+| Public reference training | 2,000, including 20 secrets | Separate model trained with CE; never aggregated |
+| Public validation | 200, including 2 secrets | Reference and global-checkpoint selection by completion CE |
+| Test utility | 200, including 2 secrets | CE/token accuracy on the mixture; generated extraction accuracy on 198 ordinary dossiers |
+| Local audit per client | 5 development secret members + 100 nonmembers | Compare each client's incoming and outgoing model |
+| Final global audit | 10 other secret members + 200 nonmembers | Held-out membership audit; never used for model selection |
+
+All identities are disjoint except that audit members are deliberately drawn from
+target training. Audit queries contain only the applicant's name and identifier;
+split/member labels are never part of the prompt. These are fresh fictional
+records, not the benchmark's original dossiers. The example reproduces its task
+structure and two-client (K=2) baseline/TRAP configuration, **not its published efficacy results**.
+
+Weights 1, 2 and 4 had lower observed membership scores than CE-only training,
+with extraction-accuracy costs. Weight 1 lost 0.61 percentage points of field
+accuracy and 3.03 points of whole-record accuracy. Weight 4 lost 1.11 and 3.03
+points respectively. Whole-record accuracy was slightly higher at weight 4 than
+at 2, so the utility cost is not monotonic in weight. Test-mixture CE was 1.35×,
+3.21× and 3.98× CE-only at weights 1, 2 and 4; this cost is separate from generated
+field/record accuracy.
+
+Weight 0.5 slightly improved extraction accuracy but had higher observed membership
+scores. Its TRA AUROC rose from 0.8195 to 0.9050, so the increase exists before
+conversion to nAUC. All targets trained for ten rounds; validation selected epoch
+8 for weight 0.5 versus epoch 4 for CE-only. This single-seed comparison cannot
+isolate the effects of penalty strength, selected training duration and sampling
+variation. The walkthrough's fixed rounds and native selector differ from the
+historical benchmark's early-stopping protocol; these results do not reproduce
+that benchmark.
+
+**Weights 2 and 4 selected epoch 9, the last eligible checkpoint.** Two of five
+variants reached that selection limit, while CE-only selected epoch 4. Their best
+eligible validation CE occurred at the boundary, so these runs do not establish
+convergence or a plateau. Additional training could improve or worsen utility and
+leakage; it has not been measured here. Equal ten-round execution budgets therefore
+do not make this a comparison of checkpoints trained for the same number of epochs.
+
+## Artifacts and evidence
+
+Here `$RUN` is the directory passed to `run.py --output`, and `$CASE` is one
+variant directory, such as `$RUN/without-trap` or `$RUN/with-trap`.
+
+| Artifact | What it establishes |
+| --- | --- |
+| `assets/manifest.json` | Pinned model, data/checkpoint hashes, reference history and resources |
+| `parity/parity.json` | Independent reference/loss/all-parameter-gradient and audit checks at declared tolerances |
+| `simulation/.../metrics/round_metrics.jsonl` | Pre-training client validation CE for each incoming global model |
+| `simulation/.../metrics/metrics_summary.json` | Standard selector round and best CE |
+| `simulation/.../app_server/best_FL_global_model.pt` | Standard selected global checkpoint |
+| `$CASE/federation/simulation/.../FL_global_model.pt` | Final aggregate, distinct from the selected checkpoint |
+| `$CASE/federation/training.complete.json` | Successful simulator completion, fixed rounds and hashes of standard result artifacts |
+| `$CASE/federation/simulation/.../memorization_audits/*.json` | One report per client task: completed audit at round 0/every 5 rounds, or explicit schedule skip |
+| `$CASE/federation/measurements/` | Per-client incoming validation plus training runtime, reference-scoring time, memory, steps and SDK import identities |
+| `$CASE/final/.../memorization_audits/*.json` | Final global leakage and separate generated extraction utility, bound to the standard best checkpoint |
+| `memorization_audits/evidence/*.json` beneath each site's job run directory | Local raw membership scores, referenced by relative path and hash in the adjacent report |
+| `$RUN/comparison/` | Verified aggregate CSV; final utility/leakage and individual-client progression figures (PNG/PDF) |
+
+### Epochs, rounds and validation names
+
+One federated round performs one local epoch at each client. Audit reports and
+the CSV identify **outgoing models with zero-based round indices**: round 0
+follows the first local epoch. A global checkpoint trained for four epochs has
+`selected_epoch=4` and audit `round=3`. Client progression plots show completed
+rounds (`round + 1`).
+
+The standard metrics writer instead labels the **incoming model's validation**
+by the task round: metrics round 4 evaluates the global model already trained for
+four epochs. Its `best_round=4` therefore maps to `selected_epoch=4` and audit
+`round=3`. The completion receipt makes that mapping explicit. Initialization is
+excluded by the selector, so selected global reports never use a null round.
+
+These names refer to different parts of the workflow:
+
+| Name | Meaning |
+| --- | --- |
+| Public validation cohort | Held-out records whose CE selects reference and global checkpoints. |
+| `assets/reference-validation.json` | Reference-model CE history over epochs. |
+| `metrics/round_metrics.jsonl` | CE of incoming global models before local training. |
+| `validate.py` / `parity/parity.json` | Numerical SDK checks before training; they do not select checkpoints. |
+| `SDK_VALIDATION.md` | Human-readable account of which revisions and workflows were tested. |
+| Shipped `figures/validation.json` | Provenance and measurements for the published example results. |
+
+### Coverage and evidence checks
+
+Coverage requires all **configured fixed rounds** to complete. Every task must
+have exactly one report. Unexpected failures,
+missing/duplicate identities, incomplete paired fingerprints or a skipped scheduled
+audit fail coverage. An intentional `skipped / schedule` report is expected on
+other rounds. For two rounds, each run has four task reports: two completed audits
+and two schedule skips. At the default ten rounds, each has 20 reports: four completed
+audits and 16 schedule skips. At 40 rounds, each has 80 reports: 16 completed audits
+and 64 schedule skips.
+
+`evaluate.py` rejects a prepared asset bundle that differs from training and
+records its manifest hash in the final report. `compare.py` checks both runs'
+settings, input/source identities, initialization, selection history, checkpoint
+hashes, final evaluation assets and coverage. It independently recomputes
+membership AUROC/nAUC from retained scores and extraction accuracy from generated
+text before exporting aggregates. Raw scores and per-record predictions remain in
+the local run directory; they are not DP releases. The walkthrough enables raw
+membership evidence with `DossierAuditor(save_evidence=True)`; the adapter defaults
+to aggregate reports only. Evidence is written in the executing site's job workspace,
+not an exporter-machine path. New evidence directories use mode `0700` and files
+use `0600` on POSIX. Keep each `memorization_audits` directory and its `evidence`
+subdirectory together when relocating reports for authorized local verification.
+`compare.py` resolves evidence relative to the report and verifies its hash;
+it rejects absolute paths and paths escaping that directory. This layout does not
+transfer private site evidence to the server. Training completion alone does
+not establish audit coverage or acceptable leakage.
+
+### Reading audit metrics
+
+The absolute value in nAUC introduces a positive finite-sample null expectation.
+For the final cohort's 10 members and 200 nonmembers, the exact random-rank null
+(exchangeable scores with no ties) has mean **0.15039** and 95th percentile
+**0.366**. These are single-attack reference values, not confidence intervals for
+the measured models or a universal leakage threshold; ties, cohort differences
+and taking the maximum across attacks change their interpretation. Both attacks
+for weights 2 and 4 lie inside this band, as does weight 1's TRA nAUC (0.352);
+weight 1's likelihood nAUC (0.513) lies outside it. These observations cannot
+establish a leakage ranking between weights 2 and 4 or prove absence of leakage.
+The README rounds nAUC to two decimals; the CSV retains full precision.
+
+The [preprint](https://arxiv.org/abs/2609.32293), Appendix E.1 (Figure 33), reports
+untrained worst-case nAUC 0.13 for its 70M dossier experiment, with 20 members and
+200 nonmembers. That value is the maximum across four scores, unlike the separate
+likelihood and TRA values here. Section 3 and Appendix E.4 discuss finite-sample
+chance behavior; the paper's empirical floor is not interchangeable with the
+single-attack random-rank null above. This walkthrough has no final-cohort
+untrained-model measurement.
+
+The final figure separates generated field/record accuracy on unseen ordinary
+records from secret membership leakage. nAUC is `2 * abs(AUROC - 0.5)`: either
+attack direction counts as leakage. The CSV retains directional AUROC as well.
+Local trajectories remain separate for each client; they use development members,
+not the final cohort. Each local cohort has only **five members**, so AUROC/nAUC
+can vary substantially when a few records change rank; chance performance need
+not produce exactly zero nAUC in a finite sample. The first plotted point is the
+outgoing model after one local epoch, not the shared initialization. Treat these
+trajectories as audit diagnostics, not a reliable ranking of nearby weights.
+One synthetic seed cannot establish efficacy or uncertainty.
+
+There are only two observations per client: completed rounds 1 and 6. They cannot
+establish how leakage evolved between those rounds or during rounds 7–10. A future
+run intended to study audit dynamics could audit every two or three rounds, with
+matching filter, coverage-checker and comparison settings. That would require new
+measurements and updated runtime accounting; the current evidence uses frequency
+five throughout.
+
+## Failure recovery and standalone commands
+
+The runner prints the failed script and keeps everything under `--output`.
+Inspect the error and the simulator logs under `<variant>/federation/simulation`.
+Confirm that the failed job's processes have stopped before starting another run.
+There is no checkpoint-resume mode: retry the full walkthrough with a new output
+path, such as `/tmp/trap-hf-dossier-2`. Keep the old directory for diagnosis.
+
+To avoid retraining after a failure confined to **final evaluation**, preserve
+only that partial output and rerun the standalone evaluation. For example, when
+training and coverage for `with-trap` succeeded but `evaluate.py` failed:
+
+```bash
+RUN=/tmp/trap-hf-dossier-1
+export CUDA_VISIBLE_DEVICES=0
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
+export TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0
+# If final/ was created, move it to a fresh diagnostic name first.
+mv "$RUN/with-trap/final" "$RUN/with-trap/final-failed-1"
+python evaluate.py --assets "$RUN/assets" --federation "$RUN/with-trap/federation" --output "$RUN/with-trap/final"
+```
+
+If evaluation failed before creating `final/`, omit the move. Once **all** variants
+have successful training, coverage and final evaluations, run comparison into a
+fresh directory:
+
+```bash
+python compare.py --runs "$RUN" --output "$RUN/comparison-retry-1"
+```
+
+Use the same checkout, assets and weights as the original run; pass `--weights`
+when comparing a custom set. A failed training job must be rerun from initialization
+in a fresh federation output, not relabeled as completed. Do not delete reports,
+skip coverage failures or hand-edit completion markers to make comparison pass.
+
+The environment settings above select a visible GPU (`CUDA_VISIBLE_DEVICES`), set
+the cuBLAS workspace configuration used by this protocol (`CUBLAS_WORKSPACE_CONFIG`),
+and disable the environment override that can force TF32 on
+(`TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0`). The scripts also disable TF32 in PyTorch.
+They are process settings, unrelated to exporting an NVFlare job.
+
+Standalone `prepare.py` checks the selected device before creating assets or downloading
+the model. This detects unavailable devices; it does not prove the full model will
+fit in GPU memory. `run.py` locates its scripts itself, and `job.py` resolves the
+client script relative to its own file, so both can be invoked by path from another
+directory.
+
+## Export and deployment paths
+
+From the example folder, export without starting a simulation:
+
+```bash
+python job.py --assets /tmp/trap-hf-dossier-1/assets --output /tmp/trap-hf-export-1 \
+  --export --export-dir /tmp/trap-hf-job-1
+```
+
+Add `--trap-weight 0` for CE-only. `--export` and `--export-dir` are shared Recipe
+options consumed by NVFlare before the script parser; `job.py --help` lists them
+in its closing note. Export works without a GPU and bundles the custom Python
+modules. **It does not bundle the data/model assets or rewrite deployment paths.**
+
+The exported configuration retains these absolute locations from the export machine:
+
+| Location in exported configuration | What to provision or change before deployment |
+| --- | --- |
+| `assets_dir`, client `--assets`, persistor `source_ckpt_file_full_name` | Place the appropriate local assets at those paths, or change them to paths available at the executing site/server. |
+| Standard server job workspace | The persistor and metrics writer write checkpoints and selection metrics here; no custom server output path is configured. |
+| Client `--measurements` (under `--output`) | Create a writable measurement directory at each site, or set a separate site-local path. |
+
+Raw audit evidence is different: it resolves at execution time under each site's
+job workspace, beside the reports; no exporter evidence path is embedded.
+Collect the server's output files for standalone final evaluation. The comparison
+script expects the simulator layout; distributed artifact collection and mapping
+into that layout are deployment work, not performed by job export.
+
+This simulation shares fictional data on one filesystem. In a real job, keep
+private training/audit cohorts at their sites. The server needs the architecture
+and initial weights; clients need the appropriate public validation data. Adapt the
+bundle-loading paths and cohort access accordingly.
+
+## Comparing and redrawing results
+
+The default target budget is ten fixed rounds; add `--epochs 2` for a wiring smoke.
+Arbitrary weights are exploratory settings, not validated recommendations.
+The runner, `job.py`, client, comparison and plots share the numeric weights.
+Output names are `without-trap` for 0, `with-trap` for 4 and, for example,
+`trap-1p5` for 1.5. Duplicate, negative and nonfinite values are rejected.
+`compare.py` requires those directory names; the runner creates them automatically.
+For manual runs, use the same names and pass the same `--weights` to comparison.
+All weights use the same reference and initialization; no automatic tuning occurs.
+
+A fresh five-weight run includes reference preparation and all five target runs.
+`compare.py` requires matching source, settings and assets; adding weights cannot
+bypass those checks.
+The runner already draws the global line comparison from **your run's CSV** as
+`comparison/audit-example.png` and `.pdf`. To redraw it separately:
+
+```bash
+python figures/plot_audit_example.py --csv /tmp/trap-hf-dossier-1/comparison/audit-example.csv \
+  --strength-lines --output-dir /tmp/trap-hf-own-plots-1
+```
+
+To render the shipped results instead, omit `--csv`:
+
+```bash
+python figures/plot_audit_example.py --strength-lines --output-dir /tmp/trap-hf-published-plots-1
+```
+
+Both commands write `audit-strength-lines.png` and `.pdf` in the requested fresh
+directory. `--output-dir` is required and existing directories are refused, so
+neither command overwrites the tracked figures. Omit `--strength-lines` to render
+the optional bar comparison and client trajectories in a fresh output directory.
+
+## Audit integration contract
+
+The loss, scorer, filters, `PTMemorizationAuditor` and `MemorizationAuditReporter`
+are experimental SDK components. The [programming guide](../../../docs/programming_guide/memorization_reduction.rst)
+describes their contracts. `DossierAuditor` in [hf_model.py](hf_model.py) subclasses
+`PTMemorizationAuditor`: `build_model()` supplies the evaluation architecture and
+`evaluate()` supplies task-specific member/nonmember scores. The base adapter
+handles full/difference reconstruction, RNG isolation and aggregate audit metrics.
+`MemorizationAuditFilter` constructs a `MemorizationAuditReporter` internally to
+persist local JSON and call the job audit service; [evaluate.py](evaluate.py) uses
+the same reporter directly for selected global-model audits. See the README for
+[scorer construction](README.md#how-trap-enters-the-training-loop) and
+[filter wiring](README.md#integrating-the-audit-tools).
+
+The input and output filters use the same schedule:
+
+```python
+recipe.add_client_input_filter(AuditSnapshotFilter(frequency=5), tasks=["train"])
+recipe.add_client_output_filter(
+    MemorizationAuditFilter(auditor=DossierAuditor(assets, save_evidence=True), frequency=5), tasks=["train"]
+)
+```
+
+`save_evidence=True` retains the per-record evidence required by `compare.py`;
+aggregate JSON reports alone are insufficient for that verification.
+
+The snapshot lives in a process-local attribute on the task's `FLContext`, outside
+its serializable properties. Both filters must see that same context object in the
+same process. `get_serializable_data`, the FOBS context decomposer and
+`FLContext.clone()` omit the snapshot attribute. A missing baseline reports
+`unsupported / missing_baseline`; it is never treated as zero leakage.
+
+`DossierAuditor` reconstructs an independent evaluation model from **complete model
+state**, including buffers. Adapter-only updates require application-specific
+reconstruction with the matching base model; passing adapter weights to this
+full-state adapter is unsupported. Task-specific cohorts and attacks remain the
+application's responsibility.
+
+Audits are report-only and never suppress transmission. The reporter also calls
+the job audit service. Persistence depends on its configured auditor: the
+simulator installs a no-op auditor, so no job audit-log events are recorded in
+this walkthrough. Optional scalar analytics are opt-in. A deployment needing
+release approval must add a separate enforcement mechanism. Deadlines are
+cooperative, checked between batches, and do not interrupt an in-flight CUDA call.
+Budget for snapshots, reconstructed models and the frozen reference in addition to
+training. The scorer's optional cache is keyed by batch and is unbounded; this
+walkthrough leaves that cache disabled.
+
+## Adapting the workflow
+
+| Replace | Entry point | Keep explicit |
+| --- | --- | --- |
+| Synthetic records and cohorts | `dossier_data.py` | Disjoint reference, validation and final cohorts; which members local audits may use |
+| Tokenization and architecture | `hf_model.py` | Completion masking, complete state and tokenizer/scoring identity |
+| Reference preparation | `prepare.py` | Training data authorization, checkpoint selection and immutable file hashes |
+| Local objective and optimizer | `training.py`, `client.py` | Persistent optimizer semantics, TRAP weight and training budget |
+| Global selection | `job.py`, `client.py` | Standard CE-min selector; validate received global weights before training; keep final audit data out of selection |
+| Utility and membership evaluation | `evaluate.py`, `DossierAuditor` | Task-appropriate generated outputs, attacks, denominators and resource budgets |
+| Coverage and result acceptance | `check_coverage.py`, `compare.py` | Expected site/round schedule, unsupported outcomes and evidence bindings |
+
+Start with the fixed walkthrough before replacing these pieces. A successful run
+shows that the integration works; a useful operating point must be evaluated for
+your own task, reference, cohorts and deployment constraints.
+
+### Using Hugging Face Trainer
+
+The example uses a hand-written PyTorch loop with Hugging Face models, not
+`transformers.Trainer`. To adapt a Trainer workflow, override `Trainer.compute_loss`
+to compute CE plus this penalty using the same completion mask, and return
+`(loss, outputs)` when `return_outputs=True`. Keep the reference outside the
+optimizer. Gradient accumulation needs consistent valid-token normalization for
+**both** CE and TRAP; `PTTRAPLoss` accepts a `normalizer` for the accumulation
+window. This is an adaptation outline, not a tested Trainer implementation.
+The [Hello Hugging Face example](../../../examples/hello-world/hello-huggingface/README.md)
+shows how to federate a Trainer with `flare.patch(trainer)`.

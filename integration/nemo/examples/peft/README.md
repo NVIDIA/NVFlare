@@ -40,11 +40,17 @@ docker run --gpus all -it --rm --shm-size=16g --ulimit memlock=-1 --ulimit stack
   "${DOCKER_IMAGE}"
 ```
 
-Inside the container, install NVFlare from this repository. The `main` branch may depend on unreleased NVFlare features,
-so use the local checkout until the matching package is published:
+Inside the container, install NVFlare from PyPI:
 
 ```bash
-pip install -e /nvflare
+python -m pip install "nvflare>=2.9.1"
+```
+
+The example's Recipe API, Client API, and PyTorch persistor dependencies are available in NVFlare 2.9.1 and newer.
+To test against the checked-out `main` branch instead, install the local checkout in editable mode:
+
+```bash
+python -m pip install -e /nvflare
 ```
 
 You also need access to the gated Hugging Face model. Log in before preparing the adapter or running the simulation:

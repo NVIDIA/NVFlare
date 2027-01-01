@@ -18,6 +18,7 @@ import sys
 from nvflare.apis.fl_constant import WorkspaceConstants
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.common.excepts import ConfigError
+from nvflare.fuel.f3.comm_config import get_grpc_config_options, load_site_comm_config, read_tls_verify_hostname
 from nvflare.fuel.sec.security_content_service import LoadResult, SecurityContentManager
 from nvflare.fuel.utils.json_scanner import Node
 from nvflare.fuel.utils.wfconf import ConfigContext
@@ -129,6 +130,11 @@ class FLAdminClientStarterConfigurator(JsonConfigurator):
                     self._update_property_path_in_root(admin, key)
         except Exception:
             raise ValueError(f"Client config error: '{self.admin_config_file_path}'")
+
+        if isinstance(admin, dict):
+            comm_config = load_site_comm_config(self.workspace.get_site_config_dir())
+            admin[AdminConfigKey.TLS_VERIFY_HOSTNAME] = read_tls_verify_hostname(comm_config, site_only=True)
+            admin[AdminConfigKey.GRPC_OPTIONS] = get_grpc_config_options(comm_config)
 
     def get_admin_config(self):
         if not isinstance(self.config_data, dict):

@@ -5,6 +5,6 @@ rm -rf workspace
 nvflare config -pw /tmp/nvflare/poc
 nvflare poc prepare -i project.yml -c site_a
 WORKSPACE="/tmp/nvflare/poc/job-level-authorization/prod_00"
-cp -r security/site_a/* $WORKSPACE/site_a/local
+cp -R security/site_a/* $WORKSPACE/site_a/local
 
 echo Your workspace is "$WORKSPACE"

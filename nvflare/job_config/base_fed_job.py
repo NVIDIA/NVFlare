@@ -16,7 +16,7 @@ from typing import List, Literal, Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.fl_component import FLComponent
-from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
 from nvflare.app_common.widgets.metrics_artifact_writer import MetricsArtifactWriter
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
 from nvflare.app_common.widgets.validation_json_generator import ValidationJsonGenerator
@@ -76,7 +76,8 @@ class BaseFedJob(FedJob):
                 If not provided and key_metric is specified, an IntimeModelSelector will be configured
                 automatically.
             convert_to_fed_event: A component to convert certain events to fed events.
-                If not provided, a ConvertToFedEvent object will be created.
+                If not provided, one that streams client metrics to the server is created only when
+                analytics_receiver is provided. Otherwise clients keep their metrics local.
             analytics_receiver: Receive analytics. If not provided, framework-specific
                 child classes may provide defaults (e.g., TBAnalyticsReceiver for PT/TF).
             metrics_artifact_writer: Component for writing server-side metrics artifacts.
@@ -90,8 +91,6 @@ class BaseFedJob(FedJob):
             min_clients=min_clients,
             mandatory_clients=mandatory_clients,
         )
-
-        self.comp_ids = {}
 
         # Validation JSON generator
         if validation_json_generator:
@@ -120,13 +119,6 @@ class BaseFedJob(FedJob):
             metrics_artifact_writer = MetricsArtifactWriter()
         self.to_server(id="metrics_artifact_writer", obj=metrics_artifact_writer)
 
-        # Convert to fed event
-        if convert_to_fed_event:
-            validate_object_for_job("convert_to_fed_event", convert_to_fed_event, ConvertToFedEvent)
-        else:
-            convert_to_fed_event = ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE])
-        self.convert_to_fed_event = convert_to_fed_event
-
         # Analytics receiver (child classes should provide defaults if needed)
         if analytics_receiver:
             validate_object_for_job("analytics_receiver", analytics_receiver, AnalyticsReceiver)
@@ -135,9 +127,17 @@ class BaseFedJob(FedJob):
                 obj=analytics_receiver,
             )
 
+        # Convert to fed event
+        if convert_to_fed_event:
+            validate_object_for_job("convert_to_fed_event", convert_to_fed_event, ConvertToFedEvent)
+        elif analytics_receiver and FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE in analytics_receiver.events:
+            convert_to_fed_event = ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE])
+        self.convert_to_fed_event = convert_to_fed_event
+
         # Framework-specific model setup should be handled by child classes
         # (they receive parameters directly, no need to store them here)
 
     def set_up_client(self, target: str):
         """Setup client components."""
-        self.to(id="event_to_fed", obj=self.convert_to_fed_event, target=target)
+        if self.convert_to_fed_event:
+            self.to(id="event_to_fed", obj=self.convert_to_fed_event, target=target)

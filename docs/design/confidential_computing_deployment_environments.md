@@ -407,12 +407,15 @@ workload:
     type: external
 
 azure_cc:
-  deployment_target: confidential_vm  # confidential_vm | confidential_container
+  deployment_target: confidential_vm
+  expected_host_data: ""  # Set to the approved Azure VM host-data value.
 ```
 
 `cc_deployment_mode` selects Azure; `deployment_target` chooses the Azure
 execution unit. Azure settings must not be represented as Trustee settings
 because MAA and Trustee have different trust and key-release semantics.
+Confidential VM provisioning requires an approved MAA host-data reference in
+each participant's `azure_cc.expected_host_data`.
 
 The unified implementation deliberately matches the currently supported Azure
 integration rather than every workload that the Azure platform can host. It

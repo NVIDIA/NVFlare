@@ -95,6 +95,13 @@ they set ``"config_type": "dict"``. The authorizer can also be called directly w
 When BYOC is enabled for the job, this built-in class allow-list check is skipped because BYOC authorization already permits
 loading job-provided custom code.
 
+Each site decides whether a job is BYOC from the app it receives. An app is BYOC when it has a ``custom`` folder, or when the
+job selects launcher content for that site, such as a container image. In a job with per-site apps, the client apps can be BYOC
+while the server app is not, and the server then applies this check to the server app. Job export does not copy component
+classes from installed packages into ``custom``, so an app whose components all come from NVFLARE or from installed packages,
+and that carries no script or file of its own, is not BYOC. See
+:ref:`fed_job_component_source_packaging`.
+
 Under this policy, component configs must use either ``path`` or ``class_path`` as the fully qualified class path key.
 If both are present, ``path`` takes precedence. Key presence is used, not truthiness: if ``path`` is present but empty or
 invalid, it is rejected instead of falling through to ``class_path``. Component configs that include ``name`` are rejected

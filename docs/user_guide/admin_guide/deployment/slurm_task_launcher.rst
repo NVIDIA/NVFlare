@@ -4,6 +4,7 @@ Slurm task execution
 ====================
 
 This guide is for site operators enabling disposable CPU or GPU workers.
+For the researcher workflow, see :ref:`task_scoped_execution`.
 Start with :ref:`slurm_job_launcher` for provisioning, parent placement,
 networking and ordinary job-lifetime execution. The Slurm CJ profile uses
 ``nvflare.app_opt.job_launcher.slurm.launcher.ClientSlurmJobLauncher``.
@@ -36,11 +37,15 @@ and cleanup observation apply to both. Normal worker teardown releases its
 allocation before result upload; unconfirmed release is reported separately
 from the successful application result.
 
-Native Slurm GPU admission does not depend on the Process backend's GPU
-allocator. The existing CPU-only Process implementation is a base-revision
-limitation, not the target resource scope for either backend. Process GPU work
-is separate from this Slurm implementation. Supporting a GPU resource request
-does not add multi-machine execution or a torchrun/DDP contract.
+Slurm provides GPU visibility for each allocation. Client API tasks configured
+with ``execution_mode="external_process"`` and ``launch_once=False`` can launch
+a single-node PyTorch DDP trainer with ``torchrun``. Set the number of ranks with
+``--nproc-per-node`` and request enough GPUs for those ranks. The worker chooses
+a local rendezvous and disables automatic restarts. Rank 0 stages the result,
+and the worker verifies trainer-group exit before committing task completion.
+Slurm retains ownership of allocation cleanup. After Slurm confirms a retryable
+interruption and allocation settlement, an eligible Client Job can rerun the
+outstanding assignment using the last committed checkpoint.
 
 CP placement
 ~~~~~~~~~~~~

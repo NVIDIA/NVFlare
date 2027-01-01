@@ -19,8 +19,10 @@ import re
 
 from .contracts import identifier
 from .errors import require
+from .gpu_claims import nras_claims_version
 from .gpu_policy import resource_conditions
 from .measurements import validate_measurements
+from .versions import TRUSTEE_NVREMOTE_COMMIT
 
 PRELUDE = """package policy
 import rego.v1
@@ -87,33 +89,55 @@ def bundle_rule(manifest, prefix=""):
     validate_measurements(platform, values)
     build = json.dumps(identifier(manifest["build_id"]))
     policy = json.dumps(identifier(manifest["attestation_policy_id"]))
-    cpu = prefix + "cpu"
-    ev = prefix + "ev"
-    approved = prefix + "approved_cpu"
-    lines = ["allow if {", f"    {approved}({policy})", f'    is_string({ev}["init_data"])']
     contract = manifest.get("contract", {})
+    draft04 = contract.get("trustee_commit") == TRUSTEE_NVREMOTE_COMMIT
+    tee = "snp" if platform == "amd_sev_snp" else "tdx"
+    lines = ["allow if {"]
+    if draft04:
+        cpu = prefix + "cpu"
+        attester = f'{cpu}["ear_attester_claims"]'
+        vector = f'{cpu}["ear_trustworthiness_vector"]'
+        evidence = f'{attester}["claims"]'
+        init_data = f'{attester}["init_data"]'
+        lines += [
+            f"    {prefix}fresh_token",
+            f'    {cpu}["ear_appraisal_policy_ids"] == [{policy}]',
+            f'    {cpu}["ear_status"] == "affirming"',
+            f'    {vector}["executables"] == 3',
+            f'    {vector}["hardware"] == 2',
+            f'    {vector}["configuration"] == 2',
+            f'    {attester}["tee"] == "{tee}"',
+        ]
+    else:
+        ev = prefix + "ev"
+        evidence = f'{ev}["{tee}"]'
+        init_data = f'{ev}["init_data"]'
+        lines.append(f"    {prefix}approved_cpu({policy})")
+    lines.append(f"    is_string({init_data})")
     if contract.get("token_issuer"):
         lines.append(f'    input.iss == {json.dumps(contract["token_issuer"])}')
     if contract.get("gpu") == "nvidia_cc":
 
-        lines += resource_conditions(contract["gpu_count"], policy)
+        lines += resource_conditions(
+            contract["gpu_count"], policy, draft04=draft04, claims_version=nras_claims_version(contract)
+        )
     if platform == "amd_sev_snp":
         lines += [
-            f'    {ev}["snp"]["measurement"] == {json.dumps(values["snp.measurement"])}',
-            f'    {ev}["snp"]["policy_debug_allowed"] == false',
-            f'    {ev}["snp"]["policy_migrate_ma"] == false',
-            f'    regex.match("^[0-9a-f]{{64}}$", {ev}["init_data"])',
-            f'    binding_id := {ev}["init_data"]',
+            f'    {evidence}["measurement"] == {json.dumps(values["snp.measurement"])}',
+            f'    {evidence}["policy_debug_allowed"] == false',
+            f'    {evidence}["policy_migrate_ma"] == false',
+            f'    regex.match("^[0-9a-f]{{64}}$", {init_data})',
+            f"    binding_id := {init_data}",
         ]
     else:
         lines += [
-            f'    {ev}["tdx"]["quote"]["body"]["{key}"] == {json.dumps(values[key])}'
+            f'    {evidence}["quote"]["body"]["{key}"] == {json.dumps(values[key])}'
             for key in ("mr_td", "rtmr_0", "rtmr_1", "rtmr_2")
         ]
         lines += [
-            f'    {ev}["tdx"]["td_attributes"]["debug"] == false',
-            f'    regex.match("^[0-9a-f]{{64}}0{{32}}$", {ev}["init_data"])',
-            f'    binding_id := {ev}["init_data"]',
+            f'    {evidence}["td_attributes"]["debug"] == false',
+            f'    regex.match("^[0-9a-f]{{64}}0{{32}}$", {init_data})',
+            f"    binding_id := {init_data}",
         ]
     lines += [
         '    data.plugin == "resource"',

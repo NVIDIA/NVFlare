@@ -20,13 +20,17 @@ from unittest.mock import patch
 import pytest
 
 from nvflare.apis.fl_constant import ConfigVarName
+from nvflare.apis.job_def import ALL_SITES
 from nvflare.app_common.abstract.model_learner import _MODEL_LEARNER_DEPRECATION_MSG, ModelLearner
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.executors.model_learner_executor import ModelLearnerExecutor
 from nvflare.app_common.filters.exclude_vars import ExcludeVars
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.app_common.workflows.fedavg import FedAvg
+from nvflare.app_opt.tracking.tb.tb_receiver import TBAnalyticsReceiver
 from nvflare.fuel.utils.deprecated import _WARNED_DEPRECATION_MESSAGES
 from nvflare.job_config.api import FedApp, FedJob
+from nvflare.job_config.base_fed_job import BaseFedJob
 from nvflare.job_config.defs import FilterType
 from nvflare.job_config.fed_app_config import ClientAppConfig
 
@@ -131,6 +135,19 @@ class TestFedJob:
         executor = ClientAPIExecutor(execution_mode="external_process", command="python train.py")
         with pytest.raises(error, match="tasks"):
             FedJob().to_clients(executor, tasks=tasks)
+
+    def test_exclude_vars_regex_exports_as_a_string(self, tmp_path):
+        job = FedJob(name="exclude_vars_regex")
+        job.to_server(FedAvg())
+        job.to_clients(ClientAPIExecutor(execution_mode="external_process", command="python train.py"))
+        pattern = r"^(lm_head|embed_tokens)$"
+        job.to_clients(ExcludeVars(pattern), tasks=["train"], filter_type=FilterType.TASK_RESULT)
+
+        job.export_job(str(tmp_path))
+
+        config = json.loads((tmp_path / job.name / "app/config/config_fed_client.json").read_text())
+        args = config["task_result_filters"][0]["filters"][0]["args"]
+        assert args["exclude_vars"] == pattern
 
     def test_rejects_empty_filter_tasks_at_registration(self):
         with pytest.raises(ValueError, match="tasks must not be empty"):
@@ -261,6 +278,33 @@ class TestFedAppAddResource:
         """Test that adding a non-string resource raises an error."""
         with pytest.raises(ValueError, match="resource must be a str"):
             self.app._add_resource(123)  # type: ignore[arg-type]  # intentionally testing invalid input
+
+
+class TestBaseFedJobMetricStreaming:
+    @pytest.mark.parametrize(
+        "receiver, streams",
+        [
+            (None, False),
+            (TBAnalyticsReceiver(), True),
+            (TBAnalyticsReceiver(events=["analytix_log_stats"]), False),
+        ],
+    )
+    def test_clients_stream_metrics_only_when_a_receiver_records_them(self, receiver, streams):
+        job = BaseFedJob(analytics_receiver=receiver)
+        job.to_clients({"param": 1})
+
+        components = job._deploy_map[ALL_SITES].app_config.components
+        assert ("event_to_fed" in components) is streams
+
+    def test_client_is_set_up_once_when_a_file_is_added_first(self, tmp_path):
+        source = tmp_path / "helper.py"
+        source.write_text("pass\n")
+        job = BaseFedJob(analytics_receiver=TBAnalyticsReceiver())
+        job.add_file_to_clients(str(source))
+        job.to_clients({"param": 1})
+
+        components = job._deploy_map[ALL_SITES].app_config.components
+        assert [type(c) for c in components.values()] == [ConvertToFedEvent]
 
 
 class TestBaseFedJobFileToMethods:

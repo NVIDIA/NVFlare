@@ -18,8 +18,10 @@ import json
 import os
 import shutil
 import sys
+import sysconfig
 import uuid
 from enum import Enum
+from site import getsitepackages, getusersitepackages
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Dict, List
 
@@ -397,7 +399,10 @@ class FedJobConfig:
                 shutil.copy(src_path, dest_file)
             else:
                 # this is a dir
-                shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
+                ignore = (
+                    None if app_folder_type == "config" else shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+                )
+                shutil.copytree(src_path, dest_path, dirs_exist_ok=True, ignore=ignore)
 
     def _copy_ext_scripts(self, custom_dir, ext_scripts, ext_script_destinations=None):
         ext_script_destinations = ext_script_destinations or {}
@@ -453,7 +458,9 @@ class FedJobConfig:
 
     def _copy_ext_dirs(self, custom_dir, app_config: BaseAppConfig):
         for dir in app_config.ext_dirs:
-            shutil.copytree(dir, custom_dir, dirs_exist_ok=True)
+            shutil.copytree(
+                dir, custom_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            )
 
     def _get_relative_script(self, script):
         script_path = self._resolved_path(script)
@@ -472,9 +479,21 @@ class FedJobConfig:
         source_file = inspect.getsourcefile(obj.__class__)
         if module == "__main__":
             module = os.path.splitext(os.path.basename(source_file))[0]
-        self._get_custom_file(custom_dir, module, source_file)
+        if not self._is_installed_module(module, source_file):
+            self._get_custom_file(custom_dir, module, source_file)
 
         return module + "." + obj.__class__.__name__
+
+    @classmethod
+    def _installed_package_roots(cls):
+        roots = [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
+        roots.extend(getsitepackages())
+        roots.append(getusersitepackages())
+        return {cls._resolved_path(root) for root in roots if root}
+
+    def _is_installed_module(self, module, source_file):
+        source_root = self._derive_source_root(module=module, source_file=source_file)
+        return self._resolved_path(source_root) in self._installed_package_roots()
 
     @staticmethod
     def _resolved_path(path):

@@ -230,6 +230,91 @@ alternative to ``*args, **kwargs``, explicitly declare every configurable
 inherited parameter in the subclass constructor, forward it to ``super()``,
 and store it under the same or underscore-prefixed name.
 
+.. _fed_job_component_source_packaging:
+
+Component source packaging
+--------------------------
+
+FedJob writes each component's class path to the exported configuration. What
+it copies to the app's ``custom`` directory depends on where the class is
+defined:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Where the class is defined
+     - What export does
+   * - Your project, including a package installed in editable mode
+     - Copies the class's source file and the local modules it imports.
+   * - An installed package or the Python standard library, such as
+       ``torch.nn.Linear``
+     - Writes the class path only. Nothing is copied.
+
+Export does not copy a component class from an installed package, or anything
+that class imports. Every site that builds the component must have the package
+installed, in the same way as a package that a training script imports. A site
+that lacks it fails when it builds the component.
+
+Installed means the Python standard library and the package directories that
+Python reports for the running interpreter, such as ``site-packages``. A
+package that is importable from another directory, for example one installed
+with ``pip install --target``, is treated as project code and copied.
+
+This rule covers component classes only. A script or file that you add to the
+job explicitly is copied wherever it is located, and a script's locally
+resolvable imports are copied with it. See `Resource (str)`_.
+
+Apps without custom code
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Because nothing is copied for an installed class, an app can end up with no
+``custom`` directory. Each site decides whether a job is BYOC from the app it
+receives. An app without custom code is not BYOC at that site, so the site
+checks the app's components against its ``class_allow_list``. See
+:ref:`unsafe_component_detection`.
+
+This matters for jobs with per-site apps. Each client app carries the training
+script, and the server app holds only the model. With a library model, the
+server app has no custom code:
+
+.. code-block:: python
+
+  job.to(PTModel(torch.nn.Linear(2, 1)), "server")
+  job.to(ScriptRunner(script="train.py"), "site-1")
+  job.to(ScriptRunner(script="train.py"), "site-2")
+
+A recipe with per-site configuration produces the same layout. In POC and
+production the server rejects this job when it starts, because
+``PTFileModelPersistor`` and the model class are not in the default
+``class_allow_list``. The simulator is not affected.
+
+To run the job, define the model in your own module:
+
+.. code-block:: python
+
+  # model.py
+  import torch.nn as nn
+
+
+  class Net(nn.Linear):
+      def __init__(self):
+          super().__init__(in_features=2, out_features=1)
+
+.. code-block:: python
+
+  from model import Net
+
+  job.to(PTModel(Net()), "server")
+
+Export copies ``model.py`` to the server app. The server app is then BYOC, and
+the submitter needs the BYOC right on the server. A site can instead add the
+classes to its ``class_allow_list``; read :ref:`unsafe_component_detection`
+before allowing ``PTFileModelPersistor``.
+
+A job with one app shared by the server and all clients is not affected when
+that app carries a local training script.
+
 Below we cover in-depth how different types of objects are handled when using :func:`to<nvflare.job_config.api.FedJob.to>`:
 
 

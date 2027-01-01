@@ -83,9 +83,9 @@ class ObjectDownloader:
 
         Args:
             obj: the Downloadable object to be added.
-            ref_id: if specified, use it as the generated ref. If not specified, dynamically generates a ref ID.
+            ref_id: optional diagnostic label for the generated download reference.
 
-        Returns: the ref ID for the object.
+        Returns: the opaque reference for the object. Send this value to the intended receivers.
 
         """
         rid = DownloadService.add_object(

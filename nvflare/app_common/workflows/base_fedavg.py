@@ -13,14 +13,16 @@
 # limitations under the License.
 
 import math
+from contextlib import ExitStack
 from threading import Lock
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
@@ -162,6 +164,62 @@ def _make_unchanged_model_result(current_round) -> FLModel:
     )
 
 
+def accumulate_fedavg_result(
+    result: FLModel,
+    params_helper: WeightedAggregationHelper,
+    metrics_helper: Optional[WeightedAggregationHelper],
+    *,
+    weight: float,
+    current_round: Optional[int],
+    warning: Callable[[str], None],
+    warned_metric_keys: Set[str],
+) -> bool:
+    """Validate and accumulate a single result in arrival order under the round callback lock.
+
+    Pass no metrics helper once an accepted client has omitted metrics. Both accumulators
+    are staged before committing so a rejected result does not change either one.
+    """
+    client_name = _get_client_name(result)
+    skipped_metrics = []
+
+    def record_skipped_metric(key, type_name):
+        skipped_metrics.append((key, type_name))
+
+    rejection = None
+    with ExitStack() as stack:
+        try:
+            # Check parameter shapes before preparing metrics, then validate metrics
+            # before loading any lazy parameter values.
+            params_helper.validate_shapes(result.params, client_name, current_round)
+            commit_metrics = None
+            if metrics_helper is not None and result.metrics:
+                metrics = filter_aggregatable_metrics(result.metrics, warn_skipped=record_skipped_metric)
+                if metrics:
+                    commit_metrics = stack.enter_context(
+                        metrics_helper.prepare_add(
+                            metrics, weight, client_name, current_round, warn_skipped=record_skipped_metric
+                        )
+                    )
+            commit_params = stack.enter_context(
+                params_helper.prepare_add(result.params, weight, client_name, current_round)
+            )
+        except AggregationValidationError as e:
+            rejection = str(e)
+        else:
+            if commit_metrics is not None:
+                commit_metrics()
+            commit_params()
+    if rejection is not None:
+        warning(f"Discarding result from client {client_name}: {rejection}")
+        return False
+
+    for key, type_name in skipped_metrics:
+        if key not in warned_metric_keys:
+            warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
+            warned_metric_keys.add(key)
+    return True
+
+
 def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, Any]]:
     """Aggregate FLModel metrics across results with FedAvg-compatible semantics.
 
@@ -169,7 +227,7 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
     such as AUROC, this is not the same as computing the metric from pooled
     predictions across all clients.
     """
-    aggr_metrics_helper = WeightedAggregationHelper()
+    aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
     for _result in results:
         if _is_zero_step_result(_result):
             continue
@@ -294,7 +352,7 @@ class BaseFedAvg(ModelController):
             return _make_unchanged_model_result(results[0].current_round)
         results = kept_results
 
-        aggr_helper = WeightedAggregationHelper()
+        aggr_helper = WeightedAggregationHelper(widen_fp16_params=True)
         for _result in results:
             aggr_helper.add(
                 data=_result.params,
@@ -357,6 +415,10 @@ class BaseFedAvg(ModelController):
         self.info(f"aggregating {len(results)} update(s) at round {self.current_round}")
         try:
             aggr_result = aggregate_fn(results)
+        except AggregationValidationError:
+            # The outer workflow reports the original failure and exits before updating the model.
+            self._results = []
+            raise
         except Exception as e:
             error_msg = f"Exception in aggregate call: {secure_format_exception(e)}"
             self.exception(error_msg)

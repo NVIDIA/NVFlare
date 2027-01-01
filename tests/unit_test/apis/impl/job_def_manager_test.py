@@ -14,6 +14,7 @@
 
 import datetime
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -21,13 +22,17 @@ import unittest
 import zipfile
 from unittest import mock
 
+import pytest
+
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.impl import job_def_manager as subject
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
-from nvflare.apis.job_def import JobMetaKey, RunStatus, job_from_meta
+from nvflare.apis.job_def import JobMetaKey, RunStatus, job_from_meta, new_job_id
 from nvflare.apis.storage import OUTPUTS, WORKSPACE, StorageException, StorageSpec
 from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
 from nvflare.fuel.utils.zip_utils import zip_directory_to_bytes
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
+from tests.timing_utils import ManualClock
 
 
 class TestJobManager(unittest.TestCase):
@@ -63,6 +68,16 @@ class TestJobManager(unittest.TestCase):
             with mock.patch("nvflare.app_common.storages.filesystem_storage.os.stat", side_effect=PermissionError):
                 with self.assertRaises(PermissionError):
                     self.job_manager.job_exists(meta[JobMetaKey.JOB_ID.value], self.fl_ctx)
+
+    def test_get_app_rejects_stored_config_alias(self):
+        data = io.BytesIO(zip_directory_to_bytes(self.data_folder, "valid_job"))
+        with zipfile.ZipFile(data, "a") as archive:
+            archive.writestr("valid_job/sag/config/./config_fed_server.json", '{"flower_app_path":"local/app"}')
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=FilesystemStorage()):
+            meta = self.job_manager.create({JobMetaKey.JOB_FOLDER_NAME: "valid_job"}, data.getvalue(), self.fl_ctx)
+            with self.assertRaisesRegex(ValueError, "zip entry"):
+                self.job_manager.get_app(job_from_meta(meta), "sag", self.fl_ctx)
 
     def test_get_app_rejects_escaping_job_folder_name(self):
         with mock.patch("nvflare.apis.impl.job_def_manager.SimpleJobDefManager._get_job_store") as mock_store:
@@ -210,15 +225,15 @@ class TestJobManager(unittest.TestCase):
 
         assert [job.job_id for job in jobs] == ["valid"]
 
-    def test_scan_propagates_storage_error_when_job_still_exists(self):
+    def test_scheduling_scan_skips_storage_error_when_job_still_exists(self):
         store = mock.MagicMock()
         store.list_objects.return_value = ["jobs/corrupt"]
         store.get_meta.side_effect = StorageException("permission denied")
         store.object_exists.return_value = True
 
         with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
-            with self.assertRaises(StorageException):
-                self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+            assert self.job_manager.get_jobs_to_schedule(self.fl_ctx) == []
+            store.object_exists.assert_not_called()
 
     def test_get_all_jobs_raises_when_listed_job_is_incomplete(self):
         store = mock.MagicMock()
@@ -232,17 +247,17 @@ class TestJobManager(unittest.TestCase):
             with self.assertRaises(StorageException):
                 self.job_manager.get_all_jobs(self.fl_ctx)
 
-    def test_scan_preserves_storage_exception_when_object_exists_not_implemented(self):
+    def test_scheduling_scan_does_not_require_object_exists(self):
         store = mock.MagicMock()
         store.list_objects.return_value = ["jobs/unreadable"]
         store.get_meta.side_effect = StorageException("read failed")
         store.object_exists.side_effect = NotImplementedError()
 
         with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
-            with self.assertRaisesRegex(StorageException, "read failed"):
-                self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+            assert self.job_manager.get_jobs_to_schedule(self.fl_ctx) == []
+            store.object_exists.assert_not_called()
 
-    def test_scan_skip_deleted_job_uses_secure_format_exception(self):
+    def test_scan_warning_uses_secure_format_exception(self):
         store = mock.MagicMock()
         store.list_objects.return_value = ["jobs/gone"]
         err = StorageException("sensitive raw storage path /tmp/secret")
@@ -256,11 +271,146 @@ class TestJobManager(unittest.TestCase):
                 return_value="REDACTED",
             ) as mock_fmt,
         ):
-            self.job_manager.log_debug = mock.MagicMock()
+            self.job_manager.log_warning = mock.MagicMock()
             jobs = self.job_manager.get_jobs_to_schedule(self.fl_ctx)
 
         assert jobs == []
         mock_fmt.assert_called_once_with(err)
-        logged_msg = self.job_manager.log_debug.call_args[0][1]
+        logged_msg = self.job_manager.log_warning.call_args[0][1]
         assert "REDACTED" in logged_msg
         assert "sensitive raw storage path" not in logged_msg
+
+
+@pytest.fixture
+def filesystem_job_scan(tmp_path, monkeypatch):
+    store = FilesystemStorage(root_dir=str(tmp_path), uri_root="/")
+    manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
+    manager.uri_root = "jobs"
+    monkeypatch.setattr(manager, "_get_job_store", lambda ctx: store)
+    manager.log_warning = mock.Mock()
+    bad, good = new_job_id(), new_job_id()
+    for jid in (bad, good):
+        store.create_object(
+            f"jobs/{jid}",
+            b"data",
+            {
+                JobMetaKey.JOB_ID.value: jid,
+                JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value,
+            },
+        )
+    return manager, store, bad, good
+
+
+# What an admin listing does with the damaged record.
+_FAILS, _OMITS, _LISTS = "fails", "omits", "lists"
+
+
+@pytest.mark.parametrize(
+    "corrupt_meta, listing",
+    [
+        ("{not json", _FAILS),
+        ("[1]", _FAILS),
+        ("[]", _OMITS),
+        ("123", _FAILS),
+        ("null", _OMITS),
+        ("{}", _OMITS),
+        (json.dumps("not a literal"), _FAILS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value}), _LISTS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": ""}), _LISTS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": []}), _LISTS),
+        (json.dumps({"status": RunStatus.SUBMITTED.value, "job_id": "other-job"}), _LISTS),
+        (json.dumps({"status": RunStatus.FINISHED_COMPLETED.value, "job_id": "other-job"}), _LISTS),
+    ],
+)
+def test_real_storage_corrupt_job_does_not_hide_healthy_job(tmp_path, filesystem_job_scan, corrupt_meta, listing):
+    manager, store, bad, good = filesystem_job_scan
+    (tmp_path / "jobs" / bad / "meta").write_text(corrupt_meta)
+
+    for _ in range(3):
+        assert [job.job_id for job in manager.get_jobs_to_schedule(FLContext())] == [good]
+    manager.log_warning.assert_called_once()
+    assert not (tmp_path / "jobs" / bad / "scheduled").exists()
+    # Unreadable metadata fails an admin listing. A readable record with a wrong job ID must not:
+    # administrators need the listing to find it.
+    statuses = [RunStatus.SUBMITTED, RunStatus.FINISHED_COMPLETED]
+    for list_jobs in (
+        lambda: manager.get_all_jobs(FLContext()),
+        lambda: manager.get_jobs_by_status(statuses, FLContext()),
+        lambda: manager.get_jobs_waiting_for_review("reviewer", FLContext()),
+    ):
+        if listing == _FAILS:
+            with pytest.raises((ValueError, SyntaxError, AttributeError)):
+                list_jobs()
+        else:
+            jobs = list_jobs()
+            assert good in [job.job_id for job in jobs]
+            assert len(jobs) == (2 if listing == _LISTS else 1)
+
+
+def test_unknown_status_is_not_tagged_and_can_be_scheduled_after_repair(filesystem_job_scan):
+    manager, store, bad, good = filesystem_job_scan
+    uri = manager.job_uri(bad)
+    store.update_meta(uri, {"status": "unknown"}, replace=False)
+    assert [job.job_id for job in manager.get_jobs_to_schedule(FLContext())] == [good]
+    store.update_meta(uri, {"status": RunStatus.SUBMITTED.value}, replace=False)
+    assert {job.job_id for job in manager.get_jobs_to_schedule(FLContext())} == {bad, good}
+
+
+@pytest.mark.parametrize("failure", [StorageException("read denied"), OSError("tag denied")])
+def test_scheduling_scan_isolates_read_and_tag_failures(filesystem_job_scan, monkeypatch, failure):
+    manager, store, bad, good = filesystem_job_scan
+    if isinstance(failure, StorageException):
+        get_meta = store.get_meta
+
+        def read(uri):
+            if uri.endswith(bad):
+                raise failure
+            return get_meta(uri)
+
+        monkeypatch.setattr(store, "get_meta", read)
+    else:
+        store.update_meta(f"jobs/{bad}", {JobMetaKey.STATUS.value: RunStatus.FINISHED_COMPLETED.value}, replace=False)
+        tag_object = store.tag_object
+
+        def tag(uri, tag):
+            if uri.endswith(bad):
+                raise failure
+            return tag_object(uri, tag)
+
+        monkeypatch.setattr(store, "tag_object", tag)
+
+    assert [job.job_id for job in manager.get_jobs_to_schedule(FLContext())] == [good]
+    manager.log_warning.assert_called_once()
+    assert bad in manager._unreadable_job_warn_times
+
+
+def test_scan_warning_throttle_recovery_and_deletion(tmp_path, filesystem_job_scan, monkeypatch):
+    manager, store, bad, good = filesystem_job_scan
+    clock = ManualClock(now=0)
+    monkeypatch.setattr(subject, "time", clock)
+    meta_file = tmp_path / "jobs" / bad / "meta"
+    original_meta = meta_file.read_bytes()
+    meta_file.write_text("null")
+    ctx = FLContext()
+    for advance in (0, 59, 1):
+        clock.advance(advance)
+        assert [job.job_id for job in manager.get_jobs_to_schedule(ctx)] == [good]
+    assert manager.log_warning.call_count == 2
+    meta_file.write_bytes(original_meta)
+    assert {job.job_id for job in manager.get_jobs_to_schedule(ctx)} == {bad, good}
+    assert not manager._unreadable_job_warn_times
+    meta_file.write_text("null")
+    manager.get_jobs_to_schedule(ctx)
+    assert manager.log_warning.call_count == 3
+    store.delete_object(f"jobs/{bad}")
+    manager.get_jobs_to_schedule(ctx)
+    assert not manager._unreadable_job_warn_times
+    store.delete_object(f"jobs/{good}")
+    assert manager.get_jobs_to_schedule(ctx) == []
+
+
+def test_store_listing_failure_is_not_silently_skipped(filesystem_job_scan, monkeypatch):
+    manager, store, _, _ = filesystem_job_scan
+    monkeypatch.setattr(store, "list_objects", mock.Mock(side_effect=StorageException("store unavailable")))
+    with pytest.raises(StorageException, match="store unavailable"):
+        manager.get_jobs_to_schedule(FLContext())

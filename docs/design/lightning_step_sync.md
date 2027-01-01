@@ -39,7 +39,7 @@ aggregate more often; it makes frequent aggregation correct and cheap:
   `RestoreState` and a schedule sized for the whole run.
 - **Per-round cost.** No `fit()` start-up per round; this matters when it is expensive, for example with DataLoader
   workers.
-- **Host memory.** No `RestoreState` copy of the optimizer state. GPU memory is the same (see [Memory](#memory)).
+- **Host memory.** Step mode avoids the `RestoreState` copy of the optimizer state (see [Memory](#memory)).
 
 ## Background
 
@@ -73,7 +73,7 @@ Step-bounded rounds also hit a round-length bug (#5453), fixed in #5454.
 
 ## Non-Goals
 
-- `train_with_evaluation` in step mode (see [`train_with_evaluation`](#train_with_evaluation)).
+- Running a nested Lightning validation loop inside the training loop.
 - Step sync across several `fit()` calls.
 - Sharded strategies and strategies that keep a separate master copy of the weights (FSDP, DeepSpeed, Megatron). They
   are not supported by the patched path today either, and step mode adds a risk for them: it loads the global model
@@ -113,7 +113,8 @@ In step mode:
   default `shutdown_timeout=0`, END_RUN terminates the trainer process group without waiting for an orderly exit, so
   DataLoader workers are killed and a traceback is logged. With `shutdown_timeout` set, the SHUTDOWN request makes the
   receive return no task, `fit()` returns and the script ends normally. In-process mode is not affected.
-- `train_with_evaluation=True` in the job config raises `ValueError` when `patch()` runs.
+- Set `auto_validate=True` on a PyTorch recipe and implement `compute_metrics(batch)` to score
+  each incoming model before the first local step. The same scorer handles standalone requests.
 - A site that stops on its own (`EarlyStopping`, `max_time`, `trainer.should_stop`) sends its open round, which may be
   shorter than N steps, and leaves. A round with no optimizer step yet is not sent: it would carry the received model
   unchanged, which FedAvg would skip anyway, and SCAFFOLD cannot compute a control update from zero steps. The
@@ -203,9 +204,10 @@ Rules:
      Lightning runs no extra one after the stop: when the last sync falls between validation intervals, the job ends
      without a final validation.
    - A non-train task (evaluate, submit model): stop the same way, without loading it or clearing the Client API
-     cache. The task stays pending. A train-only job needs no code after `fit()`: the script exits, and the pending
-     task is handled as for any client that leaves. A job that also sends evaluate tasks (cross-site evaluation)
-     answers them after `fit()`:
+     cache. With `auto_validate=True` in the PyTorch recipe, the patched `fit()` answers pending validation
+     requests after training. Set `evaluate_final_model=True` separately to request a final score.
+     See [Global model evaluation with Lightning step sync](lightning_post_fit_evaluation.md).
+     By default the task stays pending for the application. A script can handle evaluation manually as follows.
 
      ```python
      trainer.fit(model, datamodule=dm)
@@ -222,8 +224,8 @@ Rules:
 6. **In-place load.** The received weights go through the existing `_update_model` (key and shape checks, strict and
    non-strict loading) into the existing parameters with `load_state_dict`. No optimizer or loop state is touched.
 7. **DDP.** All ranks evaluate the sync condition on the same `global_step`, so they reach the send and the receive
-   at the same batch. Rank 0 sends and receives; the received model is broadcast with `trainer.strategy.broadcast`,
-   as `FLCallback._receive_model` does today.
+   at the same batch. Rank 0 exchanges tasks with the server. Both modes use the same
+   [DDP weight synchronization](#ddp-weight-synchronization) when loading a global model.
 8. **Payload.** Rank 0 sends a CPU copy of `pl_module.state_dict()` (`v.detach().to("cpu", copy=True)`), because
    training continues on the device after the send. The module stays on its device. Fit-per-round mode keeps
    `pl_module.cpu()`, so existing users see no change in where the module lives after `fit()`.
@@ -252,8 +254,8 @@ Three hooks, defined as methods on any `pl.Callback` in `trainer.callbacks`, cal
 | `on_fl_model_loaded(trainer, pl_module, fl_model)` | the loaded model | after load | read the loaded module |
 
 - Called on every rank in the same order, so a hook may use collectives.
-- Called in both modes. In fit-per-round mode, `on_fl_before_send` also runs before the metrics-only send of an
-  evaluate task, where `fl_model.params` is `None`.
+- Called in both modes. For an evaluation task, `on_fl_before_send` sees `fl_model.params=None` on rank 0.
+  With automatic task handling, this hook runs after standalone validation finishes on every rank.
 - Not called for an empty receive or for a non-train task left pending in step mode.
 - Called in `trainer.callbacks` order.
 - Hooks get a copy of the received model, so edits change what is loaded, not the model the Client API keeps as
@@ -295,13 +297,73 @@ The hooks expose the same points that `_AlgorithmHandlerManager` already uses in
 
 ## `train_with_evaluation`
 
-With `train_with_evaluation`, the server expects each update to carry the metrics of the received global model on
-local data and uses them for model selection. In fit-per-round mode they come from `trainer.validate()` before
-`fit()`. Step mode has no such call: in-fit validation evaluates the local model, and `FLCallback` already keeps in-fit
-metrics out of these metrics. Validating the global model after each receive would mean running Lightning's
-validation loop from inside `fit()`, which `trainer.validate()` does not support, and would delay training by one
-validation pass per sync. Step mode therefore raises `ValueError` for `train_with_evaluation=True`; a global-model
-validation per sync can follow if there is demand.
+The internal executor setting `train_with_evaluation` requires a training reply to include metrics for
+the incoming global model. Fit-per-round clients can use an explicit `trainer.validate()` before
+`fit()`. Step sync needs a scorer before the first local step. If the executor requires that score,
+a missing scorer fails at fit startup. Scheduled Lightning validation measures local weights.
+
+The public recipe switch `auto_validate` lets step sync use `compute_metrics(batch)`, a decorated
+alternative or an explicit evaluator. With only `validation_step()`, automatic handling applies to
+standalone requests. See [global model evaluation](lightning_post_fit_evaluation.md).
+Existing scripts can continue using the manual callback below.
+
+For single-device and replicated DDP training (using a full, unsharded evaluation loader and a forward pass free of
+distributed collectives), a `GlobalModelEval(pl.Callback)` can score the received global model on rank 0:
+
+```python
+class GlobalModelEval(pl.Callback):
+    def __init__(self, val_loader):
+        self.val_loader = val_loader  # independent dataset/loader from scheduled val_dataloaders
+        self._metrics = None
+
+    def on_fl_model_loaded(self, trainer, pl_module, fl_model):
+        self._metrics = None
+        if trainer.global_rank != 0 or not flare.is_train():
+            return
+        devices = [pl_module.device] if pl_module.device.type == "cuda" else []
+        training_modes = {m: m.training for m in pl_module.modules()}
+        pl_module.eval()
+        try:
+            with torch.no_grad(), torch.random.fork_rng(devices=devices):
+                # Also save/restore Python, NumPy, MPS, or custom DataLoader generator RNGs if used,
+                # and wrap the forward pass and loss in torch.autocast(...) if matching mixed-precision training.
+                total_loss, total = 0.0, 0
+                for x, y in self.val_loader:
+                    x = x.to(device=pl_module.device, dtype=pl_module.dtype)
+                    y = y.to(pl_module.device)
+                    logits = pl_module(x)
+                    loss = F.cross_entropy(logits, y, reduction="sum")
+                    total_loss += loss.item()
+                    total += y.size(0)
+            self._metrics = {"val_loss": total_loss / total} if total else None
+        finally:
+            for m, mode in training_modes.items():
+                m.training = mode
+
+    def on_fl_before_send(self, trainer, pl_module, fl_model):
+        if fl_model is not None and self._metrics is not None:
+            fl_model.metrics = self._metrics
+            self._metrics = None
+```
+
+Because `GlobalModelEval` reports `val_loss`, configure the server's model selector to match:
+
+- For recipes (e.g., `FedAvgRecipe`): set `key_metric="val_loss"` and `key_metric_mode="min"` (the default
+  `key_metric="accuracy"` ignores `val_loss`, and setting `key_metric="val_loss"` alone treats higher loss as better).
+- For `IntimeModelSelector` directly: set `IntimeModelSelector(key_metric="val_loss", negate_key_metric=True)` (the
+  selector defaults to `val_accuracy`).
+
+Key considerations for this pattern:
+
+- Check `flare.is_train()` on rank 0, since `on_fl_model_loaded` also fires for evaluate tasks and a pre-fit
+  `validate()` can load the first training model before `fit()` starts.
+- Preserve per-submodule training modes (`training_modes = {m: m.training for m in pl_module.modules()}` before
+  `pl_module.eval()`, restoring each in `finally:`), use `torch.no_grad()`, preserve shared RNG streams (`torch.random.fork_rng(...)`, plus CUDA/MPS/Python/NumPy/DataLoader generator state if
+  applicable), and use an independent validation dataset/loader instance so stateful datasets do not perturb scheduled
+  validation.
+- Wrap the forward pass and loss in `torch.autocast(...)` if matching mixed-precision training.
+- Scoring time inside `on_fl_model_loaded` counts toward time-based `val_check_interval`; use batch- or epoch-based
+  validation to keep cadence tied to training progress.
 
 ## Code Structure
 
@@ -318,7 +380,7 @@ _StepSyncFLCallback  N steps: on_train_start lifts the trainer's limits, on_trai
 
 1. `FLCallback` keeps its name, export, constructor (`rank`, `load_state_dict_strict`, `update_fit_loop`) and
    fit-per-round behaviour; the shared code moved to the base unchanged. A test pins its constructor and methods.
-2. `_StepSyncFLCallback` takes `sync_every_n_steps` and rejects `train_with_evaluation` in its constructor.
+2. `_StepSyncFLCallback` takes `sync_every_n_steps` and checks scoring prerequisites at fit startup.
 3. `patch()` picks the class from `sync_every_n_steps`, finds an existing callback through the base class, and raises
    when `sync_every_n_steps` is given and the existing callback is not a step callback with the same N. It installs
    `RestoreState` only for `FLCallback`.
@@ -331,8 +393,7 @@ _StepSyncFLCallback  N steps: on_train_start lifts the trainer's limits, on_trai
 
 ## Memory
 
-Compared with one `fit()` per round, step mode uses less host memory, the same GPU memory, and less time per round
-only when a new `fit()` is expensive to start:
+Step mode saves host memory and can reduce training time when a new `fit()` is expensive to start.
 
 - **Host memory:** no `RestoreState` copy of the optimizer state, which today is held per rank for the whole job.
   Adam keeps two state tensors per weight, so for Adam that copy is about twice the size of the weights, on every
@@ -341,8 +402,8 @@ only when a new `fit()` is expensive to start:
   In a simulator run with a 19M-parameter model and 20 rounds of 20 steps, this made no measurable difference with
   `num_workers=0`. With `num_workers=2`, each new `fit()` restarted the DataLoader workers, and fit-per-round took
   about four times as long.
-- **GPU memory:** the optimizer state is on the GPU during training in both modes. The temporary broadcast buffer
-  described below exists in both modes, but step mode allocates it at every sync instead of once per `fit()`.
+- **GPU memory.** In step mode, the optimizer stays on the GPU during synchronization. Staging a serialized
+  model on the same GPU can push peak usage beyond the memory needed for training.
 
 Per sync, with M the size of the state dict:
 
@@ -350,33 +411,40 @@ Per sync, with M the size of the state dict:
 | --- | --- | --- |
 | Send | Rank 0: a CPU copy, +M host memory until the send returns; GPU unchanged; other ranks: nothing | `pl_module.cpu()` on every rank moves the module to host memory; the next `fit()` moves it back |
 | Receive (rank 0) | The received model, +M host memory, held in the Client API cache until the round is sent | Same |
-| Broadcast | `broadcast_object_list` pickles the model: about +M host memory on each rank; with NCCL, the pickled bytes are staged on each rank's GPU, about +M GPU memory for the duration of the broadcast | Same, once per round at `fit()` start |
-| Load | `load_state_dict` copies into the existing parameters; no new GPU memory | Same |
+| Replicated DDP load | Rank 0 loads the received weights. Peers receive tensors directly into module storage. | Same, including when `fit()` reapplies a model received during validation |
 | Optimizer | Lives through the single `fit()` on the training device; no copy | Lightning's teardown moves the optimizer state to CPU at every `fit()` end, where `RestoreState` keeps a `deepcopy` for the whole job (about 2× the weights for Adam), restored to the device at the next `fit()` |
 | FedProx | Keeps the global weights on the training device during each round (+M GPU), as today | Same |
 
 Payload extras added through `on_fl_before_send` (EMA weights) add their own size to the send.
 
-The main risk is the temporary +M GPU memory of the broadcast: in step mode it happens every N steps, at a batch
-boundary, with the optimizer state and the allocator's cached activation blocks resident. A callback with the same
-broadcast every 10 steps runs in production on the workload above, so the existing broadcast is kept.
+### DDP weight synchronization
 
-### Alternative: per-tensor broadcast
+Lightning's object broadcast pickles the entire `FLModel`. With NCCL, each rank stages the serialized bytes on
+its GPU and each peer unpickles a second copy of the weights on the host. This can require a model-sized temporary
+allocation on every GPU at a round boundary.
 
-Rank 0 loads the received weights, then every parameter and buffer is broadcast in place with
-`torch.distributed.broadcast`, as DDP syncs a module at start-up. This needs no pickling and no extra GPU memory, but:
+For standard multi-rank `DDPStrategy`, NVFlare separates receiving a task from loading it.
 
-1. It covers the module weights only. `meta`, `current_round` and the task flags still need the object broadcast, and
-   for SCAFFOLD `meta` holds the global controls, about M again.
-2. Ranks other than 0 would not see the payload, which breaks `on_fl_receive` on every rank.
-3. The key and shape checks would run on rank 0 only. An error there leaves the other ranks blocked in the broadcast
-   until the NCCL timeout, unless a status is broadcast first.
-4. With `load_state_dict_strict=False`, the other ranks need the list of loaded keys.
-5. It is only correct for replicated weights; `trainer.strategy.broadcast` works for any strategy.
-6. One collective per tensor is slow for models with thousands of tensors; bucketing needs a private PyTorch helper
-   (`_broadcast_coalesced`) or custom code.
+1. Rank 0 retains the received model and broadcasts the task header, all incoming keys and the proposed
+   tensor layout. Immediately before the receive hooks, every rank checks its current hooks and local layout
+   against those keys. This catches hooks added after prefetch and keys that only match on a peer. A single
+   negative vote switches all ranks to the full payload before any weights change.
+2. On unanimous agreement, rank 0 validates keys and shapes and calls `load_state_dict`. Each rank checks
+   its local tensor layout. The ranks share a success flag before the first tensor collective so that a load
+   failure on one rank stops the others from waiting for weights.
+3. Rank 0 broadcasts each matching parameter and persistent buffer in place with `torch.distributed.broadcast`.
+   A partial update leaves omitted local tensors alone. This costs one collective per nonempty tensor, which
+   can add latency for models with many small tensors.
 
-It stays the documented fallback if the broadcast's GPU memory causes out-of-memory errors.
+The full model still travels through the object broadcast if a callback on any rank implements `on_fl_receive`
+or `on_fl_model_loaded`, if a module requires local loading via PyTorch load hooks, or if the incoming state
+includes entries such as noncontiguous tensors or extra state that cannot be updated in place. Other strategies
+keep their existing exchange. Metadata always uses object broadcast, so large entries such as SCAFFOLD global
+controls still contribute to peak memory.
+
+Rank 0 also tells peers whether the next Client API send is due for CUDA cache cleanup. When
+`cuda_empty_cache=True` and `memory_gc_rounds` is positive, peers run cleanup at the same send interval
+as rank 0, including sends that carry only evaluation metrics.
 
 ## User Documentation
 
@@ -415,9 +483,12 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
 | A non-train task mid-fit stops training and is handled by a later `trainer.validate()` | evaluate task after a sync |
 | SCAFFOLD and FedProx produce per-sync metadata | existing algorithm fixtures in step mode |
 | Hooks are called in order, once per received model, in both modes; edits take effect | recording callback; a hook that adds to `meta` and one that edits the received params |
-| Invalid `sync_every_n_steps`, `train_with_evaluation` in step mode, and a conflicting existing callback are rejected | `ValueError` from `patch()` |
+| Invalid `sync_every_n_steps` or conflicting callback | `ValueError` from `patch()` |
+| Missing required global scorer or validation data | Failed fit before training |
+| `GlobalModelEval` hook pattern scores the received global weights before training and attaches `fl_model.metrics` | `on_fl_model_loaded` + `on_fl_before_send` unit test |
 | Fit-per-round mode is unchanged | the existing tests; a test pins `FLCallback`'s constructor and methods |
 | Under DDP, all ranks pause at the same step, hold identical weights after each sync, only rank 0 sends, no hang | 2-rank test in `tests/integration_test/fast/lightning_step_sync_ddp_test.py`: CPU with gloo, and GPU with NCCL when two GPUs are available |
+| DDP synchronizes weights and a scalar buffer in place, and peers follow rank 0's cleanup interval | the same test checks object broadcasts and the step at which cleanup runs |
 | Under DDP, the evaluate loop after `fit()` validates on all ranks and leaves on any other task | the same test, with a pending evaluate task and then a `submit_model` task |
 | Under DDP, the batch-start and epoch-end receives keep ranks aligned, with no extra optimizer step on any rank | the same test with `val_check_interval`, sync at epoch end and mid-epoch |
 
@@ -425,10 +496,12 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
 
 - A `--sync_every_n_steps` flag in `examples/advanced/multi-gpu/lightning/client.py`, and a simulator run that records
   peak GPU memory per sync.
-- Global-model validation per sync, to support `train_with_evaluation` in step mode, if there is demand.
 - A warning in the fit-per-round docs that `max_steps` rounds without per-epoch reshuffling train on the same first
   N batches every round.
-- Fit-per-round sends a round without optimizer steps, which FedAvg weights as 1 (#5748).
+- In fit-per-round mode, a fit that reaches `on_train_end` with zero optimizer steps sends the module's current
+  state with `NUM_STEPS_CURRENT_ROUND=0` and no generated algorithm update (buffers such as BatchNorm running
+  statistics may have changed, and FedAvg-family aggregation skips the reply); with settings such as
+  `limit_train_batches=0`, Lightning bypasses both training hooks and the task can remain pending (#5748).
 - A supported way for a callback to skip the current batch (Lightning-AI/pytorch-lightning#22151).
 - Strategies with a separate master copy of the weights (FSDP, DeepSpeed, Megatron): load the global model through
   the strategy.

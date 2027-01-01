@@ -5,4 +5,4 @@ DATASET_PATH="/tmp/nvflare/psi"
 
 mkdir -p ${DATASET_PATH}
 echo "copy ${SCRIPT_DIR}/data to ${DATASET_PATH} directory"
-cp -r "${SCRIPT_DIR}"/data "${DATASET_PATH}"/.
+cp -R "${SCRIPT_DIR}"/data "${DATASET_PATH}"/.

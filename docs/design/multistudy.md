@@ -83,7 +83,8 @@ For `flare_api.Session`, `ProdEnv`, and the admin console:
 
 - the study is sent at session creation time
 - the server stores it as authenticated session state
-- the session token carries the active study so recreated sessions keep the same study context
+- the opaque session token identifies server-held state and expires when the server restarts
+- administrators log in again after a restart to establish their study context
 
 Study names are syntactically validated with the regex:
 

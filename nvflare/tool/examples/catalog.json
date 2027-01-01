@@ -172,6 +172,10 @@
     "source_path": "examples/advanced/external_provisioning",
     "category": "advanced"
   },
+  "k8s-site-enrollment": {
+    "source_path": "examples/advanced/k8s-site-enrollment",
+    "category": "advanced"
+  },
   "hello-pt-environments": {
     "source_path": "examples/advanced/hello-pt-environments",
     "category": "advanced",

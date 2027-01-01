@@ -1,0 +1,24 @@
+{
+  "algorithm_family": "threshold_selection",
+  "artifacts": {
+    "metrics": "runs/lower_threshold/metrics_summary.json"
+  },
+  "base_candidate": "baseline",
+  "base_source_sha256": "b35718f79d472e612884bec37b01cc0c460dfdc310cde9f5162382011f61d4f5",
+  "candidate_id": "lower_threshold",
+  "candidate_kind": "source_edit",
+  "candidate_source_sha256": "6aba7ba7baf0769908a20adfb69d906d4681a35acc4779c598ba91928ee337c0",
+  "changed_files": [
+    "job.py"
+  ],
+  "fixed_budget_sha256": "9acf80bf44e82562724525ed34f58a4dd9224c55a1b3bb99a799070bb12da2ec",
+  "hypothesis": "Classify scores at threshold 0.4.",
+  "literature_event_id": "lit-0001",
+  "patch_sha256": "f9876fefcc6a48f57109913eb87e4d6dc34123614ee1878678d593f665cca36d",
+  "result": {
+    "score": 0.875
+  },
+  "schema_version": "nvflare.autofl.candidate.v1",
+  "status": "keep",
+  "workspace_root": "."
+}

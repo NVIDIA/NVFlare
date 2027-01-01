@@ -1,15 +1,18 @@
 # Bounded Two-Candidate Example
 
-When the user asks for a bounded number of approaches, for example "try two approaches", initialize with
-`--max-candidates 2`; the baseline run does not count toward the cap:
+For "try two approaches", first obtain [simulation isolation confirmation and command approval](../SKILL.md#permissions-and-production-safety).
+Use the [runner instructions](../SKILL.md#instructions) for the command format.
+Simulation runs the job with the runner's host privileges and changes workspace files.
+Read each response before choosing the next action.
 
-```bash
-python "$RUNNER" initialize ./job.py --metric accuracy --env sim --max-candidates 2
-python "$RUNNER" prepare ./job.py --name <candidate-1> --hypothesis "<expected improvement>"
-python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json>
-python "$RUNNER" prepare ./job.py --name <candidate-2> --hypothesis "<expected improvement>"
-python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json>
-```
+1. Initialize with `--metric accuracy --env sim --confirm-isolation --max-candidates 2`.
+   The baseline leaves both candidate slots available.
+2. Prepare the first draft with `--name smaller_step` and `--hypothesis "A lower learning rate may reduce oscillation"`.
+   Adjust the learning rate in the draft within the allowed bounds. Evaluate with
+   `--manifest` pointing to that draft's manifest and `--confirm-isolation`.
+3. Check the ledger and remaining budget. If one slot remains and the campaign can
+   continue, prepare a second, distinct hypothesis and edit the new draft.
+   Evaluate with the second manifest and `--confirm-isolation`.
 
 After the second evaluated candidate, campaign state reports `candidate_cap_exhausted` with
 `final_response_allowed=true`; write the final summary from `autofl_report.md`.

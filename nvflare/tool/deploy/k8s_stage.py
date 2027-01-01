@@ -164,6 +164,7 @@ def _resolve_k8_stage_inputs(args) -> tuple[Path, str, str, str]:
         default_local_configmap, default_startup_secret = _default_k8_stage_resource_names(kit, values)
         local_configmap = local_configmap or default_local_configmap
         startup_secret = startup_secret or default_startup_secret
+    _check_startup_secret_name(values, startup_secret)
     return kit, namespace, local_configmap, startup_secret
 
 
@@ -194,7 +195,17 @@ def _resolve_k8_unstage_inputs(args) -> tuple[Path, str, str, str]:
             "The staged ConfigMap and Secret names are not recorded in the prepared kit.",
             "Pass the exact staged names with --local-configmap and --startup-secret.",
         )
+    _check_startup_secret_name(values, startup_secret)
     return kit, namespace, local_configmap, startup_secret
+
+
+def _check_startup_secret_name(values: dict[str, Any], startup_secret: str) -> None:
+    if startup_secret == values.get("clientTlsSecret"):
+        _fail(
+            "INVALID_ARGS",
+            "The startup Secret and client TLS Secret must be distinct.",
+            "Choose another --startup-secret.",
+        )
 
 
 def _resolve_k8_kit(args, action: str) -> Path:

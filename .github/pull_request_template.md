@@ -13,10 +13,15 @@ Fixes #ISSUE_NUMBER
 <!-- Summarize the proposed design or implementation and how it addresses the problem or delivers the improvement.
 Link any relevant design documents and summarize the key decisions here. -->
 
-### Alternative Approach
+### Alternative Approaches
 
-<!-- List the alternatives considered and explain why each was not chosen.
-Use "None considered" when applicable. -->
+<!-- List every alternative considered, and give the specific reason each was not chosen. An alternative without
+a reason is incomplete. Replace the placeholder row below; add one row per alternative.
+If none were considered, delete the table and write "None considered". -->
+
+| Alternative | Why not chosen |
+| --- | --- |
+| _Alternative considered_ | _Specific reason it was rejected, such as a tradeoff, risk, or cost_ |
 
 ### Risks
 

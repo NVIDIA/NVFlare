@@ -46,7 +46,7 @@ Both tasks use **GraphSAGE** (Graph SAmple and aggreGatE), an inductive represen
 - **Protein Classification**: 
   - Unsupervised learning approach
   - Based on [PyG's unsupervised PPI example](https://github.com/pyg-team/pytorch_geometric/blob/master/examples/graph_sage_unsup_ppi.py)
-  - Multi-layer GraphSAGE with mean aggregation
+  - Multi-layer GraphSAGE with mean aggregation, defined in `protein/model.py`
   
 - **Financial Transaction Classification**:
   - Supervised learning approach
@@ -140,7 +140,8 @@ gnn/
 ├── protein/                        # Protein classification task
 │   ├── job.py                      # Job creation and execution
 │   ├── client.py                   # FL client script
-│   └── local_train.py              # Local training baseline
+│   ├── local_train.py              # Local training baseline
+│   └── model.py                    # GraphSAGE model for the server
 └── finance/                        # Financial transaction classification task
     ├── job.py                      # Job creation and execution
     ├── client.py                   # FL client script
@@ -183,8 +184,6 @@ python3 -m pip install pyg_lib torch_scatter torch_sparse torch_cluster torch_sp
 ```
 
 **Alternative (Simpler):** If you encounter installation issues or don't need the performance optimizations provided by the optional packages, you can run with just the core PyTorch Geometric library (already installed in requirements.txt). Simply skip installing the optional extensions above.
-
-Note: If you already have a specific version of nvflare installed in your environment, you may want to remove nvflare from the requirements to avoid reinstalling.
 
 ### Task 1: Protein Classification
 

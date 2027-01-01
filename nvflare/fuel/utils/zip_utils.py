@@ -16,6 +16,7 @@ import io
 import ntpath
 import os
 import stat
+import unicodedata
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
@@ -150,6 +151,37 @@ def validate_zip_member_name(name: str, *, portable: bool = True) -> None:
         raise ValueError(f"unsafe '..' component in zip entry: {name!r}")
 
 
+def validate_canonical_zip_paths(z: ZipFile) -> None:
+    """Reject job ZIP paths that can alias another entry or shadow a default job config."""
+    destinations = {}
+    directories = {}
+    for info in z.infolist():
+        path = info.filename.removesuffix("/")
+        parts = path.split("/")
+        if "\\" in path or any(part in ("", ".", "..") for part in parts):
+            raise ValueError(f"non-canonical zip entry: {info.filename!r}")
+        # The submitter and the extraction target can have different filesystem semantics.
+        key = unicodedata.normalize("NFC", path).casefold()
+        if key in destinations:
+            raise ValueError(f"duplicate zip entry: {info.filename!r}")
+        destinations[key] = path
+
+        # Different files may share an implicit directory, even without a ZIP entry for it.
+        children = directories
+        for name in parts if info.is_dir() else parts[:-1]:
+            folded = unicodedata.normalize("NFC", name).casefold()
+            spelling, children = children.setdefault(folded, (name, {}))
+            if spelling != name:
+                raise ValueError(f"conflicting directory spelling in zip entry: {info.filename!r}")
+
+    # A case alias of a missing primary config can shadow its .default on disk.
+    for key, path in destinations.items():
+        if path.endswith(("/config/config_fed_server.json.default", "/config/config_fed_client.json.default")):
+            primary = destinations.get(key.removesuffix(".default"))
+            if primary and primary != path.removesuffix(".default"):
+                raise ValueError(f"non-canonical zip entry: {primary!r}")
+
+
 def _validate_zip_entry_name(name: str, real_out: str) -> None:
     validate_zip_member_name(name, portable=False)
     resolved = os.path.realpath(os.path.join(real_out, name))
@@ -214,12 +246,13 @@ def unzip_single_file_from_bytes(zip_data: bytes, output_dir_name: str, file_pat
         z.extract(file_path, path=output_dir_name)
 
 
-def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str):
+def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str, *, require_canonical_paths: bool = False):
     """Decompresses a zip and extracts all files to the specified output directory.
 
     Args:
         zip_data: the input zip data
         output_dir_name: the output directory for extracted content
+        require_canonical_paths: reject aliases and duplicate destinations before extracting
     """
     if not os.path.exists(output_dir_name):
         raise FileNotFoundError(f'output directory "{output_dir_name}" does not exist')
@@ -228,6 +261,8 @@ def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str):
         raise NotADirectoryError(f'"{output_dir_name}" is not a valid directory')
 
     with ZipFile(io.BytesIO(zip_data), "r") as z:
+        if require_canonical_paths:
+            validate_canonical_zip_paths(z)
         _validate_zip_entries(z, output_dir_name)
         z.extractall(output_dir_name)
 

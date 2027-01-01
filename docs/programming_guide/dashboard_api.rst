@@ -54,6 +54,18 @@ The following operations do not require a bearer JWT:
 Approved users with the ``project_admin`` role have full access to all resources. Authorization reads the current
 account state from the database; role and approval claims in an older JWT do not preserve revoked permissions.
 
+Client capacity
+---------------
+
+The optional ``capacity`` object accepts ``num_of_gpus`` (an integer from 0 to 255) and
+``mem_per_gpu_in_GiB`` (a nonnegative 32-bit integer). The legacy ``num_gpus`` alias is accepted
+and returned as ``num_of_gpus``. Both spellings must agree when supplied together.
+
+On a client-site update, omit ``capacity`` to keep the current value or send ``{}`` to clear it.
+The Dashboard returns HTTP 400 for invalid capacity and limits the stored JSON to 2,048 bytes.
+If a legacy record contains invalid capacity, the Dashboard returns an empty capacity object
+for that site and still lists the other sites.
+
 User registration and role approval
 -----------------------------------
 
@@ -107,12 +119,41 @@ return HTTP 400. These responses include ``status: error``, an actionable ``mess
 where applicable. HTTP 401 indicates an authentication failure. Frontends must handle errors before accessing a
 success response's ``user`` or ``client`` object and retain entered values when a correction is needed.
 
+Provisioning properties
+-----------------------
+
+``PATCH /project`` accepts the project and server provisioning settings listed in the OpenAPI schema.
+Providing ``project_props`` or ``server_props`` replaces the corresponding saved settings. An empty
+object clears those settings. Unsupported fields or invalid values cause HTTP 400 before any part
+of the update is saved. When creating a kit, the Dashboard uses only supported values from older
+records.
+
+Dashboard operators configure host paths and advanced settings in ``properties.yml`` or
+``properties.json`` under ``NVFL_WEB_ROOT``. Define ``custom_ca_cert`` in ``project`` for
+server and client kit defaults, or in ``server`` or ``client`` for the corresponding kit type.
+Operator configuration takes precedence over saved Dashboard settings in the same section.
+
 Project Freezing
 ----------------
+
+The ``short_name`` field is the project identifier. Use 1 to 16 ASCII letters, digits, hyphens, or
+underscores. The Dashboard returns HTTP 400 for an invalid identifier when you save it, freeze
+the project, or request a startup kit for a frozen project with an invalid saved identifier.
 
 Making the project public enables the Sign Up flow in the Dashboard web interface. After finalizing the project and server configuration,
 the project_admin freezes the project to enable startup kit downloads and make the configuration immutable. Once frozen, the project cannot
 be unfrozen through the Dashboard web interface.
+
+Startup Kit Downloads
+---------------------
+
+The Dashboard's ``POST /servers/{id}/blob``, ``POST /clients/{id}/blob``, and ``POST /users/{id}/blob``
+endpoints return AES-256 encrypted ZIP archives to authorized callers. Generate a fresh PIN
+with a cryptographically secure random generator for each download, and send it in the
+JSON ``pin`` field. A hexadecimal encoding of 16 random bytes meets the API requirement of
+32 to 128 ASCII letters or digits. An invalid PIN is rejected with HTTP 400.
+Open the archive with an AES-capable extractor such as 7-Zip or WinZip, and supply the PIN
+when prompted. Python API clients can use an AES-capable library such as ``pyzipper``.
 
 Database Schema
 ---------------

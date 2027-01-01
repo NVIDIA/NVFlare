@@ -164,8 +164,9 @@ Example ``k8s.yaml``:
    namespace: nvflare
 
    parent:
-     docker_image: registry.example.com/nvflare-site:2.8
+     docker_image: registry.example.com/nvflare-site:2.10
      internal_connection_security: mtls
+     # tls_secret: site-1-tls
      image_pull_secrets:
        - registry-credentials
      parent_port: 8102
@@ -202,6 +203,10 @@ Top-level keys:
   links (SP/SJ and CP/CJ). Accepts ``mtls`` or ``clear`` and defaults to
   ``mtls``. Use ``clear`` only as an explicit insecure opt-out because it
   removes certificate authentication from these links.
+- ``tls_secret`` optionally names a TLS Secret in the release namespace
+  that supplies the client certificate and key. Server kits ignore this setting.
+  Keep ``rootCA.pem`` in the client kit and omit ``client.crt`` and ``client.key``.
+  See :ref:`image, certificate and renewal requirements <k8s_client_tls_secret>`.
 - ``image_pull_secrets``: optional list of existing Kubernetes Secret names to
   render as ``imagePullSecrets`` on the parent server/client pod. Create these
   registry pull Secrets in the target namespace before installing the chart.
@@ -259,8 +264,8 @@ launcher arguments are needed. The removed v1
 copy any referenced files under ``local/`` so the parent process can read them
 at the in-pod paths.
 
-Then choose one of the following two staging methods before starting the parent
-pod with Helm.
+Before starting the parent pod with Helm, choose a staging method.
+Clients using ``parent.tls_secret`` require method 2 (``nvflare deploy k8s stage``).
 
 **Method 1: copy ``startup/`` and ``local/`` into the workspace PVC.**
 

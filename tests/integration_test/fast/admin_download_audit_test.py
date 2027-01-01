@@ -122,7 +122,7 @@ def _transfer_worker(directory):
                     ConnProps.DOWNLOAD_DIR: str(directory / "download"),
                     ConnProps.ENGINE: SimpleNamespace(get_cell=lambda: server),
                     ConnProps.ADMIN_SERVER: SimpleNamespace(timeout=0.2, sess_mgr=manager),
-                    ConnProps.SESSION: SimpleNamespace(sess_id="private-session-secret"),
+                    ConnProps.SESSION: SimpleNamespace(sess_id="private-session-secret", origin_fqcn=client.get_fqcn()),
                 }
             )
             with audit_context(

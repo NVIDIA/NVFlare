@@ -122,3 +122,61 @@ def test_versioneer_ignores_nearer_archive_tags(platform, source, tag_prefix, ta
     assert pieces["error"] is None
     assert pieces["closest-tag"] == tag
     assert pieces["distance"] == 156
+
+
+def test_packaging_retains_python_packages_and_declares_resource_namespaces(setup_metadata, monkeypatch):
+    monkeypatch.setattr(setuptools, "find_packages", lambda **kwargs: ["nvflare", "nvflight"])
+    monkeypatch.chdir(ROOT_DIR)
+    monkeypatch.setenv("NVFL_BASE_VERSION", "2.10.0")
+    runpy.run_path(str(ROOT_DIR / "setup.py"))
+    packages = setup_metadata[1].call_args.kwargs["packages"]
+    assert {"nvflare", "nvflight", "nvflare.dashboard.application.static", "nvflare.tool.deploy.templates"} <= set(
+        packages
+    )
+    assert "nvflare.lighter.cc.image_builder.config" in packages
+    assert not any("__pycache__" in name for name in packages)
+    assert len(packages) == len(set(packages))
+
+
+def test_package_license_uses_spdx_metadata():
+    import warnings
+
+    with warnings.catch_warnings(record=True) as emitted:
+        distribution = setuptools.Distribution()
+        distribution.parse_config_files([str(ROOT_DIR / "setup.cfg")])
+    assert distribution.metadata.license_expression == "Apache-2.0"
+    assert not any("License ::" in classifier for classifier in distribution.metadata.classifiers)
+    assert not any("License classifiers are deprecated" in str(item.message) for item in emitted)
+
+
+def test_packaging_excludes_ignored_operator_trees(setup_metadata, monkeypatch, tmp_path):
+    from setuptools.discovery import PackageFinder
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVFL_BASE_VERSION", "2.10.0")
+    monkeypatch.setattr(setuptools, "find_packages", PackageFinder.find)
+    builder = tmp_path / "nvflare/lighter/cc/image_builder"
+    for parent in (builder, *builder.parents):
+        if parent == tmp_path:
+            break
+        parent.mkdir(parents=True, exist_ok=True)
+        (parent / "__init__.py").write_text("")
+    private = ("credentials", "inputs", "scratch", "target", "base_images", "binaries")
+    for name in (*private, "config", "images", "initramfs", "services", "templates", "trustee"):
+        directory = builder / name
+        directory.mkdir()
+        (directory / "dummy.yaml").write_text("value: not-a-real-secret\n")
+    # Exclusion also applies if an operator's local helper directory is a Python package.
+    (builder / "credentials/__init__.py").write_text("")
+    # Unanchored directory rules in .gitignore also cover nested operator directories.
+    (builder / "config/credentials").mkdir()
+    (builder / "config/credentials/dummy.yaml").write_text("value: not-a-real-secret\n")
+
+    runpy.run_path(str(ROOT_DIR / "setup.py"))
+
+    packages = setup_metadata[1].call_args.kwargs["packages"]
+    for name in private:
+        root = "nvflare.lighter.cc.image_builder." + name
+        assert not any(package == root or package.startswith(root + ".") for package in packages)
+    assert "nvflare.lighter.cc.image_builder.config" in packages
+    assert "nvflare.lighter.cc.image_builder.config.credentials" not in packages

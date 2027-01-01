@@ -13,12 +13,15 @@
 # limitations under the License.
 
 import json
+import logging
 import os
 import time
 from configparser import ConfigParser
 from copy import deepcopy
-from multiprocessing import Process, Queue
+from logging.handlers import QueueHandler
+from multiprocessing import Pipe, Process, Queue
 from pathlib import Path
+from threading import Thread
 from typing import List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
@@ -32,6 +35,8 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
 from nvflare.private.fed.resource_stats.cpu_consumed import mark_child_cpu_coverage_uncertain
+
+logger = logging.getLogger(__name__)
 
 
 class WandBTask(NamedTuple):
@@ -117,17 +122,96 @@ def _get_job_id_tag(fl_ctx: FLContext) -> str:
     return job_id
 
 
+def _process_queue_tasks(queue, log_prefix: str, worker_logger=logger):
+    """Run one site's W&B session without sharing receiver state with the parent."""
+    cnt = 0
+    run = None
+    current_step = 0
+    metrics_buffer = {}
+    original_base_url = os.environ.get("WANDB_BASE_URL")
+    try:
+        while True:
+            wandb_task: WandBTask = queue.get()
+            cnt += 1
+            if wandb_task.task_type == "stop":
+                worker_logger.info(
+                    "%s received request to stop at %s for run %s", log_prefix, wandb_task.task_owner, run
+                )
+                # Log the last step's metrics before stopping.
+                if current_step in metrics_buffer:
+                    wandb.log(metrics_buffer[current_step], current_step)
+                break
+            elif wandb_task.task_type == "init":
+                worker_logger.info("%s received request to init at %s", log_prefix, wandb_task.task_owner)
+                settings = wandb_task.task_data.get("settings")
+                if settings is not None:
+                    # Older SDKs consult this environment variable during
+                    # login even when the per-run endpoint is explicit.
+                    os.environ["WANDB_BASE_URL"] = _get_base_url(settings)
+                run = wandb.init(**wandb_task.task_data)
+            elif wandb_task.task_type == "log":
+                if cnt % 500 == 0:
+                    worker_logger.info("%s process task: %s, cnt = %s", log_prefix, wandb_task, cnt)
+
+                if wandb_task.step is not None:
+                    if wandb_task.step < current_step:
+                        worker_logger.warning(
+                            "%s Received out-of-order step: %s (current: %s)", log_prefix, wandb_task.step, current_step
+                        )
+                        continue
+
+                    # Log the previous step before buffering the new one.
+                    if wandb_task.step > current_step and current_step in metrics_buffer:
+                        wandb.log(metrics_buffer.pop(current_step), current_step)
+                    current_step = wandb_task.step
+                # Metrics without a step belong to the current step.
+                metrics_buffer.setdefault(current_step, {}).update(wandb_task.task_data)
+    finally:
+        try:
+            if run:
+                run.finish()
+        finally:
+            if original_base_url is None:
+                os.environ.pop("WANDB_BASE_URL", None)
+            else:
+                os.environ["WANDB_BASE_URL"] = original_base_url
+
+
+class _WorkerLogHandler(QueueHandler):
+    def enqueue(self, record):
+        self.queue.send(record)
+
+
+def _run_worker(queue, log_prefix, log_writer):
+    # Send only receiver records to the job's logger. The worker does not own
+    # the job's file handlers, even if it inherited them under fork.
+    with log_writer:
+        worker_logger = logging.Logger(logger.name, level=logging.DEBUG)
+        worker_logger.addHandler(_WorkerLogHandler(log_writer))
+        _process_queue_tasks(queue, log_prefix, worker_logger)
+
+
+def _forward_worker_logs(log_reader):
+    with log_reader:
+        while True:
+            try:
+                record = log_reader.recv()
+            except (EOFError, OSError):
+                return
+            if logger.isEnabledFor(record.levelno):
+                logger.handle(record)
+
+
 class WandBReceiver(AnalyticsReceiver):
     def __init__(
         self, wandb_args: dict, mode: str = "offline", events: Optional[List[str]] = None, process_timeout: float = 10.0
     ):
         super().__init__(events=events)
-        self.fl_ctx = None
         self.mode = mode
         self.wandb_args = wandb_args
         self.queues = {}
         self.processes = {}
-        self.metrics_buffer = {}
+        self._log_threads = []
         self.process_timeout = process_timeout
 
     def _get_wandb_args(self, fl_ctx):
@@ -178,65 +262,6 @@ class WandBReceiver(AnalyticsReceiver):
         args["settings"] = settings
         return args
 
-    def _process_queue_tasks(self, queue):
-        cnt = 0
-        run = None
-        current_step = 0
-        original_base_url = os.environ.get("WANDB_BASE_URL")
-        try:
-            while True:
-                wandb_task: WandBTask = queue.get()
-                cnt += 1
-                if wandb_task.task_type == "stop":
-                    self.log_info(self.fl_ctx, f"received request to stop at {wandb_task.task_owner} for run {run}")
-                    # Log the last step's metrics before stopping
-                    if current_step in self.metrics_buffer:
-                        wandb.log(self.metrics_buffer[current_step], current_step)
-                    break
-                elif wandb_task.task_type == "init":
-                    self.log_info(self.fl_ctx, f"received request to init at {wandb_task.task_owner}")
-                    settings = wandb_task.task_data.get("settings")
-                    if settings is not None:
-                        # Older SDKs consult this environment variable during
-                        # login even when the per-run endpoint is explicit.
-                        os.environ["WANDB_BASE_URL"] = _get_base_url(settings)
-                    run = wandb.init(**wandb_task.task_data)
-                elif wandb_task.task_type == "log":
-                    if cnt % 500 == 0:
-                        self.log_info(self.fl_ctx, f"process task : {wandb_task}, cnt = {cnt}")
-
-                    if wandb_task.step is not None:
-                        if wandb_task.step < current_step:
-                            self.log_warning(
-                                self.fl_ctx, f"Received out-of-order step: {wandb_task.step} (current: {current_step})"
-                            )
-                            continue
-
-                        # If we see a new step, log the previous step's metrics
-                        if wandb_task.step > current_step and current_step in self.metrics_buffer:
-                            wandb.log(self.metrics_buffer[current_step], current_step)
-                            del self.metrics_buffer[current_step]
-
-                        # Store metrics in buffer for current step
-                        if wandb_task.step not in self.metrics_buffer:
-                            self.metrics_buffer[wandb_task.step] = {}
-                        self.metrics_buffer[wandb_task.step].update(wandb_task.task_data)
-                        current_step = wandb_task.step
-                    else:
-                        # Use current step for metrics without a step
-                        if current_step not in self.metrics_buffer:
-                            self.metrics_buffer[current_step] = {}
-                        self.metrics_buffer[current_step].update(wandb_task.task_data)
-        finally:
-            try:
-                if run:
-                    run.finish()
-            finally:
-                if original_base_url is None:
-                    os.environ.pop("WANDB_BASE_URL", None)
-                else:
-                    os.environ["WANDB_BASE_URL"] = original_base_url
-
     def initialize(self, fl_ctx: FLContext):
         wandb_args = self._get_wandb_args(fl_ctx)
         # Determine participating sites
@@ -253,8 +278,6 @@ class WandBReceiver(AnalyticsReceiver):
             site_names = [site_name]
 
         self.log_info(fl_ctx, f"Initializing WandB tracking for sites: {site_names}")
-
-        self.fl_ctx = fl_ctx
 
         run_name = wandb_args["name"]
         job_id_tag = _get_job_id_tag(fl_ctx)
@@ -281,16 +304,40 @@ class WandBReceiver(AnalyticsReceiver):
 
             _check_wandb_args(task_args)
 
-            q = Queue()
             wandb_task = WandBTask(task_owner=site_name, task_type="init", task_data=task_args, step=0)
-            q.put(wandb_task)
-
-            self.queues[site_name] = q
-            p = Process(target=self._process_queue_tasks, args=(q,))
-            self.processes[site_name] = p
-            p.start()
-            mark_child_cpu_coverage_uncertain()
+            log_prefix = f"[run={job_id_tag}, site={site_name}]"
+            try:
+                self._start_worker(wandb_task, log_prefix)
+            except Exception:
+                self.finalize(fl_ctx)
+                raise
             time.sleep(0.2)
+
+    def _start_worker(self, task: WandBTask, log_prefix: str):
+        queue = Queue()
+        log_reader, log_writer = Pipe(duplex=False)
+        try:
+            # Release the parent's write end after launch so worker exit signals EOF.
+            with log_writer:
+                queue.put(task)
+                process = Process(target=_run_worker, args=(queue, log_prefix, log_writer))
+                process.start()
+        except BaseException:
+            log_reader.close()
+            queue.cancel_join_thread()
+            queue.close()
+            raise
+
+        self.queues[task.task_owner] = queue
+        self.processes[task.task_owner] = process
+        mark_child_cpu_coverage_uncertain()
+        forwarder = Thread(target=_forward_worker_logs, args=(log_reader,), daemon=True)
+        try:
+            forwarder.start()
+        except BaseException:
+            log_reader.close()
+            raise
+        self._log_threads.append(forwarder)
 
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
         dxo = from_shareable(shareable)
@@ -320,7 +367,12 @@ class WandBReceiver(AnalyticsReceiver):
         for site in self.processes:
             p = self.processes[site]
             p.join(self.process_timeout)
-            p.terminate()
+            if p.is_alive():
+                p.terminate()
+
+        # Drain the last records before the job closes its log handlers.
+        for forwarder in self._log_threads:
+            forwarder.join(self.process_timeout)
 
     def get_task_queue(self, record_origin):
         return self.queues.get(record_origin, None)

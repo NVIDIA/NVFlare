@@ -12,50 +12,30 @@ Furthermore, we show how to use different components for FL algorithms such as [
 We also provide domain-specific examples for deep learning and medical image analysis.
 
 ## Getting started
-To get started with NVIDIA FLARE, please follow the [Getting Started Guide](https://nvflare.readthedocs.io/en/main/getting_started.html) in the documentation.
-This walks you through installation, creating a POC workspace, and deploying your first NVIDIA FLARE Application.
-The following examples will detail any additional requirements in their `requirements.txt`.
+
+Start with [Hello PyTorch](./hello-world/hello-pt/README.md) to train and evaluate a global model on two
+simulated clients. The [Quick Start](https://nvflare.readthedocs.io/en/main/quickstart.html) shows how to
+download just that example with the NVFlare CLI.
 
 ## Set up a virtual environment
-We recommend setting up a virtual environment before installing the dependencies of the examples.
-**You need to set up the virtual environment and install nvflare and set additional `PYTHONPATH` before launch the jupyter lab.**
 
-Install dependencies for a virtual environment with:
+From this `examples` directory, create a Python virtual environment and run Hello PyTorch.
 
-```shell
-python3 -m pip install --user --upgrade pip
-python3 -m pip install --user virtualenv
+```bash
+python3 -m venv ~/nvflare_example
+source ~/nvflare_example/bin/activate
+cd hello-world/hello-pt
+python -m pip install -r requirements.txt
+python job.py --log_config progress
 ```
 
-(If needed) make all shell scripts executable using:
-```shell
-find . -name ".sh" -exec chmod +x {} \;
-```
-
-Create and activate your virtual environment with the `set_env.sh` script:
-```shell
-source ./set_env.sh
-```
-
-Install nvflare
-```shell
-(nvflare_example)$ pip install nvflare
-```
-
-In each example folder, install required packages for training:
-```shell
-(nvflare_example)$ pip install --upgrade pip
-(nvflare_example)$ pip install -r requirements.txt
-```
-
-(optional) some examples contains script for plotting the TensorBoard event files, if needed, please also install:
-```shell
-(nvflare_example)$ pip install -r plot-requirements.txt
-```
+After three rounds, check **Model evaluation** for the final accuracy at each site and **Models** for
+`FL_global_model.pt`. Other examples have their own dependencies and data preparation steps. Follow
+the README in each example folder. Some also provide `plot-requirements.txt` for optional plots.
 
 ## Set up JupyterLab for notebooks
 To run examples including notebooks, we recommend using [JupyterLab](https://jupyterlab.readthedocs.io).
-**You need to set up the virtual environment and install nvflare and set additional `PYTHONPATH` before launch the jupyter lab.**
+Install the dependencies for the selected example in the same environment as the notebook kernel.
 
 After activating your virtual environment, install JupyterLab.
 ```shell
@@ -110,8 +90,8 @@ When you open a notebook, select the kernel `nvflare_example` using the dropdown
 | [Federated Linear Model with Scikit-learn](./advanced/sklearn-linear/README.md)            | scikit-learn      | [FL Model with Scikit-learn on HIGGS Dataset](./advanced/sklearn-linear/sklearn_linear_higgs.ipynb)                   | Shows how to use the NVIDIA FLARE with [scikit-learn](https://scikit-learn.org/), a widely used open-source machine learning library.                                                                                                                                                                     |
 | [Federated K-Means Clustering with Scikit-learn](./advanced/sklearn-kmeans/README.md)      | scikit-learn      | [Federated K-Means Clustering with Scikit-learn on Iris Dataset](./advanced/sklearn-kmeans/sklearn_kmeans_iris.ipynb) | NVIDIA FLARE with [scikit-learn](https://scikit-learn.org/) and k-Means.                                                                                                                                                                                                                                  |
 | [Federated SVM with Scikit-learn](./advanced/sklearn-svm/README.md)                        | scikit-learn      | [Federated SVM with Scikit-learn on Breast Cancer Dataset](./advanced/sklearn-svm/sklearn_svm_cancer.ipynb)           | NVIDIA FLARE with [scikit-learn](https://scikit-learn.org/) and [SVM](https://scikit-learn.org/stable/modules/generated/sklearn.svm.SVC.html).                                                                                                                                                            |
-| [Histogram-based and Tree-based FL for XGBoost](./advanced/xgboost/fedxgb/README.md)                | XGBoost           | [Histogram-based and Tree-based FL for XGBoost](./advanced/xgboost/fedxgb/README.md) | Histogram-based and Tree-based algorithm for XGBoost                                                              |
-| [Secure Histogram-based Federated Learning for XGBoost](./advanced/xgboost/fedxgb_secure/README.md) | XGBoost           | [Secure Histogram-based FL for XGBoost](./advanced/xgboost/fedxgb_secure/README.md)           | Secure Histogram-based algorithm for XGBoost, for both vertical and horizontal data splits                         |
+| [Histogram-based and Tree-based FL for XGBoost](./advanced/xgboost/fedxgb/README.md)                | XGBoost           | [Histogram-based and Tree-based FL for XGBoost](./advanced/xgboost/fedxgb/README.md) | Tree-based bagging/cyclic with standard XGBoost remains supported; histogram-based custom federated integration is deprecated as of 2.10                                                              |
+| [Secure Histogram-based Federated Learning for XGBoost](./advanced/xgboost/fedxgb_secure/README.md) | XGBoost           | [Secure Histogram-based FL for XGBoost](./advanced/xgboost/fedxgb_secure/README.md)           | Secure Histogram-based algorithm for XGBoost, for both vertical and horizontal data splits (deprecated as of 2.10)                         |
 | [Federated Logistic Regression with Newton-Raphson](./hello-world/hello-lr/README.md)| scikit-learn      | [Federated Logistic Regression with Newton-Raphson](./hello-world/hello-lr/README.md)                         | This example shows how to implement a federated binary classification via logistic regression with second-order Newton-Raphson optimization.                                                                                                                                                              |
 | [Federated Learning on OMOP CDM Data](./advanced/omop/README.md)                           | scikit-learn      | [Federated Learning on OMOP CDM Data](./advanced/omop/README.md)                                                     | Runs the same cohort SQL on each site's OMOP Common Data Model and trains a GI bleeding risk model that matches the pooled-data fit. |
 | [Federated Survival Analysis with Kaplan-meier](./advanced/kaplan-meier-he/README.md)      | scikit-learn      | [Federated Survival Analysis with Kaplan-meier](./advanced/kaplan-meier-he/README.md)                                 | This example illustrates two features: 1) How to perform Kaplan-Meier survival analysis in federated setting without and with secure features via time-binning and Homomorphic Encryption (HE). 2) How to use the Flare ModelController API to contract a workflow to facilitate HE under simulator mode. |

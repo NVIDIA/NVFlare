@@ -22,6 +22,7 @@ from nvflare.apis.fl_constant import (
     ProcessType,
     ReservedKey,
     StreamCtxKey,
+    SystemComponents,
     WorkspaceConstants,
 )
 from nvflare.apis.fl_context import FLContext
@@ -51,7 +52,7 @@ class SiteLogStreamer(Widget):
     inside the job as if the user had declared it explicitly.
 
     When configured for ``error_log.txt``, ``SiteLogStreamer`` also uploads a
-    post-run snapshot from ``CLIENT_PARENT`` on ``JOB_COMPLETED``. This preserves
+    nonempty snapshot from ``CLIENT_PARENT`` on ``JOB_COMPLETED`` until system shutdown. This preserves
     error-log delivery for launch/config/bootstrap failures where the job
     subprocess never reaches ``START_RUN`` and therefore never loads the
     injected ``JobLogStreamer``.
@@ -80,6 +81,8 @@ class SiteLogStreamer(Widget):
         self._log_file_name = log_file_name
         self._liveness_interval = liveness_interval
         self._poll_interval = poll_interval
+        self._shutdown = threading.Event()
+        self.register_event_handler(EventType.SYSTEM_END, self._on_system_end)
         self.register_event_handler(EventType.BEFORE_JOB_LAUNCH, self._on_before_job_launch)
         self.register_event_handler(EventType.JOB_COMPLETED, self._on_job_completed)
 
@@ -205,10 +208,15 @@ class SiteLogStreamer(Widget):
                 pass
             raise
 
-    def _stream_completed_log(self, fl_ctx: FLContext, log_path: str, client_name: str, job_id: str):
-        stop_event = threading.Event()
-        stop_event.set()
+    def _on_system_end(self, event_type: str, fl_ctx: FLContext):
+        # Stop between chunks. Aborting a pending transport wait could let logout
+        # overtake the underlying authenticated send.
+        self._shutdown.set()
 
+    def _stream_completed_log(self, fl_ctx: FLContext, log_path: str, client_name: str, job_id: str):
+        # The worker may have been waiting for another terminal operation.
+        if self._shutdown.is_set():
+            return
         try:
             LogStreamer.stream_log(
                 channel=Channels.LOG_STREAMING_CHANNEL,
@@ -220,7 +228,8 @@ class SiteLogStreamer(Widget):
                 targets=["server"],
                 file_name=log_path,
                 fl_ctx=fl_ctx,
-                stop_event=stop_event,
+                completed=True,
+                stop_event=self._shutdown,
                 poll_interval=self._poll_interval,
                 liveness_interval=self._liveness_interval,
             )
@@ -232,7 +241,7 @@ class SiteLogStreamer(Widget):
             )
 
     def _on_job_completed(self, event_type: str, fl_ctx: FLContext):
-        if self._log_file_name != WorkspaceConstants.ERROR_LOG_FILE_NAME:
+        if self._shutdown.is_set() or self._log_file_name != WorkspaceConstants.ERROR_LOG_FILE_NAME:
             return
         if fl_ctx.get_process_type() != ProcessType.CLIENT_PARENT:
             return
@@ -247,7 +256,10 @@ class SiteLogStreamer(Widget):
 
         workspace = Workspace(root_dir=workspace_root, site_name=client_name)
         log_path = workspace.get_app_error_log_file_path(job_id)
-        if not os.path.exists(log_path):
+        try:
+            if os.path.getsize(log_path) == 0:
+                return
+        except FileNotFoundError:
             self.log_info(fl_ctx, f"No error log file found for {client_name} job {job_id}")
             return
 
@@ -263,14 +275,15 @@ class SiteLogStreamer(Widget):
         # fails with `StorageException: path .../jobs-storage/unknown is not
         # a valid directory`. Seeding these reserved keys preserves the
         # receiver's existing peer-context-as-trust-source security model.
-        engine = fl_ctx.get_engine()
-        stream_fl_ctx = engine.new_context() if engine else fl_ctx
-        if stream_fl_ctx is not fl_ctx:
-            stream_fl_ctx.put(key=ReservedKey.RUN_NUM, value=job_id, private=False, sticky=True)
-            stream_fl_ctx.put(key=ReservedKey.IDENTITY_NAME, value=client_name, private=False, sticky=False)
+        client = fl_ctx.get_prop(SystemComponents.FED_CLIENT)
+        if client is None:
+            return
+        stream_fl_ctx = fl_ctx.get_engine().new_context()
+        stream_fl_ctx.put(key=ReservedKey.RUN_NUM, value=job_id, private=False, sticky=True)
+        stream_fl_ctx.put(key=ReservedKey.IDENTITY_NAME, value=client_name, private=False, sticky=False)
         threading.Thread(
-            target=self._stream_completed_log,
-            args=(stream_fl_ctx, log_path, client_name, job_id),
+            target=client.upload_log_before_shutdown,
+            args=(self._stream_completed_log, stream_fl_ctx, log_path, client_name, job_id),
             daemon=True,
         ).start()
         self.log_info(fl_ctx, f"Started completed error log upload for {client_name} job {job_id}: {log_path}")

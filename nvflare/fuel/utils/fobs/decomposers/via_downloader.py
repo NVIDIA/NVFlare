@@ -23,7 +23,7 @@ import nvflare.fuel.utils.app_config_utils as acu
 from nvflare.apis.fl_constant import ConfigVarName, FLMetaKey
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
-from nvflare.fuel.f3.streaming.download_service import Downloadable
+from nvflare.fuel.f3.streaming.download_service import Downloadable, download_ref_label, make_download_grant
 from nvflare.fuel.f3.streaming.file_downloader import ObjectDownloader
 from nvflare.fuel.f3.streaming.transfer_progress import (
     DEFAULT_STREAMING_IDLE_TIMEOUT,
@@ -536,12 +536,13 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
                 if lazy_batch["fqcn"] != target.fqcn or lazy_batch["ref_id"] != target.ref_id:
                     raise RuntimeError(
                         "LazyDownloadRef payload mixes download batches: "
-                        f"existing fqcn={lazy_batch['fqcn']} ref_id={lazy_batch['ref_id']}, "
-                        f"new fqcn={target.fqcn} ref_id={target.ref_id}"
+                        f"existing fqcn={lazy_batch['fqcn']} ref_id={download_ref_label(lazy_batch['ref_id'])}, "
+                        f"new fqcn={target.fqcn} ref_id={download_ref_label(target.ref_id)}"
                     )
 
             self.logger.debug(
-                f"ViaDownloader: re-emitting LazyDownloadRef {target.item_id=} " f"{target.fqcn=} {target.ref_id=}"
+                f"ViaDownloader: re-emitting LazyDownloadRef {target.item_id=} "
+                f"{target.fqcn=} ref_id={download_ref_label(target.ref_id)}"
             )
             return {EncKey.TYPE: EncType.REF, EncKey.DATA: target.item_id}
 
@@ -768,14 +769,14 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
             fobs_ctx[_CtxKey.OBJECTS] = downloadable_objs
 
         # create a new ref id
-        ref_id = str(uuid.uuid4())
+        ref_id = make_download_grant(str(uuid.uuid4()))
         downloadable_objs.append((ref_id, downloadable))
 
         ref = {
             _RefKey.FQCN: cell.get_fqcn(),
             _RefKey.REF_ID: ref_id,
         }
-        self.logger.debug(f"ViaDownloader: created download ref for target type {self.__class__.__name__}: {ref=}")
+        self.logger.debug(f"ViaDownloader: created download ref for target type {self.__class__.__name__}")
         datum = Datum(datum_type=DatumType.TEXT, value=json.dumps(ref), dot=self.get_download_dot())
         return datum
 
@@ -821,7 +822,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
             if progress_trackable:
                 for ref_id, _ in downloadable_objs:
                     for receiver_id in receiver_ids:
-                        expected_pairs.append((ref_id, receiver_id))
+                        expected_pairs.append((download_ref_label(ref_id), receiver_id))
                 transaction_info = DownloadTransactionInfo(
                     tx_id=downloader.tx_id,
                     expected_pairs=tuple(expected_pairs),
@@ -830,7 +831,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
                 _notify_download_transaction_created(fobs_ctx, transaction_info, self.logger)
 
             for ref_id, obj in downloadable_objs:
-                self.logger.debug(f"ViaDownloader: adding object to downloader: {ref_id=}")
+                self.logger.debug(f"ViaDownloader: adding object to downloader: {download_ref_label(ref_id)}")
                 downloader.add_object(obj, ref_id=ref_id)
 
     def _finalize_lazy_batch(self, mgr: DatumManager):
@@ -852,7 +853,8 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
         ref = {_RefKey.FQCN: lazy_batch["fqcn"], _RefKey.REF_ID: lazy_batch["ref_id"]}
         datum = Datum(datum_type=DatumType.TEXT, value=json.dumps(ref), dot=self.get_download_dot())
         self.logger.debug(
-            f"ViaDownloader: finalized lazy batch datum for {lazy_batch['fqcn']=} {lazy_batch['ref_id']=}"
+            f"ViaDownloader: finalized lazy batch datum for {lazy_batch['fqcn']=} "
+            f"ref_id={download_ref_label(lazy_batch['ref_id'])}"
         )
         mgr.add_datum(datum)
 
@@ -883,7 +885,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
             # consumer (subprocess agent) will resolve the references directly
             # from the originating source cell.
             ref = json.loads(datum.value)
-            self.logger.debug(f"ViaDownloader PASS_THROUGH: preserving lazy ref {ref} instead of downloading")
+            self.logger.debug("ViaDownloader PASS_THROUGH: preserving lazy download reference")
             fobs_ctx[self.items_key] = _LazyBatchInfo(
                 ref[_RefKey.FQCN],
                 ref[_RefKey.REF_ID],
@@ -937,7 +939,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
             lazy = LazyDownloadRef(fqcn=items.fqcn, ref_id=items.ref_id, item_id=item_id, dot=items.dot)
             self.logger.debug(
                 f"ViaDownloader PASS_THROUGH: created LazyDownloadRef {item_id=} "
-                f"{items.fqcn=} {items.ref_id=} {items.dot=}"
+                f"{items.fqcn=} ref_id={download_ref_label(items.ref_id)} {items.dot=}"
             )
             return lazy
 
@@ -970,20 +972,19 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
         return item
 
     def _download_from_remote_cell(self, fobs_ctx: dict, ref: dict):
-        self.logger.debug(f"trying to download from remote cell for {ref=}")
         cell = fobs_ctx.get(fobs.FOBSContextKey.CELL)
         if not cell:
             self.logger.error("cannot download from remote cell since cell not available in fobs context")
             raise RuntimeError("FOBS Protocol Error")
 
         ref_id = ref.get(_RefKey.REF_ID)
-        if not ref_id:
-            self.logger.error(f"missing {_RefKey.REF_ID} from {ref}")
+        if not isinstance(ref_id, str) or not ref_id:
+            self.logger.error(f"missing {_RefKey.REF_ID} in download reference")
             raise RuntimeError("FOBS Protocol Error")
 
         fqcn = ref.get(_RefKey.FQCN)
         if not fqcn:
-            self.logger.error(f"missing {_RefKey.FQCN} from {ref}")
+            self.logger.error(f"missing {_RefKey.FQCN} in download reference")
             raise RuntimeError("FOBS Protocol Error")
 
         req_timeout = fobs_ctx.get(fobs.FOBSContextKey.DOWNLOAD_REQ_TIMEOUT, None)
@@ -996,7 +997,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
         abort_signal = fobs_ctx.get(fobs.FOBSContextKey.ABORT_SIGNAL)
         stream_progress_cb = self._make_stream_progress_cb(fobs_ctx, ref_id)
 
-        self.logger.debug(f"trying to download: {ref_id=} {fqcn=}")
+        self.logger.debug(f"trying to download: ref_id={download_ref_label(ref_id)} {fqcn=}")
         download_kwargs = self._get_download_kwargs(fobs_ctx)
         message = fobs_ctx.get(fobs.FOBSContextKey.MESSAGE)
         # A protected forwarding hop does not prove that the original source has
@@ -1020,7 +1021,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
             **download_kwargs,
         )
         if err:
-            self.logger.error(f"failed to download from {fqcn} for source {ref}: {err}")
+            self.logger.error(f"failed to download from {fqcn}: {err}")
             raise RuntimeError(f"failed to download from {fqcn}")
         else:
             self.logger.debug(f"downloaded {len(items)} items successfully")
@@ -1043,7 +1044,7 @@ class ViaDownloaderDecomposer(fobs.Decomposer, ABC):
             progress_cb(
                 job_id=job_id,
                 task_id=task_id,
-                transfer_id=ref_id,
+                transfer_id=download_ref_label(ref_id),
                 transfer_id_kind="download_ref",
                 direction=DIRECTION_TASK_PAYLOAD_DOWNLOAD,
                 **kwargs,

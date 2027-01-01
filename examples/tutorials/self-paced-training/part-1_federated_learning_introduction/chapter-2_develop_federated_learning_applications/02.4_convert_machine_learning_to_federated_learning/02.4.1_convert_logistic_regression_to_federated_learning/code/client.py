@@ -84,7 +84,7 @@ def train_newton_raphson(data, theta):
     # The gradient is X^T . (y - proba)
     gradient = np.dot(train_X.T, (train_y - proba))
 
-    # The hessian is X^T . D . X, where D is the
+    # Send the negative log-likelihood Hessian X^T . D . X, where D is the
     # diagonal matrix with values proba * (1 - proba)
     D = np.diag((proba * (1 - proba))[:, 0])
     hessian = train_X.T.dot(D).dot(train_X)
@@ -122,12 +122,18 @@ def main():
     args = parse_arguments()
 
     flare.init()
+    try:
+        train(args.data_root)
+    finally:
+        flare.shutdown()
 
+
+def train(data_root):
     site_name = flare.get_site_name()
     print("training on client site: {}".format(site_name))
 
     # Load client site data.
-    data = load_data(args.data_root, site_name)
+    data = load_data(data_root, site_name)
 
     # Get metric summary writer
     writer = SummaryWriter()
@@ -136,6 +142,8 @@ def main():
 
         # Receive global model (FLModel) from server.
         global_model = flare.receive()
+        if global_model is None:
+            break
 
         curr_round = global_model.current_round
         print("current_round={}".format(curr_round))
@@ -168,7 +176,7 @@ def main():
         result_dict = train_newton_raphson(data, theta=global_weights)
 
         # Send result to server for aggregation.
-        result_model = FLModel(params=result_dict, params_type=ParamsType.FULL)
+        result_model = FLModel(params=result_dict, params_type=ParamsType.FULL, metrics=validation_scores)
         result_model.meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] = data["train_X"].shape[0]
 
         print(

@@ -15,8 +15,10 @@
 import datetime
 import importlib.util
 import os
+from tempfile import TemporaryDirectory
 
-from setuptools import find_packages, setup
+from setuptools import find_namespace_packages, find_packages, setup
+from setuptools.command.bdist_wheel import bdist_wheel
 
 ROOT_DIR = os.path.abspath(os.path.dirname(__file__)) if "__file__" in globals() else os.getcwd()
 
@@ -65,21 +67,54 @@ def package_files(
 extra_files = package_files(root="nvflare/dashboard/application", starting="static")
 deploy_templates = package_files(root="nvflare/tool/deploy", starting="templates")
 
+
+class IsolatedWheel(bdist_wheel):
+    """Stage wheels in a fresh directory so files from older builds cannot enter the archive."""
+
+    def run(self):
+        with TemporaryDirectory() as staging:
+            # setuptools copies all of build/lib, even files removed from the current manifest.
+            if not self.skip_build:
+                self.reinitialize_command("build", reinit_subcommands=True).build_base = staging
+            if not self.keep_temp:
+                self.bdist_dir = os.path.join(staging, "wheel")
+            super().run()
+
+
 cmdclass = versioneer.get_cmdclass()
+cmdclass["bdist_wheel"] = IsolatedWheel
+
+# These resource trees are importable namespace packages, even without __init__.py.
+resource_roots = (
+    "nvflare.dashboard.application.static",
+    "nvflare.lighter.cc.image_builder.config",
+    "nvflare.lighter.cc.image_builder.images",
+    "nvflare.lighter.cc.image_builder.initramfs",
+    "nvflare.lighter.cc.image_builder.services",
+    "nvflare.lighter.cc.image_builder.templates",
+    "nvflare.lighter.cc.image_builder.trustee",
+    "nvflare.tool.deploy.templates",
+)
+operator_roots = tuple(
+    prefix + "." + name
+    for prefix in ("nvflare.lighter.cc.image_builder", "nvflare.lighter.cc.image_builder.*")
+    for name in ("credentials", "inputs", "scratch", "target", "base_images", "binaries")
+)
+excluded_packages = ["tests", "tests.*", "dev_tools", "dev_tools.*", "*.__pycache__", "*.__pycache__.*"] + [
+    pattern for root in operator_roots for pattern in (root, root + ".*")
+]
+resource_packages = find_namespace_packages(
+    where=".",
+    include=[pattern for root in resource_roots for pattern in (root, root + ".*")],
+    exclude=excluded_packages,
+)
 
 
 setup(
     name="nvflare",
     version=version,
     cmdclass=cmdclass,
-    package_dir={"nvflare": "nvflare"},
-    packages=find_packages(
-        where=".",
-        include=[
-            "*",
-        ],
-        exclude=["tests", "tests.*", "dev_tools", "dev_tools.*"],
-    ),
+    packages=sorted(set(find_packages(where=".", exclude=excluded_packages)) | set(resource_packages)),
     package_data={
         "": ["*.yml", "*.yaml", "*.tpl", "*.html", "*.js", "poc.zip", "*.config"],
         "nvflare.dashboard.application": extra_files,

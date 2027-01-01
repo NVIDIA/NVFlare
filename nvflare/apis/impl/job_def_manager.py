@@ -34,7 +34,7 @@ from nvflare.apis.job_def import (
 )
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec, RunStatus
 from nvflare.apis.server_engine_spec import ServerEngineSpec
-from nvflare.apis.storage import OUTPUTS, WORKSPACE, StorageException, StorageSpec
+from nvflare.apis.storage import OUTPUTS, WORKSPACE, StorageException, StorageSpec, is_resource_component
 from nvflare.apis.utils.format_check import check_job_app_name, check_job_id
 from nvflare.apis.utils.job_submit_token import (
     canonical_job_content_hash,
@@ -44,8 +44,10 @@ from nvflare.apis.utils.job_submit_token import (
 )
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.zip_utils import unzip_all_from_bytes, zip_directory_to_bytes
+from nvflare.private.fed.resource_stats.coordinator import ResourceReportStore
 from nvflare.security.logging import secure_format_exception
 
+_UNREADABLE_JOB_WARN_INTERVAL_SECS = 60.0
 _OBJ_TAG_SCHEDULED = "scheduled"
 _SUBMIT_RECORD_URI_ROOT = "job_submit_records"
 _SUBMIT_RECORD_JOB_INDEX_URI_ROOT = "job_submit_record_index"
@@ -112,10 +114,11 @@ class _ScheduleJobFilter(_JobFilter):
         self.result = []
 
     def filter_job(self, info: JobInfo):
-        status = info.meta.get(JobMetaKey.STATUS.value)
-        if status == RunStatus.SUBMITTED.value:
+        # Never tag an unknown status as scheduled. A repaired record must be scanned again.
+        status = RunStatus(info.meta.get(JobMetaKey.STATUS))
+        if status == RunStatus.SUBMITTED:
             self.result.append(job_from_meta(info.meta))
-        elif status:
+        else:
             # skip this job in all future calls (so the meta file of this job won't be read)
             self.store.tag_object(uri=info.uri, tag=_OBJ_TAG_SCHEDULED)
         return True
@@ -141,6 +144,8 @@ class SimpleJobDefManager(JobDefManagerSpec):
             os.path.dirname(uri_root), _SUBMIT_RECORD_JOB_INDEX_URI_ROOT
         )
         self._submit_record_lock = threading.Lock()
+        self._resource_reports = ResourceReportStore()
+        self._unreadable_job_warn_times = {}
 
     def _get_job_store(self, fl_ctx):
         engine = fl_ctx.get_engine()
@@ -308,6 +313,7 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
     def create(self, meta: dict, uploaded_content: Union[str, bytes], fl_ctx: FLContext) -> Dict[str, Any]:
         meta.pop(SubmitRecordKey.SUBMIT_TOKEN.value, None)
+        meta.pop(JobMetaKey.RESOURCE_GENERATION, None)
         # validate meta to make sure it has:
         jid = meta.get(JobMetaKey.JOB_ID.value, None)
         if not jid:
@@ -326,11 +332,14 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
         # write it to the store
         store = self._get_job_store(fl_ctx)
-        store.create_object(self.job_uri(jid), uploaded_content, meta, overwrite_existing=False)
+        uri = self.job_uri(jid)
+        with self._resource_reports.guard(uri):
+            store.create_object(uri, uploaded_content, meta, overwrite_existing=False)
         return meta
 
     def clone(self, from_jid: str, meta: dict, fl_ctx: FLContext) -> Dict[str, Any]:
         check_job_id(from_jid)
+        meta.pop(JobMetaKey.RESOURCE_GENERATION, None)
         jid = meta.get(JobMetaKey.JOB_ID.value, None)
         if not jid:
             jid = new_job_id()
@@ -347,14 +356,33 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
         # write it to the store
         store = self._get_job_store(fl_ctx)
-        store.clone_object(
-            from_uri=self.job_uri(from_jid), to_uri=self.job_uri(jid), meta=meta, overwrite_existing=False
-        )
+        uri = self.job_uri(jid)
+        with self._resource_reports.guard(uri):
+            store.clone_object(from_uri=self.job_uri(from_jid), to_uri=uri, meta=meta, overwrite_existing=False)
         return meta
 
     def delete(self, jid: str, fl_ctx: FLContext):
         store = self._get_job_store(fl_ctx)
-        store.delete_object(self.job_uri(jid))
+        uri = self.job_uri(jid)
+        with self._resource_reports.guard(uri):
+            store.delete_object(uri)
+
+    def start_resource_run(self, jid, generation, expected_names, fl_ctx, *, disabled_names=()):
+        store = self._get_job_store(fl_ctx)
+        self._resource_reports.start(store, self.job_uri(jid), jid, generation, expected_names, disabled_names)
+
+    def accept_resource_report(self, jid, generation, participant_name, report, fl_ctx):
+        return self._resource_reports.accept(
+            self._get_job_store(fl_ctx), self.job_uri(jid), jid, generation, participant_name, report
+        )
+
+    def get_resource_summary(self, jid, fl_ctx):
+        store = self._get_job_store(fl_ctx)
+        uri = self.job_uri(jid)
+        try:
+            return self._resource_reports.read_summary(store, uri, jid)
+        except (KeyError, TypeError) as exc:
+            raise StorageException("invalid stored resource report state") from exc
 
     def _validate_meta(self, meta):
         """Validate meta
@@ -386,7 +414,13 @@ class SimpleJobDefManager(JobDefManagerSpec):
             return None
 
     def job_exists(self, jid: str, fl_ctx: FLContext) -> bool:
-        return self._get_job_store(fl_ctx).object_exists(self.job_uri(jid))
+        store = self._get_job_store(fl_ctx)
+        try:
+            return store.object_exists(self.job_uri(jid))
+        except NotImplementedError as error:
+            # get_job() also returns None on a read fault. Without a storage
+            # probe this manager cannot confirm that the job was deleted.
+            raise StorageException(f"Storage cannot confirm presence of job {jid}") from error
 
     def set_results_uri(self, jid: str, result_uri: str, fl_ctx: FLContext):
         store = self._get_job_store(fl_ctx)
@@ -418,7 +452,7 @@ class SimpleJobDefManager(JobDefManagerSpec):
         if os.path.exists(job_id_dir):
             shutil.rmtree(job_id_dir)
         os.mkdir(job_id_dir)
-        unzip_all_from_bytes(data_bytes, job_id_dir)
+        unzip_all_from_bytes(data_bytes, job_id_dir, require_canonical_paths=True)
         return job_id_dir
 
     def get_content(self, meta: dict, fl_ctx: FLContext) -> Optional[bytes]:
@@ -442,11 +476,15 @@ class SimpleJobDefManager(JobDefManagerSpec):
     def set_client_data(self, jid: str, data: Union[bytes, str], client_name: str, data_type: str, fl_ctx: FLContext):
         store = self._get_job_store(fl_ctx)
         data_object_type = f"{data_type}_{client_name}"
+        if is_resource_component(data_object_type):
+            raise StorageException("resource report components are private")
         store.update_object(self.job_uri(jid), data, data_object_type)
 
     def get_client_data(self, jid: str, client_name: str, data_type: str, fl_ctx: FLContext) -> Optional[bytes]:
         store = self._get_job_store(fl_ctx)
         data_object_type = f"{data_type}_{client_name}"
+        if is_resource_component(data_object_type):
+            return None
         try:
             data_data = store.get_data(self.job_uri(jid), data_object_type)
             return data_data
@@ -455,10 +493,7 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
     def list_components(self, jid: str, fl_ctx: FLContext) -> List[str]:
         store = self._get_job_store(fl_ctx)
-        self.log_debug(
-            fl_ctx, f"list_components called for {jid}: {store.list_components_of_object(self.job_uri(jid))}"
-        )
-        return store.list_components_of_object(self.job_uri(jid))
+        return [name for name in store.list_components_of_object(self.job_uri(jid)) if not is_resource_component(name)]
 
     def set_status(self, jid: str, status: RunStatus, fl_ctx: FLContext):
         meta = {JobMetaKey.STATUS.value: status.value}
@@ -515,35 +550,56 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
     def get_jobs_to_schedule(self, fl_ctx: FLContext) -> List[Job]:
         job_filter = _ScheduleJobFilter(self._get_job_store(fl_ctx))
-        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_missing=True)
+        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_unreadable=True)
         return job_filter.result
 
-    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_missing: bool = False):
+    def _log_unreadable_job_warning(self, fl_ctx, jid, error):
+        now = time.monotonic()
+        last_warned = self._unreadable_job_warn_times.get(jid)
+        if last_warned is None or now - last_warned >= _UNREADABLE_JOB_WARN_INTERVAL_SECS:
+            self._unreadable_job_warn_times[jid] = now
+            self.log_warning(
+                fl_ctx, f"Skipping unreadable job {jid} during scheduling: {secure_format_exception(error)}"
+            )
+
+    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_unreadable: bool = False):
+        """Isolate per-job failures during scheduling; admin listings propagate read errors.
+
+        Reading, decoding, converting and tagging metadata are all inside the
+        per-job guard. A failed job is retried on later scans, with at most one
+        warning per minute. Store-wide listing failures still propagate.
+
+        Only scheduling requires the stored job ID to match the storage URI. An
+        admin listing must still show such a record, not fail because of it.
+        """
         store = self._get_job_store(fl_ctx)
         obj_uris = store.list_objects(self.uri_root, without_tag=skip_tag)
         self.log_debug(fl_ctx, f"objects to scan: {len(obj_uris)}")
-        if not obj_uris:
-            return
-
+        unreadable_jids = set()
         for uri in obj_uris:
             jid = pathlib.PurePath(uri).name
-            job_uri = self.job_uri(jid)
             try:
+                job_uri = self.job_uri(jid)
                 meta = store.get_meta(job_uri)
-            except StorageException as e:
-                if skip_missing:
-                    try:
-                        exists = store.object_exists(job_uri)
-                    except NotImplementedError:
-                        raise e
-                    if not exists:
-                        self.log_debug(fl_ctx, f"Skipping job {jid} deleted during scan: {secure_format_exception(e)}")
-                        continue
-                raise
-            if meta:
-                ok = job_filter.filter_job(JobInfo(meta, jid, job_uri))
-                if not ok:
+                if skip_unreadable:
+                    if not isinstance(meta, dict) or not meta:
+                        raise ValueError("job metadata must be a nonempty dictionary")
+                    if meta.get(JobMetaKey.JOB_ID.value) != jid:
+                        raise ValueError("metadata job_id must match the job ID in the storage URI")
+                elif not meta:
+                    continue
+                if not job_filter.filter_job(JobInfo(meta, jid, job_uri)):
                     break
+            except Exception as error:
+                if not skip_unreadable:
+                    raise
+                unreadable_jids.add(jid)
+                self._log_unreadable_job_warning(fl_ctx, jid, error)
+        if skip_unreadable:
+            # Forget warnings for jobs that recovered, disappeared, or became tagged.
+            self._unreadable_job_warn_times = {
+                jid: warned_at for jid, warned_at in self._unreadable_job_warn_times.items() if jid in unreadable_jids
+            }
 
     def get_jobs_by_status(self, status: Union[RunStatus, List[RunStatus]], fl_ctx: FLContext) -> List[Job]:
         """Get jobs that are in the specified status
@@ -588,6 +644,8 @@ class SimpleJobDefManager(JobDefManagerSpec):
         return store.update_object(self.job_uri(jid), data, WORKSPACE)
 
     def get_storage_component(self, jid: str, component: str, fl_ctx: FLContext):
+        if is_resource_component(component):
+            raise StorageException("resource report components are private")
         store = self._get_job_store(fl_ctx)
         return store.get_data(self.job_uri(jid), component)
 
@@ -605,6 +663,8 @@ class SimpleJobDefManager(JobDefManagerSpec):
             download_file: file name to save the downloaded component
             fl_ctx: FLContext
         """
+        if is_resource_component(component):
+            raise StorageException("resource report components are private")
         store = self._get_job_store(fl_ctx)
         job_uri = self.job_uri(jid)
         os.makedirs(os.path.join(download_dir, jid), exist_ok=True)

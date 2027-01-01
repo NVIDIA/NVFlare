@@ -148,6 +148,8 @@ class CellWorkerSession:
                     if self._closed.is_set():
                         return _reject("session is closed")
                     self.on_analytics(data)
+                    if self._closed.is_set():
+                        return _reject("session is closed")
             except Exception as e:
                 return _reject(f"{type(e).__name__}: {e}")
         return make_reply(CellReturnCode.OK)

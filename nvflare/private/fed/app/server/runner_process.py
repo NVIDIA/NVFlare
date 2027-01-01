@@ -151,7 +151,7 @@ def main(args):
             cell = getattr(server, "cell", None)
 
             def _archive_results():
-                if resource_collector:
+                if resource_collector and launch_generation:
                     try:
                         report = resource_collector.finish(
                             message_traffic=snapshot_message_traffic(cell, incomplete=message_traffic_incomplete)

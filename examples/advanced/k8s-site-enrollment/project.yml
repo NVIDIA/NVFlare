@@ -1,0 +1,26 @@
+api_version: 3
+name: k8s-site-enrollment
+description: Enroll a Kubernetes site using cert-manager
+
+participants:
+  - name: server
+    type: server
+    org: org
+    default_host: nvflare-server
+    external_cert: true
+    external_job_ca: true
+  - name: site-1
+    type: client
+    org: org
+    external_cert: true
+  - name: automation@example.com
+    type: admin
+    external_cert: true
+
+builders:
+  - path: nvflare.lighter.impl.workspace.WorkspaceBuilder
+  - path: nvflare.lighter.impl.static_file.StaticFileBuilder
+  - path: nvflare.lighter.impl.cert.CertBuilder
+    args:
+      public_root_cert: rootCA.pem
+  - path: nvflare.lighter.impl.signature.SignatureBuilder

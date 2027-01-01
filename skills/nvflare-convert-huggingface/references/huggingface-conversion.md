@@ -4,7 +4,7 @@
 
 Use this path for a standard Trainer conversion:
 
-1. Confirm Hugging Face Trainer ownership with `nvflare agent inspect source`.
+1. Confirm Hugging Face Trainer ownership from the existing `nvflare agent inspect source` result.
 2. Run `nvflare recipe show` and apply the shared PyTorch-family construction
    profile.
 3. Adapt `../assets/client_with_eval.py` into `client.py`, preserving the
@@ -33,11 +33,12 @@ generated client call that function with `federated=True`; keep the standalone
 path behind an entry point that passes `federated=False` explicitly.
 
 When the source has no valid evaluation dataset or metric and neither per-round
-evaluation nor best-model selection is requested, adapt the asset with
-`evaluate_before_train=False` and `key_metric=""` so model selection is disabled.
-Do not omit `key_metric`: `FedAvgRecipe` otherwise activates its documented
-default selector. See the Best-Model Metric section of
+evaluation nor best-model selection is requested, set `evaluate_before_train=False`.
+Disable unrequested model selection according to the Best-Model Metric section of
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
+For FedAvg, pass `key_metric=""` as in `../assets/job.py` to disable the default selector.
+For `swarm-pt`, pass `key_metric=None`. Swarm rejects an empty string.
+Omit `key_metric` when the recipe does not expose it.
 
 Import the Client API as `import nvflare.client.hf as flare`, as the asset does,
 so every `flare.*` call below resolves to `nvflare.client.hf`.
@@ -66,8 +67,12 @@ global parameters, and sends the result from rank 0.
 - Resolve exactly one per-round budget and encode it in one place:
   1. user-requested local steps become generated `TrainingArguments.max_steps`;
   2. user-requested local epochs become generated
-     `TrainingArguments.num_train_epochs`, with a conflicting positive
-     `max_steps` cleared because Hugging Face gives steps precedence;
+     `TrainingArguments.num_train_epochs`, with `max_steps=-1` explicitly
+     clearing a positive source limit because Hugging Face gives steps precedence.
+     The job template sends that disable sentinel along with the epoch count;
+     it is not a second active budget. Apply these values to the generated
+     Trainer arguments (or the returned Trainer's `args`) before `flare.patch`,
+     leaving the original source factory unchanged;
   3. when the user explicitly asks to preserve the source budget, leave its
      positive `max_steps` or `num_train_epochs` unchanged;
   4. otherwise use the bounded generated default `max_steps=10` and report it.
@@ -153,6 +158,11 @@ documented POSIX-tokenizing launcher. Ask or fail closed when a required value
 cannot be represented by the selected public argument surface. Do not probe
 internal command-splitting helpers.
 
+The job template does not support model paths containing spaces or other
+whitespace. Stop and ask the user to provide a path without whitespace before
+construction or validation. Do not quote around this restriction or rename,
+copy, or symlink the model automatically.
+
 `train_script` names the primary client entry point in the runtime config; it
 does not provide a separate source root for caller-cwd-independent packaging.
 Use its portable app-local name in the constructor and add the resolved source
@@ -186,23 +196,53 @@ involved. Pass data roots through client arguments or per-site configuration —
 never a path hardcoded in the generated client, and never copy private site data
 into the job.
 
-Prefer preserving source metric names in the client metrics output. If the
-generated evaluation call emits `accuracy`, configure `key_metric="accuracy"`.
+Apply a generated site partition in `client.py`, never by changing source
+functions. Do not add partition parameters or hooks to source functions such as
+the dataset loader or the Trainer factory. For a positional split, derive
+`site_positions` as integer indices into the training dataset using the shared
+seeded partitioning rule. Use `dataset.select(site_positions)` for a Hugging
+Face `Dataset`. For a PyTorch map-style dataset, use its existing subset
+interface or `torch.utils.data.Subset(dataset, site_positions)` when compatible
+with the source loader and sampler. For an iterable dataset, use an existing
+site split or a partitioning method supported by the source. Report a blocker if
+a site split is required and neither option is available.
+
+- When the source builds a `Trainer` in a factory and neither the Trainer class
+  nor the factory builds or caches the training loader (no override of
+  `get_train_dataloader`, no DataLoader built before return), call the factory
+  unchanged, then assign the site's subset to `trainer.train_dataset` before
+  `flare.patch(trainer)`.
+- Otherwise, including when the loader uses the wrong subset or the source has
+  no factory, build the Trainer in `client.py` from the source's own model,
+  dataset, and metric helpers, passing the site's subset as `train_dataset` at
+  construction.
+
+Before training, verify that the actual loader uses the assigned site subset
+regardless of how the Trainer was built. For a positional split, check the loader's
+dataset size against `len(site_positions)` and check sample membership when
+stable sample identifiers are available.
+
+Prefer preserving source metric names in the client metrics output. When selecting
+by accuracy, configure `key_metric="accuracy"` if evaluation emits `accuracy`.
 Trainer commonly prefixes `compute_metrics` output, so `{"accuracy": ...}` can
-become `eval_accuracy`; when that is the returned client key, configure the
-server with `key_metric="eval_accuracy"` and report the mapping from source
-metric name to server metric key.
+become `eval_accuracy`. In that case, select by `key_metric="eval_accuracy"`
+and report the mapping from source metric name to delivered metric key.
 
-`FedAvgRecipe` does not expose a lower-is-better direction flag, so the shared
-rule in `../../nvflare-shared/references/pytorch-family-recipe-construction.md`
-applies unchanged: when best-model selection is requested, every
-lower-is-better metric is delivered as an explicitly negated companion and
-selected by that key. This holds for loss exactly as it does for any other
-metric.
+For lower-is-better metrics, the shared rule in
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`
+applies unchanged. When best-model selection is requested and the
+`nvflare recipe show` output exposes `key_metric_mode`, use the delivered key with
+`key_metric_mode="min"`. For WER, use `key_metric="eval_wer"` when Trainer
+delivers that key. For loss-only evaluation, use the Trainer-generated
+`key_metric="eval_loss"` directly, with no loss-selection callback required.
+When adapting the job template, pass the supported mode through
+`recipe_options={"key_metric_mode": "min"}`.
 
-- For a metric returned by `compute_metrics`, preserve the original and add the
-  negated companion in the same dict — `{"wer": wer, "neg_wer": -wer}` — then
-  select the prefixed key `eval_neg_wer`.
+If selection is requested and the recipe lacks the direction option, deliver and select a negated
+compatibility metric:
+
+- For WER, preserve the original metric and add `neg_wer = -wer` in
+  `compute_metrics`, then select the delivered key `eval_neg_wer`.
 - For Trainer-generated `eval_loss`, which `compute_metrics` never sees, add the
   companion with a small `TrainerCallback` whose `on_evaluate` inserts
   `metrics["eval_neg_loss"] = -metrics["eval_loss"]`, then select

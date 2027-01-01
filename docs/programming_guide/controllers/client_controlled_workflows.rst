@@ -128,6 +128,10 @@ The ServerSideController's process logic is as follows:
     - Waits for the workflow to be completed. During this time, each client should periodically send its status update to the server. If a client fails to send an update for the specified amount of time (max_status_report_interval), the job is aborted. If there is no overall progress from any client for the configured amount of time (progress_timeout), the job is aborted. When a client reports the workflow is all done, the job ends normally.
     - When the job is ended (aborted or normally), send a message to all clients to end the workflow.
 
+Clients accept end-workflow requests from the verified server job cell for their current job and configured workflow.
+When an ad hoc link lacks mutual TLS, the request requires a reachable server backbone.
+Peer learning requests and result exchanges still follow the workflow's participant roles.
+
 Client Side Controller
 ======================
 
@@ -871,7 +875,7 @@ The following SwarmClientController parameters are particularly important for la
 .. warning::
 
    Tensor disk offload requires PyTorch payloads. With ``SwarmLearningRecipe``,
-   set ``aggregation_format=ExchangeFormat.PYTORCH``; NumPy payloads still
+   keep the default ``aggregation_format=ExchangeFormat.PYTORCH``; NumPy payloads still
    stream, but they do not use tensor disk offload. Temporary data follows
    Python's ``TMPDIR`` setting, so point ``TMPDIR`` to a disk-backed mount
    rather than RAM-backed ``tmpfs`` on every client that can be selected as the

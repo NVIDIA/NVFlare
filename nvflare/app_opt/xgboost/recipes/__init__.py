@@ -13,7 +13,18 @@
 # limitations under the License.
 
 from .bagging import XGBBaggingRecipe
-from .histogram import XGBHorizontalRecipe
-from .vertical import XGBVerticalRecipe
 
 __all__ = ["XGBBaggingRecipe", "XGBHorizontalRecipe", "XGBVerticalRecipe"]
+
+
+def __getattr__(name):
+    # Keep standard-XGBoost tree recipes independent of the custom federated integration.
+    if name == "XGBHorizontalRecipe":
+        from .histogram import XGBHorizontalRecipe
+
+        return XGBHorizontalRecipe
+    if name == "XGBVerticalRecipe":
+        from .vertical import XGBVerticalRecipe
+
+        return XGBVerticalRecipe
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

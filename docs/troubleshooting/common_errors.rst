@@ -56,9 +56,11 @@ the job's ``job_deploy_detail``:
 
 - ``server startup kit has no job CA (job_ca.crt / job_ca.key)``: the server was
   provisioned before this feature or with ``enable_job_ca: false``.
-  Re-provision the project and redeploy the server startup kit.
+  Re-provision the project and redeploy the server startup kit. With
+  distributed provisioning, request, approve and package the server again.
 - ``job CA expires at ...``: the job CA has less than one hour of validity
-  left. Re-provision the project to renew it.
+  left. Re-provision the project to renew it, or with distributed provisioning
+  request, approve and package the server again.
 - ``deploy request carries no valid job credential`` (reported by a client):
   the server did not send a job credential. The server and client releases do
   not match; run the same release on all participants.

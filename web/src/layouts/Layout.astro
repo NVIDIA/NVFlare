@@ -18,6 +18,7 @@ const {
 const makeTitle = title ? title + " | " + "NVIDIA FLARE" : "NVIDIA FLARE";
 
 const base_url = import.meta.env.BASE_URL;
+const sitemapURL = new URL(`${base_url.replace(/\/$/, "")}/sitemap-index.xml`, Astro.site).toString();
 ---
 
 <!doctype html>
@@ -27,6 +28,7 @@ const base_url = import.meta.env.BASE_URL;
     <meta name="viewport" content="width=device-width" />
     <link rel="icon" type="image/x-icon" href=`${base_url}/favicon.ico`>
     <meta name="generator" content={Astro.generator} />
+    <link rel="sitemap" type="application/xml" href={sitemapURL} />
     <meta name="google-site-verification" content="plDTGNUx8Hj--T-J89zMZ7_xUhBnHSz0AWVp0-nRW_Q" />
 
     <SEO

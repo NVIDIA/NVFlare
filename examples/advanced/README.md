@@ -12,6 +12,8 @@ provided.
   * Advanced examples for custom server workflows, in-time aggregation, and decentralized client-to-client calls.
 
 ## Execution environments
+* [Kubernetes site enrollment](./k8s-site-enrollment/README.md)
+  * Install a site with a generated Helm chart and obtain its TLS credentials from cert-manager.
 * [Hello PyTorch across simulation, POC, and production](./hello-pt-environments/README.md)
   * Reuses one PyTorch application while changing Recipe controls and execution environments.
 
