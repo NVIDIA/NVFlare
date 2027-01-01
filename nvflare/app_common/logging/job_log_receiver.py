@@ -259,7 +259,7 @@ class JobLogReceiver(Widget):
                 return False
             self._active_streams[id(stream_ctx)] = stream_ctx
             self._quiet_since = None
-            return True
+            return partial(self._mark_stream_done, stream_ctx)
 
     def _mark_stream_done(self, stream_ctx: StreamContext):
         with self._active_stream_lock:
