@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import copy
+import math
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -25,6 +27,52 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     _is_aggregatable_metric_value,
     filter_aggregatable_metrics,
+    is_non_finite_number,
+    record_non_finite_metrics,
+)
+
+NON_FINITE_SCALARS = [
+    pytest.param(math.nan, id="float-nan"),
+    pytest.param(math.inf, id="float-inf"),
+    pytest.param(-math.inf, id="float-neg-inf"),
+    pytest.param(np.float64("nan"), id="float64-nan"),
+    pytest.param(np.float64("inf"), id="float64-inf"),
+    pytest.param(np.float64("-inf"), id="float64-neg-inf"),
+    pytest.param(np.float32("nan"), id="float32-nan"),
+    pytest.param(np.float32("inf"), id="float32-inf"),
+    pytest.param(np.float32("-inf"), id="float32-neg-inf"),
+    pytest.param(np.longdouble("nan"), id="longdouble-nan"),
+    pytest.param(np.longdouble("inf"), id="longdouble-inf"),
+    pytest.param(np.longdouble("-inf"), id="longdouble-neg-inf"),
+]
+
+NON_FINITE_SINGLE_ELEMENT_VALUES = [
+    pytest.param(np.array(np.nan), id="ndarray-0d-nan"),
+    pytest.param(np.array([np.inf]), id="ndarray-1-inf"),
+    pytest.param(np.array([[-np.inf]], dtype=np.float32), id="ndarray-1x1-float32-neg-inf"),
+    pytest.param(np.array(np.inf, dtype=np.longdouble), id="ndarray-0d-longdouble-inf"),
+    pytest.param(torch.tensor(float("nan")), id="tensor-0d-nan"),
+    pytest.param(torch.tensor([float("inf")]), id="tensor-1-inf"),
+    pytest.param(torch.tensor([[float("-inf")]], dtype=torch.float16), id="tensor-1x1-float16-neg-inf"),
+    pytest.param(torch.tensor(float("nan"), dtype=torch.bfloat16), id="tensor-0d-bfloat16-nan"),
+]
+
+FINITE_OR_MULTI_ELEMENT_VALUES = [
+    pytest.param(np.array(0.5), id="ndarray-0d-finite"),
+    pytest.param(np.array([0.5]), id="ndarray-1-finite"),
+    pytest.param(np.array([np.nan, 1.0]), id="ndarray-multi-with-nan"),
+    pytest.param(np.array([], dtype=np.float64), id="ndarray-empty"),
+    pytest.param(torch.tensor(0.5), id="tensor-0d-finite"),
+    pytest.param(torch.tensor([0.5]), id="tensor-1-finite"),
+    pytest.param(torch.tensor([float("inf"), 1.0]), id="tensor-multi-with-inf"),
+    pytest.param(torch.tensor(3), id="tensor-0d-int"),
+]
+
+
+requires_extended_longdouble = pytest.mark.skipif(
+    np.finfo(np.longdouble).max <= np.finfo(np.float64).max,
+    reason="np.longdouble has no range beyond float64 on this platform (for example Windows), "
+    "so a finite value larger than the float64 max cannot be represented",
 )
 
 
@@ -58,6 +106,48 @@ class TestIsAggregatableMetricValue:
     def test_torch_tensor_aggregatable(self):
         assert _is_aggregatable_metric_value(torch.tensor([1.0, 2.0])) is True
         assert _is_aggregatable_metric_value(torch.tensor(3.14)) is True
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_non_finite_scalar_not_aggregatable(self, value):
+        assert is_non_finite_number(value) is True
+        assert filter_aggregatable_metrics({"m": value}) == {}
+
+    @pytest.mark.parametrize("value", NON_FINITE_SINGLE_ELEMENT_VALUES)
+    def test_non_finite_single_element_array_or_tensor_not_aggregatable(self, value):
+        assert is_non_finite_number(value) is True
+        assert filter_aggregatable_metrics({"m": value}) == {}
+
+    @pytest.mark.parametrize("value", FINITE_OR_MULTI_ELEMENT_VALUES)
+    def test_finite_or_multi_element_array_or_tensor_unchanged(self, value):
+        assert is_non_finite_number(value) is False
+        assert _is_aggregatable_metric_value(value) is True
+
+    def test_single_element_jagged_tensor_keeps_arithmetic_path(self):
+        """A one-element jagged tensor supports arithmetic but raises on .item(); it must stay aggregatable."""
+        try:
+            value = torch.nested.nested_tensor([torch.tensor([0.5])], layout=torch.jagged)
+        except (AttributeError, TypeError, RuntimeError) as e:
+            pytest.skip(f"this torch build cannot create a jagged nested tensor: {e}")
+        assert is_non_finite_number(value) is False
+        assert _is_aggregatable_metric_value(value) is True
+
+    @requires_extended_longdouble
+    def test_finite_0d_longdouble_array_beyond_float64_range_is_finite(self):
+        assert is_non_finite_number(np.array(np.longdouble("1e400"))) is False
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(np.float32(0.5), id="float32"),
+            pytest.param(np.int64(3), id="int64"),
+            pytest.param(np.int32(-2), id="int32"),
+            pytest.param(np.bool_(True), id="bool_-true"),
+            pytest.param(np.bool_(False), id="bool_-false"),
+            pytest.param(10**400, id="int-too-large-for-float"),
+        ],
+    )
+    def test_finite_numpy_scalars_ints_and_bools_aggregatable(self, value):
+        assert _is_aggregatable_metric_value(value) is True
 
     def test_object_with_shape_and_arithmetic_aggregatable(self):
         class FakeArray:
@@ -192,6 +282,111 @@ class TestFilterAggregatableMetrics:
     def test_all_skipped_returns_empty_dict(self):
         filtered = filter_aggregatable_metrics({"a": [], "b": "x"})
         assert filtered == {}
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_non_finite_value_skipped_other_keys_kept(self, value):
+        metrics = {"accuracy": value, "loss": 0.5, "converged": True}
+        assert filter_aggregatable_metrics(metrics, non_finite_keys=set()) == {"loss": 0.5, "converged": True}
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_non_finite_value_reported_through_warn_skipped_when_keys_not_collected(self, value):
+        """Without non_finite_keys, a non-finite value is still skipped and reported through warn_skipped."""
+        skipped = []
+        filtered = filter_aggregatable_metrics(
+            {"accuracy": value, "loss": 0.5}, warn_skipped=lambda key, _: skipped.append(key)
+        )
+        assert filtered == {"loss": 0.5}
+        assert skipped == ["accuracy"]
+
+    def test_non_finite_value_skipped_without_warning(self):
+        warned = []
+        filtered = filter_aggregatable_metrics(
+            {"accuracy": math.nan, "loss": np.float32("inf"), "name": "x"},
+            warn_skipped=lambda key, type_name: warned.append(key),
+            non_finite_keys=set(),
+        )
+        assert filtered == {}
+        assert warned == ["name"]
+
+    def test_non_finite_keys_collects_only_non_finite_skips(self):
+        non_finite_keys = {"earlier"}
+        filtered = filter_aggregatable_metrics(
+            {"accuracy": math.nan, "auc": np.array([np.inf]), "loss": 0.5, "name": "x"},
+            non_finite_keys=non_finite_keys,
+        )
+        assert filtered == {"loss": 0.5}
+        assert non_finite_keys == {"earlier", "accuracy", "auc"}
+
+    def test_record_non_finite_metrics_marks_round_and_warns_once_per_client_and_key(self):
+        warning, round_keys, warned = MagicMock(), set(), set()
+        for _ in range(2):
+            record_non_finite_metrics(warning, "site", {"accuracy"}, round_keys, warned)
+        assert round_keys == {"accuracy"}
+        warning.assert_called_once_with("Skipping non-finite value of metric 'accuracy' from client 'site'.")
+        assert warned == {("site", "accuracy")}
+
+
+class TestNonFiniteMetricAggregation:
+    """Non-finite client metrics are skipped per key, as the FedAvg metric aggregation paths use the helpers."""
+
+    @staticmethod
+    def _aggregate(contributions):
+        helper = WeightedAggregationHelper()
+        for name, metrics, weight in contributions:
+            filtered = filter_aggregatable_metrics(metrics, non_finite_keys=set())
+            if filtered:
+                helper.add(data=filtered, weight=weight, contributor_name=name, contribution_round=0)
+        return helper.get_result()
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_finite_values_of_other_clients_aggregate(self, value):
+        result = self._aggregate([("site-1", {"accuracy": 0.9}, 10.0), ("site-2", {"accuracy": value}, 10.0)])
+        assert result["accuracy"] == pytest.approx(0.9)
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_skipped_weight_left_out_of_key_denominator_only(self, value):
+        result = self._aggregate(
+            [
+                ("site-1", {"accuracy": 0.9, "loss": 0.2}, 1.0),
+                ("site-2", {"accuracy": value, "loss": 0.6}, 3.0),
+            ]
+        )
+        # accuracy: only site-1 contributes; loss: both contribute, weighted (0.2 * 1 + 0.6 * 3) / 4
+        assert result["accuracy"] == pytest.approx(0.9)
+        assert result["loss"] == pytest.approx(0.5)
+
+    def test_key_non_finite_for_every_client_is_omitted(self):
+        result = self._aggregate(
+            [
+                ("site-1", {"accuracy": math.nan, "loss": 0.2}, 1.0),
+                ("site-2", {"accuracy": np.float32("inf"), "loss": 0.4}, 1.0),
+                ("site-3", {"accuracy": np.float64("-inf"), "loss": 0.6}, 1.0),
+            ]
+        )
+        assert "accuracy" not in result
+        assert result["loss"] == pytest.approx(0.4)
+
+    def test_finite_numpy_scalars_ints_and_bools_unchanged(self):
+        result = self._aggregate(
+            [
+                ("site-1", {"f64": np.float64(0.2), "f32": np.float32(0.25), "i": 2, "b": True}, 1.0),
+                ("site-2", {"f64": np.float64(0.6), "f32": np.float32(0.75), "i": np.int64(4), "b": False}, 3.0),
+            ]
+        )
+        assert result["f64"] == pytest.approx(0.5)
+        assert result["f32"] == pytest.approx(0.625)
+        assert result["i"] == pytest.approx(3.5)
+        assert result["b"] == pytest.approx(0.25)
+
+    @requires_extended_longdouble
+    def test_finite_longdouble_beyond_float64_range_is_kept(self):
+        big = np.longdouble("1e400")
+        assert _is_aggregatable_metric_value(big) is True
+        assert filter_aggregatable_metrics({"score": big}) == {"score": big}
+
+        result = self._aggregate([("site-1", {"score": big}, 1.0), ("site-2", {"score": 3 * big}, 1.0)])
+        assert np.isfinite(result["score"])
+        assert abs(result["score"] / (2 * big) - 1) < 1e-12
 
 
 class TestWeightedAggregationHelper:
@@ -924,6 +1119,153 @@ class TestAggregationStats:
 
         assert stats[AggregationStatsKey.KEYS_SEEN] == 1
         assert stats[AggregationStatsKey.SKIPPED_KEYS] == 0
+
+
+class TestOneElementMetrics:
+    """One-element metrics keep their type and shape."""
+
+    def test_object_whose_item_fails_is_skipped_as_before(self):
+        """An object whose .item() raises is not a number and is skipped by the arithmetic check."""
+
+        class Odd:
+            def item(self):
+                raise TypeError("no item")
+
+        assert is_non_finite_number(Odd()) is False
+        skipped = []
+        assert filter_aggregatable_metrics({"m": Odd()}, warn_skipped=lambda k, t: skipped.append((k, t))) == {}
+        assert skipped == [("m", "Odd")]
+
+    @pytest.mark.parametrize("value", [torch.ones(3), np.ones(3), torch.ones(0)], ids=["torch-3", "numpy-3", "empty"])
+    def test_multi_element_values_are_unchanged(self, value):
+        assert filter_aggregatable_metrics({"m": value})["m"] is value
+
+    @pytest.mark.parametrize("value", [np.array(["a"]), np.array([{"x": 1}], dtype=object)], ids=["str", "object"])
+    def test_one_element_arrays_of_non_numbers_are_skipped_as_before(self, value):
+        skipped = []
+        assert filter_aggregatable_metrics({"m": value}, warn_skipped=lambda k, t: skipped.append((k, t))) == {}
+        assert skipped == [("m", "ndarray")]
+
+    def test_one_element_sparse_tensors_are_averaged_as_before(self):
+        """Sparse COO metrics aggregate and stay sparse."""
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for value in (0.5, 1.0):
+            metric = torch.sparse_coo_tensor([[0]], [value], (1,))
+            helper.add(filter_aggregatable_metrics({"m": metric}), 1.0, "site", 0)
+        assert helper.get_result()["m"].to_dense().tolist() == [0.75]
+
+    @pytest.mark.parametrize("masked", [np.ma.masked, np.ma.array([999.0], mask=[True])], ids=["constant", "array"])
+    @pytest.mark.parametrize("masked_first", [True, False])
+    def test_masked_one_element_value_is_not_averaged_as_a_number(self, masked, masked_first):
+        """The value hidden by a mask is not used: the aggregate stays masked, as before."""
+        values = [masked, np.ma.array(0.5) if masked is np.ma.masked else np.ma.array([0.5])]
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for value in values if masked_first else values[::-1]:
+            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, "site", 0)
+        assert np.ma.getmaskarray(helper.get_result()["m"]).all()
+
+    def test_tensor_whose_item_fails_is_not_a_non_finite_number(self):
+        assert is_non_finite_number(torch.empty(1, device="meta")) is False
+
+    @pytest.mark.parametrize(
+        "value", [np.ma.array([math.nan], mask=[True]), complex(math.nan, 0)], ids=["masked-nan", "complex-nan"]
+    )
+    def test_masked_and_complex_values_are_not_non_finite_real_numbers(self, value):
+        assert is_non_finite_number(value) is False
+
+    @pytest.mark.parametrize(
+        "aggregate_metrics, shape",
+        [(True, (2,)), (True, ()), (False, ())],
+        ids=["multi-element-metric", "0d-metric", "0d-parameter"],
+    )
+    def test_tensors_keep_the_accumulator_dtype(self, aggregate_metrics, shape):
+        """Metrics and parameters both keep the dtype of the first contribution."""
+        helper = WeightedAggregationHelper(aggregate_metrics=aggregate_metrics)
+        helper.add({"m": torch.ones(shape)}, 1.0, "site-1", 0)
+        helper.add({"m": torch.ones(shape, dtype=torch.float64)}, 1.0, "site-2", 0)
+        assert helper.get_result()["m"].dtype == torch.float32
+
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+    def test_large_weights_do_not_overflow_low_precision_metrics(self, dtype):
+        """Low-precision tensors are summed in float32, so 10.0 at weight 5,000 does not overflow."""
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for site in ("site-1", "site-2"):
+            helper.add(filter_aggregatable_metrics({"loss": torch.tensor(10.0).to(dtype)}), 5000.0, site, 0)
+        result = helper.get_result()["loss"]
+        assert (result.shape, result.dtype) == (torch.Size([]), torch.float32)
+        assert result.item() == 10.0
+
+
+class TestMetricsHelper:
+    """Metric shapes follow the default helper; zero and negative weights are rejected as for parameters."""
+
+    @pytest.mark.parametrize(
+        "first, second", [(0.5, np.ones(2)), (np.ones(2), 0.5)], ids=["float-first", "array-first"]
+    )
+    def test_plain_number_is_not_shape_checked(self, first, second):
+        """A plain Python number has no shape, so it aggregates with a multi-element value as on the default path."""
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for site, value in (("site-1", first), ("site-2", second)):
+            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, site, 0)
+        assert np.array_equal(helper.get_result()["m"], np.full(2, 0.75))
+
+    @pytest.mark.parametrize("first, second", [(np.float64(0.5), np.ones(2)), (np.ones(2), np.float32(0.5))])
+    def test_numpy_scalar_keeps_shape_check(self, first, second):
+        """A NumPy scalar sent by a client keeps its shape (), as on the default path."""
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        helper.add(filter_aggregatable_metrics({"m": first}), 1.0, "site-1", 0)
+        with pytest.raises(AggregationShapeError, match="from contributor 'site-2'"):
+            helper.add(filter_aggregatable_metrics({"m": second}), 1.0, "site-2", 0)
+
+    def test_negative_weight_is_rejected(self):
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        with pytest.raises(AggregationValidationError, match="positive"):
+            helper.add({"m": 0.1}, -0.5, "negative", 0)
+        helper.add({"m": 0.9}, 1.0, "positive", 0)
+        assert helper.get_result()["m"] == pytest.approx(0.9)
+
+    @pytest.mark.parametrize("first, second", [(torch.ones(2), torch.ones(1)), (torch.ones(1), torch.ones(2))])
+    def test_one_element_metric_cannot_mix_with_multi_element_metric(self, first, second):
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        helper.add(filter_aggregatable_metrics({"m": first}), 1.0, "site-1", 0)
+        with pytest.raises(AggregationShapeError, match="Shape mismatch for parameter 'm' from contributor 'site-2'"):
+            helper.add(filter_aggregatable_metrics({"m": second}), 1.0, "site-2", 0)
+
+    def test_parameters_keep_number_and_tensor_behavior(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": 1.0}, 1.0, "site-1", 0)
+        helper.add({"w": torch.ones(2)}, 1.0, "site-2", 0)
+        assert torch.equal(helper.get_result()["w"], torch.ones(2))
+
+    def test_zero_weight_is_rejected_and_leaves_no_key(self):
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        with pytest.raises(AggregationValidationError, match="positive"):
+            helper.add({"accuracy": 0.8, "loss": 0.5}, 0.0, "muted", 0)
+        helper.add({"loss": 0.25}, 2.0, "active", 0)
+        assert helper.get_result() == {"loss": 0.25}
+
+    def test_all_zero_weights_are_rejected(self):
+        helper = WeightedAggregationHelper(aggregate_metrics=True)
+        for site, value in (("a", 0.8), ("b", 0.6)):
+            with pytest.raises(AggregationValidationError, match="positive"):
+                helper.add({"accuracy": value}, 0.0, site, 0)
+        assert helper.get_result() == {}
+
+    def test_positive_weights_are_unchanged(self):
+        expected, actual = WeightedAggregationHelper(), WeightedAggregationHelper(aggregate_metrics=True)
+        for helper in (expected, actual):
+            helper.add({"a": 0.8, "t": torch.ones(2)}, 1.0, "first", 0)
+            helper.add({"a": 0.2, "t": torch.zeros(2)}, 3.0, "second", 0)
+        default = expected.get_result()
+        metrics = actual.get_result()  # aggregate_metrics=True
+        assert metrics["a"] == default["a"]
+        assert torch.equal(metrics["t"], default["t"])
+
+    def test_default_helper_rejects_zero_weight(self):
+        helper = WeightedAggregationHelper()
+        with pytest.raises(AggregationValidationError, match="positive"):
+            helper.add({"w": torch.ones(1)}, 0.0, "muted", 0)
+        assert helper.get_result() == {}
 
 
 if __name__ == "__main__":

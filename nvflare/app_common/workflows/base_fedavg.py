@@ -15,7 +15,7 @@
 import math
 from contextlib import ExitStack
 from threading import Lock
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
@@ -26,15 +26,20 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
+    record_non_finite_metrics,
+    set_non_finite_metric_keys,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.fuel.utils.log_utils import get_module_logger
 from nvflare.fuel.utils.memory_utils import cleanup_memory
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
 from nvflare.security.logging import secure_format_exception
 
 from .model_controller import ModelController
+
+_logger = get_module_logger(__name__)
 
 
 def make_fedavg_metrics_aggregation_info(
@@ -173,14 +178,19 @@ def accumulate_fedavg_result(
     current_round: Optional[int],
     warning: Callable[[str], None],
     warned_metric_keys: Set[str],
+    non_finite_metric_keys: Optional[Set[str]] = None,
+    warned_non_finite: Optional[Set[Tuple[str, str]]] = None,
 ) -> bool:
     """Validate and accumulate a single result in arrival order under the round callback lock.
 
     Pass no metrics helper once an accepted client has omitted metrics. Both accumulators
     are staged before committing so a rejected result does not change either one.
+    When non_finite_metric_keys and warned_non_finite are given, the keys of an accepted result's
+    skipped non-finite metrics are added to non_finite_metric_keys with one warning per (client, key).
     """
     client_name = _get_client_name(result)
     skipped_metrics = []
+    client_non_finite = set() if non_finite_metric_keys is not None else None
 
     def record_skipped_metric(key, type_name):
         skipped_metrics.append((key, type_name))
@@ -193,7 +203,9 @@ def accumulate_fedavg_result(
             params_helper.validate_shapes(result.params, client_name, current_round)
             commit_metrics = None
             if metrics_helper is not None and result.metrics:
-                metrics = filter_aggregatable_metrics(result.metrics, warn_skipped=record_skipped_metric)
+                metrics = filter_aggregatable_metrics(
+                    result.metrics, warn_skipped=record_skipped_metric, non_finite_keys=client_non_finite
+                )
                 if metrics:
                     commit_metrics = stack.enter_context(
                         metrics_helper.prepare_add(
@@ -217,32 +229,42 @@ def accumulate_fedavg_result(
         if key not in warned_metric_keys:
             warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
             warned_metric_keys.add(key)
+    if client_non_finite:
+        record_non_finite_metrics(warning, client_name, client_non_finite, non_finite_metric_keys, warned_non_finite)
     return True
 
 
-def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, Any]]:
+def _aggregate_fl_model_metrics(
+    results: List[FLModel], meta: Optional[Dict[str, Any]] = None
+) -> Optional[Dict[str, Any]]:
     """Aggregate FLModel metrics across results with FedAvg-compatible semantics.
 
     Metrics are weighted averages of client metric values. For non-linear metrics
     such as AUROC, this is not the same as computing the metric from pooled
-    predictions across all clients.
+    predictions across all clients. Non-finite values are skipped with one warning per client and key.
+    When meta is given, keys left without a finite value are listed in it (see set_non_finite_metric_keys).
     """
     aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
+    round_non_finite, warned = set(), set()
     for _result in results:
         if _is_zero_step_result(_result):
             continue
         if _result.metrics is None:
             return None
-        aggregatable = filter_aggregatable_metrics(_result.metrics)
+        client, non_finite_keys = _get_client_name(_result), set()
+        aggregatable = filter_aggregatable_metrics(_result.metrics, non_finite_keys=non_finite_keys)
+        record_non_finite_metrics(_logger.warning, client, non_finite_keys, round_non_finite, warned)
         if aggregatable:
             aggr_metrics_helper.add(
                 data=aggregatable,
                 weight=_get_num_steps_weight(_result),
-                contributor_name=_get_client_name(_result),
+                contributor_name=client,
                 contribution_round=_result.current_round,
             )
 
     aggr_metrics = aggr_metrics_helper.get_result()
+    if meta is not None:
+        set_non_finite_metric_keys(meta, round_non_finite, aggr_metrics)
     return aggr_metrics or None
 
 
@@ -362,17 +384,18 @@ class BaseFedAvg(ModelController):
             )
 
         aggr_params = aggr_helper.get_result()
-        aggr_metrics = _aggregate_fl_model_metrics(results)
+        meta = {
+            "nr_aggregated": len(results),
+            "current_round": results[0].current_round,
+            AppConstants.METRICS_AGGREGATION_INFO: make_fedavg_metrics_aggregation_info(),
+        }
+        aggr_metrics = _aggregate_fl_model_metrics(results, meta)
 
         aggr_result = FLModel(
             params=aggr_params,
             params_type=results[0].params_type,
             metrics=aggr_metrics,
-            meta={
-                "nr_aggregated": len(results),
-                "current_round": results[0].current_round,
-                AppConstants.METRICS_AGGREGATION_INFO: make_fedavg_metrics_aggregation_info(),
-            },
+            meta=meta,
         )
         return aggr_result
 

@@ -37,6 +37,8 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationValidationError,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    record_non_finite_metrics,
+    set_non_finite_metric_keys,
     validate_aggregation_weight,
 )
 from nvflare.app_common.app_constant import AppConstants
@@ -81,6 +83,8 @@ class DiskFedAvgAggregator(ModelAggregator):
     FedAvg serializes result callbacks and closes the round before aggregation.
     Contributions must be disk-backed tensor refs. The current global model comes
     from GLOBAL_MODEL in the existing workflow context, not from a persistor API.
+    Keys of skipped non-finite metrics from accepted contributions are listed in the
+    non_finite_metric_keys meta when no accepted contribution has a finite value for them.
     """
 
     def __init__(self, aggregation_weights: Optional[dict] = None, exclude_vars: Optional[str] = None):
@@ -90,6 +94,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self._exclude_vars = re.compile(exclude_vars) if exclude_vars else None
         self._metrics = WeightedAggregationHelper(aggregate_metrics=True)
         self._warned_metrics = set()
+        self._warned_non_finite = set()
         self.reset_stats()
 
     def handle_event(self, event_type, fl_ctx):
@@ -106,6 +111,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self._contributions = []
         self._metadata = {}
         self._skipped = set()
+        self._non_finite_keys = set()
         self._params_type = None
         self._zero_weight_skipped = False
         self._rejected_nonzero = False
@@ -171,12 +177,15 @@ class DiskFedAvgAggregator(ModelAggregator):
 
         all_metrics = self._all_metrics and model.metrics is not None
         skipped_metrics = []
+        non_finite_keys = set()
 
         def record_skipped_metric(key, type_name):
             skipped_metrics.append((key, type_name))
 
         if all_metrics and model.metrics:
-            metrics = filter_aggregatable_metrics(model.metrics, warn_skipped=record_skipped_metric)
+            metrics = filter_aggregatable_metrics(
+                model.metrics, warn_skipped=record_skipped_metric, non_finite_keys=non_finite_keys
+            )
             if metrics:
                 # add stages the entire metric update before committing. Once it succeeds,
                 # the serialized callback can record the already-validated tensor refs.
@@ -197,6 +206,9 @@ class DiskFedAvgAggregator(ModelAggregator):
             if key not in self._warned_metrics:
                 self.warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
                 self._warned_metrics.add(key)
+        record_non_finite_metrics(
+            self.warning, contributor, non_finite_keys, self._non_finite_keys, self._warned_non_finite
+        )
 
     def _check_abort(self):
         signal = self.fl_ctx.get_run_abort_signal()
@@ -291,12 +303,16 @@ class DiskFedAvgAggregator(ModelAggregator):
                     for _, weight, client in self._contributions
                 ],
             )
+            metrics = (self._metrics.get_result() or None) if self._all_metrics else None
+            meta = {AppConstants.METRICS_AGGREGATION_INFO: info}
+            if self._all_metrics:
+                set_non_finite_metric_keys(meta, self._non_finite_keys, metrics)
             return FLModel(
                 params=safetensors_refs(current),
                 params_type=ParamsType.FULL,
-                metrics=(self._metrics.get_result() or None) if self._all_metrics else None,
+                metrics=metrics,
                 current_round=stats[AggregationStatsKey.ROUND],
-                meta={AppConstants.METRICS_AGGREGATION_INFO: info},
+                meta=meta,
             )
         finally:
             Path(next_path).unlink(missing_ok=True)

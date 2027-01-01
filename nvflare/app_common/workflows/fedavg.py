@@ -15,7 +15,7 @@
 import os
 import time
 from threading import Lock
-from typing import Any, Dict, Optional, Set, Union
+from typing import Any, Dict, Optional, Set, Tuple, Union
 
 from nvflare.apis.controller_spec import TaskCompletionStatus
 from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
@@ -25,6 +25,8 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
     AggregationValidationError,
     WeightedAggregationHelper,
+    is_non_finite_number,
+    set_non_finite_metric_keys,
     validate_aggregation_weight,
 )
 from nvflare.app_common.app_constant import AppConstants
@@ -169,6 +171,8 @@ class FedAvg(BaseFedAvg):
         self._aggr_metrics_helper: Optional[WeightedAggregationHelper] = None
         self._all_metrics: bool = True
         self._warned_metric_keys: Set[str] = set()  # warn at most once per key (across clients/rounds)
+        self._non_finite_metric_keys: Set[str] = set()  # keys with a skipped non-finite value this round
+        self._warned_non_finite: Set[Tuple[str, str]] = set()  # (client, key) pairs already warned about
         self._received_count: int = 0
         self._expected_count: int = 0
         self._zero_weight_count: int = 0
@@ -243,6 +247,7 @@ class FedAvg(BaseFedAvg):
                     )
                     self._aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
                     self._all_metrics = True  # Only used by built-in aggregation
+                    self._non_finite_metric_keys = set()
                 # Shared state for both aggregator types
                 self._received_count = 0
                 self._expected_count = len(clients)
@@ -350,6 +355,11 @@ class FedAvg(BaseFedAvg):
                 # Memory cleanup at end of round (if configured)
                 self._maybe_cleanup_memory()
 
+            if self.stop_condition and self.best_target_metric_value is None:
+                self.warning(
+                    f"No training round produced a finite aggregated value of '{self.stop_condition[0]}', "
+                    "so stop_cond did not select a best model to save."
+                )
             if has_aggregate:
                 self.evaluate_final_global_model(model, clients)
             self.info(center_message("Finished FedAvg."))
@@ -400,6 +410,8 @@ class FedAvg(BaseFedAvg):
                 current_round=self.current_round,
                 warning=self.warning,
                 warned_metric_keys=self._warned_metric_keys,
+                non_finite_metric_keys=self._non_finite_metric_keys,
+                warned_non_finite=self._warned_non_finite,
             ):
                 _release_params(result)
                 return False
@@ -452,17 +464,20 @@ class FedAvg(BaseFedAvg):
             aggr_params = self._aggr_helper.get_result()
             aggr_metrics = self._aggr_metrics_helper.get_result() if self._all_metrics else None
             aggr_metrics = aggr_metrics or None
+            meta = {
+                "nr_aggregated": self._received_count,
+                "current_round": self.current_round,
+                AppConstants.METRICS_AGGREGATION_INFO: self._make_metrics_aggregation_info(),
+            }
+            if self._all_metrics:
+                set_non_finite_metric_keys(meta, self._non_finite_metric_keys, aggr_metrics)
 
             return FLModel(
                 params=aggr_params,
                 params_type=self._params_type,
                 metrics=aggr_metrics,
                 current_round=self.current_round,
-                meta={
-                    "nr_aggregated": self._received_count,
-                    "current_round": self.current_round,
-                    AppConstants.METRICS_AGGREGATION_INFO: self._make_metrics_aggregation_info(),
-                },
+                meta=meta,
             )
 
     def _make_metrics_aggregation_info(self) -> Dict[str, Any]:
@@ -502,19 +517,25 @@ class FedAvg(BaseFedAvg):
     def should_stop(self, metrics: Optional[Dict] = None) -> bool:
         """Checks whether the current FL experiment should stop.
 
+        A non-finite metric value (NaN, +inf, -inf) never satisfies the stop condition. Patience is checked
+        even when metrics is None.
+
         Args:
             metrics (Dict, optional): experiment metrics.
 
         Returns:
             True if the experiment should stop, False otherwise.
         """
-        if self.stop_condition is None or metrics is None:
+        if self.stop_condition is None:
             return False
 
         # Check patience
         if self.patience and (self.patience <= self.num_fl_rounds_without_improvement):
             self.info(f"Exceeded the number of FL rounds ({self.patience}) without improvements")
             return True
+
+        if metrics is None:
+            return False
 
         # Check stop condition
         key, target, op_fn = self.stop_condition
@@ -524,7 +545,7 @@ class FedAvg(BaseFedAvg):
             self.warning(f"Stop criteria key '{key}' doesn't exist in metrics: {list(metrics.keys())}")
             return False
 
-        if op_fn(value, target):
+        if not is_non_finite_number(value) and op_fn(value, target):
             self.info(f"Early stop condition satisfied: {self.stop_cond}")
             return True
 
@@ -532,6 +553,11 @@ class FedAvg(BaseFedAvg):
 
     def is_curr_model_better(self, curr_model: FLModel) -> bool:
         """Checks if the new model is better than the current best model.
+
+        A non-finite target metric value (NaN, +inf, -inf) is never stored as the best value; it counts as a
+        round without improvement. So does a missing target listed in the model's
+        AppConstants.NON_FINITE_METRIC_KEYS meta (reported, but only with non-finite values). A target missing
+        otherwise is not counted.
 
         Args:
             curr_model (FLModel): the new model to evaluate.
@@ -542,16 +568,16 @@ class FedAvg(BaseFedAvg):
         if self.stop_condition is None:
             return True
 
-        curr_metrics = curr_model.metrics
-        if curr_metrics is None:
-            return False
-
         target_metric, _, op_fn = self.stop_condition
-        curr_target_metric = curr_metrics.get(target_metric, None)
+        curr_target_metric = (curr_model.metrics or {}).get(target_metric, None)
         if curr_target_metric is None:
+            if target_metric in ((curr_model.meta or {}).get(AppConstants.NON_FINITE_METRIC_KEYS) or ()):
+                self.num_fl_rounds_without_improvement += 1
             return False
 
-        if self.best_target_metric_value is None or op_fn(curr_target_metric, self.best_target_metric_value):
+        if not is_non_finite_number(curr_target_metric) and (
+            self.best_target_metric_value is None or op_fn(curr_target_metric, self.best_target_metric_value)
+        ):
             if self.patience and self.best_target_metric_value == curr_target_metric:
                 self.num_fl_rounds_without_improvement += 1
                 return False
