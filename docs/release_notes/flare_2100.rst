@@ -12,6 +12,10 @@ Highlights
 - `Lightning step-level sync <PyTorch Lightning Training with Step-Level Sync_>`_
   — a new training mode keeps the optimizer and data loader running
   across federated rounds in one ``fit()`` call.
+- `Final model evaluation`_ — clients can score the last aggregate so the
+  server can consider it for the best checkpoint, even in a one-round run.
+- `PyTorch DDP synchronization`_ — ranks can share new weights directly
+  in their existing model replicas, without a shared checkpoint file.
 - `Disk-backed aggregation`_ — PyTorch FedAvg and FedProx can aggregate
   large models one tensor at a time to reduce server memory use.
 - `Automatic client job recovery`_ — FLARE can restart an eligible job
@@ -28,8 +32,11 @@ Highlights
   Python 3.11 through 3.15. Rebuild environments and container images that
   use Python 3.10.
 
-See the :ref:`migration_guide` before upgrading from 2.9. The
-:ref:`open milestone proposals <flare_2100_proposals>` are listed separately.
+Before upgrading from 2.9, check the :ref:`migration_guide`. PyTorch jobs
+now :ref:`exchange tensors by default <migration_guide:pytorch-native model exchange>`,
+and :ref:`experiment tracking <migration_guide:experiment tracking always streams to the server>`
+records client metrics on the server. See the separate list of
+:ref:`open milestone proposals <flare_2100_proposals>` for changes still under review.
 
 Resource Efficiency
 ===================
@@ -129,8 +136,9 @@ persisted as safetensors.
   batch size, concurrent transfers, and filesystem cache.
 - Disk aggregation rejects a custom ``model``, ``aggregator``,
   ``model_persistor``, ``model_locator``, or checkpoint filename. It saves
-  weights in sequential slots. Historical snapshots, full training-state
-  resume, native DCP, and power-loss recovery are unsupported.
+  weights in sequential slots. Optional `checkpoint history`_ copies saved
+  safetensors files. Full training-state resume, native DCP, and power-loss
+  recovery are unsupported.
 - Disk aggregation enables incoming-tensor offload and PyTorch exchange.
   Setting ``enable_tensor_disk_offload=False`` or choosing another
   ``server_expected_format`` raises an error.
@@ -163,15 +171,42 @@ use for large models.
   Callbacks that need tensor values must declare
   ``requires_materialized_task_result(task_name)``. See :ref:`task_result_callbacks`.
 
+PyTorch DDP Synchronization
+---------------------------
+
+With PyTorch DistributedDataParallel (DDP), the model replicas at one site
+need the same starting weights each round. The
+:github_nvflare_link:`multi-GPU example <examples/advanced/multi-gpu/pt>`
+now builds DDP once. Rank 0 receives the model from FLARE and supplies the
+state dictionary. Every rank calls ``flare.broadcast_model(ddp_model,
+params=params)``, passing ``None`` for ``params`` on the other ranks. This
+updates parameters and persistent buffers in place. The training script still
+coordinates shutdown and manages optimizer state. See
+:ref:`PyTorch DDP weight synchronization <user_guide/data_scientist_guide/client_api_usage:pytorch ddp weight synchronization>`
+for CPU/Gloo and CUDA/NCCL requirements.
+
+Lightning uses in-place synchronization automatically for compatible
+replicas with the standard ``DDPStrategy`` in both training modes. Custom
+state loaders or callbacks with ``on_fl_receive`` or ``on_fl_model_loaded``
+can require a full model broadcast. Lightning warns once when it falls back.
+The plain PyTorch helper raises an error for unsupported models.
+
 CPU Quantization
 ----------------
 
 ``ModelQuantizer`` and ``ModelDequantizer`` support block-wise INT4
-quantization on the CPU using NumPy.
+quantization on the CPU using NumPy. The quantizer now handles NumPy scalars
+and passes through zero-dimensional parameters it cannot encode, such as a
+BatchNorm counter.
 
 Reliability
 ===========
 
+- **Job scheduling.** The scheduler skips unreadable job records and malformed
+  scheduling fields so other jobs can start. After a failed launch, it retries
+  failed status writes without deploying the job again while the server runs.
+- **Worker cleanup.** Parent monitoring continues on Linux hosts with restricted
+  access to ``/proc``, so workers can detect when their launcher exits.
 - **Confirmed shutdown before release.** A failed launch or an abort no longer
   releases job credentials and resource reservations while the job or its
   child processes may still be running. Parents retain the launch handle and
@@ -220,17 +255,29 @@ Developer Experience
   :github_nvflare_link:`five standalone exercises <examples/hello-world/agent-skills>`
   cover PyTorch, Lightning, and Hugging Face conversion and federated
   statistics for tables and images. Each exercise includes a ``prompt.md``
-  and a standalone project. See :ref:`agent_skills_quickstart`.
+  and a standalone project. Before running a simulation, the Auto-FL
+  optimizer warns that job code runs with the runner's host privileges.
+  See :ref:`agent_skills_quickstart`.
 - **Example catalog.** ``nvflare examples list`` and ``nvflare examples get
   <name>`` retrieve a curated example matching the installed NVFlare version,
   without cloning the repository. Examples that reuse another example, such
   as ``hello-pt-environments``, download their dependency with them, and the
-  GitHub API can be accessed with a token.
+  GitHub API can be accessed with a token. Example requirements now cover
+  NVFlare itself, and the downloader warns about conflicting versions.
+- **Bundling Python packages.** Use
+  ``recipe.add_client_file("src/my_package", dest_dir="my_package")`` to keep
+  the import path ``custom/my_package/``. ``add_server_file()`` supports the
+  same option. With an explicit destination, include dependencies yourself
+  because the exporter skips import discovery.
+- **Source installs.** Editable installs now read version information
+  directly from the source tree, eliminating a spurious build warning.
+  Builds declare packaged resources explicitly and exclude local CVM
+  image builder credentials and inputs from distributions.
 - **Progress log mode.** An opt-in ``progress`` log configuration
   (``python job.py --log_config progress``) shows what a data scientist follows
-  during a run: the current round, client, aggregated and evaluation metrics,
-  and labeled warnings and errors. Progress reporting covers the round-based
-  recipes and extends across workflows. ``concise`` stays the default, and
+  during a run, including the current round, client, aggregated and evaluation
+  metrics, and labeled warnings and errors. Progress reporting covers
+  round-based recipes and other workflows. ``concise`` stays the default, and
   ``msg_only``, ``full``, and ``verbose`` are unchanged.
 - **Run summary.** ``Run.get_result()`` reports a successful run's rounds,
   cross-site evaluation, elapsed time, and artifact locations. For a failed or
@@ -287,25 +334,60 @@ distinct samples. Step sync covered all 6,702 samples at one site and
 all 4,479 at the other. With per-epoch shuffling and optimizer state
 restored between rounds, both modes achieved similar accuracy.
 
-In step mode, the server's ``num_rounds`` controls how long sites train.
-Keeping the trainer running avoids repeated setup. Lightning can
-validate local weights while the server aggregates. Use
-``on_fl_model_loaded`` to score the incoming global model and
-``on_fl_before_send`` to return its metrics. See
+In step mode the server's ``num_rounds`` controls how long sites train.
+Lightning's scheduled validation measures local weights. To score the
+incoming global weights before each round's first optimizer step, set
+``auto_validate=True`` on the PyTorch recipe and implement
+``compute_metrics(batch)`` on the Lightning module or supply an evaluator.
+The same scorer answers standalone evaluation requests. Clients that already
+handle those requests can leave the option off. See
 :ref:`Lightning step-level sync <user_guide/data_scientist_guide/client_api_usage:lightning step-level sync>`
-for callback examples and external trainer shutdown settings.
+for validation data, callback examples and shutdown settings.
 
-PyTorch Recipes
----------------
+Final Model Evaluation
+----------------------
 
-- **Final global evaluation.** The ``add_final_global_evaluation`` helper
-  from ``nvflare.recipe`` now supports PyTorch SCAFFOLD, Cyclic, and
-  disk-backed FedAvg and FedProx. Each selected client must handle
-  evaluation-only tasks. Cyclic evaluates the last site's updated weights
-  without forwarding that site's training metrics or step count.
-- **FedCE.** ``FedCERecipe(estimate_only=True)`` estimates each client's
-  contribution while FedAvg weights updates by local step count. Participating
-  clients receive both the estimates and the normalized aggregation weights,
+If clients score the incoming model before training, the last training
+score describes the model that **entered** the last round. In a one-round
+run, that is the initial model. To include the new aggregate in best-model
+selection, set ``evaluate_final_model=True`` on a supported recipe. This
+adds one validation request after training, with no optimizer step.
+
+- Each site targeted in the last round must return metrics only, including
+  the selector's key metric. If any score is missing, the final model cannot
+  replace the best checkpoint. For comparable scores across rounds, keep
+  the validation sites, datasets and relative weights consistent.
+- Client API scripts should handle ``flare.is_evaluate()`` after loading the
+  weights. Lightning step-sync clients can use ``auto_validate=True`` to
+  answer the request. Both recipe options default to ``False``.
+- In ``metrics_summary.json``, read ``final_model_evaluation`` for the final
+  weights. ``final_aggregated_metrics`` still reports the last training round.
+
+See :ref:`supported recipes and client code <user_guide/data_scientist_guide/recipe_api:final model evaluation>`.
+For a separate cross-site report without changing best-model selection,
+``add_final_global_evaluation()`` now also supports PyTorch SCAFFOLD, Cyclic,
+and disk-backed FedAvg and FedProx.
+
+Checkpoint History
+------------------
+
+Set ``keep_model_history=True`` and ``model_history_interval=5`` to retain
+checkpoints at rounds 5, 10 and so on when the workflow saves a model.
+History is off by default and leaves the latest and best checkpoint policies
+unchanged. Budget storage for every retained copy. See
+:ref:`model checkpoint history <user_guide/data_scientist_guide/recipe_api:model checkpoint history>`.
+
+PyTorch Model Exchange and Aggregation
+--------------------------------------
+
+- PyTorch recipes now exchange tensors by default. Checkpoints load onto
+  the CPU with dtypes such as ``bfloat16`` preserved. FedAvg, FedOpt, Swarm
+  and SCAFFOLD accumulate FP16 and BF16 updates in FP32 and return the
+  mean in the original dtype.
+  ``FedAvgRecipeWithHE`` still uses NumPy for encryption.
+- ``FedCERecipe(estimate_only=True)`` estimates each client's contribution
+  while FedAvg weights updates by local step count. Participating clients
+  receive both the estimates and the normalized aggregation weights,
   which reveal relative step counts.
 
 Security and Identity
@@ -390,6 +472,9 @@ Hardening
 - Site authorization errors deny the command. The ``super`` role is subject
   to the configured authorization policy. Removing an organization's last
   site from a study revokes access derived from that organization.
+- The server checks the sender of a federated event against the registered
+  client before recording the event ID. A mismatched identity no longer
+  attributes metrics to another site or suppresses its legitimate event.
 - Admin sessions are bound to authenticated transport registrations.
   Streamed downloads check receiver authorization, and admin client
   downloads stay inside the configured directory.
@@ -460,18 +545,32 @@ Federated Statistics
 - ``StatisticsPrivacyFilter`` blocks results when a configured cleanser is
   unavailable or the list is empty. Chained filters preserve result metadata
   and earlier feature exclusions.
-- Hierarchical minima and maxima retain zero values. Histograms count
-  infinite samples once in the corresponding edge bucket.
+- FedStats preserves intermediate precision between rounds. DataFrame
+  reductions use higher precision for low-precision floating-point columns.
+  Set ``precision`` on ``FedStatsRecipe`` to control report rounding.
+- Sites can count against common histogram edges. The server checks the
+  bins before combining counts. Hierarchical minima and maxima retain zero.
+- DataFrame histogram ranges use finite samples. Negative and positive
+  infinity count in the first and last bins. If no site has finite bounds,
+  configure a finite range to get bins.
+- JSON reports encode nonfinite numbers as strings. The viewer reads both
+  formats, displays counts when histograms are unavailable and plots each
+  dataset against its own bin edges. See :ref:`federated_statistics`.
 - Feature data types reported by earlier clients are preserved.
 - Quantiles are preserved when a client sends an empty digest.
-- Python scalars in dataframe statistics are handled.
+- Python scalars in DataFrame statistics are handled. The hierarchical
+  example includes both outcomes in the denominator for pass and fail rates.
 
 Aggregation and Workflows
 -------------------------
 
-- PyTorch FedOpt final-global evaluation uses the correct framework, persistor,
-  and locator metadata, and full cross-site evaluation reuses the registered
-  locator.
+- PyTorch FedOpt applies the server optimizer to the current global weights,
+  including the initial checkpoint on the first update. Final evaluation
+  uses the correct framework, persistor and locator metadata. Full cross-site
+  evaluation reuses the registered locator.
+- The DGD, GT and GTADAM peer-to-peer executors restore each layer's training
+  mode after evaluating loss. Dropout and BatchNorm resume their previous
+  behavior during training.
 - FedAvg and the classic ScatterAndGather weighted aggregator skip updates
   that report zero local steps. A round in which every valid reply reports
   zero steps keeps the global model unchanged.
@@ -480,9 +579,10 @@ Aggregation and Workflows
 - An expired ``LazyAggregator.accept_timeout`` now raises ``TimeoutError``
   before the round is aggregated or saved. Discard the failed instance.
 - Aggregation rejects incompatible parameter shapes before weighted
-  aggregation and preflights full-model weight diffs before mutation. In-memory
-  FedAvg continues with the valid client contributions, while disk-backed
-  FedAvg fails the round (see the :ref:`migration_guide`).
+  aggregation and checks weight differences before applying them. In-memory
+  FedAvg skips invalid contributions, including nonfinite parameters, but
+  keeps valid weights if only a metric is nonfinite. Disk-backed FedAvg
+  fails the round on a rejected nonzero-weight update (see the :ref:`migration_guide`).
 - PyTorch aggregation accumulates integral tensors such as BatchNorm counters
   in at least FP32, which avoids integer overflow.
 - Fixed FedBuff reselection stalls and lost buffered updates, late
@@ -490,8 +590,9 @@ Aggregation and Workflows
   ``max_parallel_actions`` per site, wildcard task-filter matching, and a
   workflow property conflict when assigning server tasks.
 - Lightning uses ``trainer.global_step`` to keep ``max_steps`` rounds the
-  same length. A fit-per-round client reports zero steps if the optimizer
-  never ran. Evaluation tasks preserve the training budget.
+  same length. With one fit per round, a training loop that starts but
+  takes no optimizer steps reports zero steps. Evaluation tasks preserve
+  the training budget.
 - Client API parameter differences skip unchanged Boolean buffers.
 - Replayed numeric edge contributions no longer change the model.
 - ``TaskController`` sends the output of an outgoing task-data filter instead
@@ -546,8 +647,8 @@ Networking and Infrastructure
   scheme handling in client startup URLs (``use_aio: true`` provisioning).
 - Site communication settings reload after workspace bootstrap.
 - A reconnect preserves endpoint readiness. A gRPC probe tries the next
-  address if socket creation fails. F3 releases send tasks when their
-  stream futures finish.
+  address if socket creation fails. Failed port probes release reserved
+  sockets. F3 releases send tasks when their stream futures finish.
 
 Recipes, Simulator, and POC
 ---------------------------
@@ -575,7 +676,11 @@ Logging and Job Isolation
   ``spawn`` and ``forkserver`` multiprocessing methods.
 - Setting a single client's log level with ``Session.configure_site_log`` or
   ``nvflare system log-config --site`` works.
+- Completed client log uploads no longer race with logout during shutdown.
 - Concurrent jobs no longer share server-parent context IDs and metric timers.
+- Statistics pool lookup and deletion preserve the case of scope names.
+  Use ``scope`` when registering a pool. A base name containing ``@`` now
+  raises ``ValueError``.
 
 Examples and Research
 =====================
@@ -586,6 +691,8 @@ Examples
 - **Federated BioNeMo Evo2 fine-tuning.** Federated LoRA fine-tuning of Evo2
   1B on three-class splice-site classification with sample-weighted FedAvg and
   external BioNeMo trainer processes scheduled on one GPU.
+- **BioNeMo FedAvg.** The advanced example and Chapter 11 preserve existing
+  ``module.`` prefixes so clients can load the second round's weights.
 - **Gen3 data access.** A federated regression example in which each client
   downloads its CSV files from Gen3 using credentials from site-owned study
   runtime settings.
@@ -610,10 +717,12 @@ Examples
 - **K-Means and SVM.** Documentation states what each site shares with the
   server, and K-Means no longer produces NaN centers when a cluster receives
   no assignments.
-- **Self-paced training.** Chapters 3 through 12 are updated for 2.10. They
-  cover systems and deployment, privacy and security, advanced workflows and
-  language models, low-level APIs and XGBoost, and healthcare, life sciences,
-  and financial services.
+- **Self-paced training.** All 12 chapters of the
+  :github_nvflare_link:`course <examples/tutorials/self-paced-training>`
+  have been updated for 2.10. Exercises show how to compare validation
+  metrics, trace a task, deploy a federation, repeat privacy experiments
+  and plan GPU memory. The course labels archived 2.6 videos and corrects
+  MLflow paths, TensorFlow setup and Holoscan backend startup instructions.
 - **External code.** The examples README links public NVFlare implementations
   from partners and the community.
 
@@ -630,7 +739,8 @@ Research
 - **FedSCS.** Robust aggregation that weights client updates by peer-update
   similarity and temporal stability.
 - **FedRevive.** One Collab API workflow for FedAvg, FedBuff, and FedRevive with
-  server-side data-free knowledge distillation.
+  server-side data-free knowledge distillation. The example now guards
+  against nonfinite distillation updates.
 - **FedCoRe.** A Qwen3-VL starter for federated cross-modal completion of
   missing images, using synthetic data.
 - **BreastG-FCL.** Graph-conditioned federated continual learning for breast
@@ -682,9 +792,18 @@ Other Compatibility Changes
 - Job export references installed component classes by import path. Install
   the packages at participating sites and review each site's class allow-list.
   See :ref:`installed_package_export_migration`.
-- Receiving sites control external MLflow tracking endpoints by study and
-  approve custom Weights & Biases backends. Review existing tracking jobs
-  before upgrading.
+- Check custom PyTorch filters and aggregators for NumPy assumptions.
+  If they require arrays, set ``server_expected_format=ExchangeFormat.NUMPY``
+  on the recipe (``aggregation_format`` for Swarm).
+- ``add_experiment_tracking()`` drops ``client_side``, ``server_side`` and
+  ``clients``. To keep writer metrics local, remove the call and configure
+  client receivers. Metrics returned in ``FLModel.metrics`` still go to
+  the server.
+- If Lightning skips training entirely, check the loader and training
+  limits before retrying. A patched ``fit()`` now raises ``RuntimeError``.
+- The backend policies introduced in 2.9.2 still apply. Receiving sites
+  control external MLflow tracking endpoints by study and approve custom
+  Weights & Biases backends.
 - The custom XGBoost federated histogram and encryption integrations are
   deprecated. Bagging and cyclic training with standard XGBoost remain
   supported.
@@ -724,6 +843,10 @@ Other Compatibility Changes
   ``nvflare-light``) instead of the ``-nightly`` distributions. Migrate from an
   overlapping legacy install through a fresh environment, or remove both
   distributions before installing.
+- Update custom FedStats readers for ``"Infinity"``, ``"-Infinity"`` and
+  ``"NaN"`` in numeric fields. Custom histogram generators can accept the
+  optional ``bin_edges`` keyword to match the server's grid. DataFrame
+  ``min_value()`` and ``max_value()`` can now return ``None``.
 - When configuring ``StatisticsPrivacyFilter``, register and enable every
   required cleanser. ``ExcludeVars`` now rejects invalid specifications at
   setup.
@@ -741,17 +864,25 @@ Other Compatibility Changes
 Proposed Changes for 2.10
 =========================
 
-These proposals were open in the 2.10 milestone on December 29, 2026.
-Their scope can change before release. The upgrade instructions above
-cover changes already merged.
+These proposals were open in the 2.10 milestone on January 1, 2027.
+The upgrade instructions above cover merged changes only.
 
 - **Dependencies.** `#6115`_ proposes NumPy 2.0 or later, with minimum
   versions of scikit-learn 1.4.2 and pandas 2.2.2 for ``nvflare[SKLEARN]``.
-- **Agent workflows.** `#5226`_ proposes FedReady, a research example of
-  agent-assisted federation setup, data adaptation, and FedAvg training.
-  `#5995`_ would extend the plugin development benchmark to cover Auto-FL
-  optimization, reporting, and active campaign status.
+- **Model selection.** `#6182`_ would require the same validation sites for
+  every candidate and give each site equal weight.
+- **Reliability.** `#6201`_ would release a live log stream if its receiver
+  fails to start. `#6133`_ would let Auto-FL publish candidates in sandboxes
+  that restrict renames across directories.
+- **Examples and agent workflows.** `#6141`_ proposes gradient clipping in
+  the PyTorch CIFAR-10 example. `#5226`_ proposes an AgenticFL research
+  workflow for data adaptation and FedAvg training. `#5995`_ would extend
+  the plugin benchmark to Auto-FL optimization, reporting and campaign status.
 
 .. _`#5226`: https://github.com/NVIDIA/NVFlare/pull/5226
 .. _`#5995`: https://github.com/NVIDIA/NVFlare/pull/5995
 .. _`#6115`: https://github.com/NVIDIA/NVFlare/pull/6115
+.. _`#6133`: https://github.com/NVIDIA/NVFlare/pull/6133
+.. _`#6141`: https://github.com/NVIDIA/NVFlare/pull/6141
+.. _`#6182`: https://github.com/NVIDIA/NVFlare/pull/6182
+.. _`#6201`: https://github.com/NVIDIA/NVFlare/pull/6201
