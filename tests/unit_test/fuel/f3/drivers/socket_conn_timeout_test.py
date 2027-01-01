@@ -46,7 +46,7 @@ class FakeSocket:
     def close(self):
         return None
 
-    def send(self, view):
+    def send(self, view, flags=0):
         self.sent_chunks.append(bytes(view))
         if self.send_returns:
             return self.send_returns.pop(0)

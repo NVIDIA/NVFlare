@@ -418,19 +418,22 @@ class ConnManager(ConnMonitor):
             log.error(f"Error handling state change: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
 
-    def process_frame_task(self, sfm_conn: SfmConnection, frame: BytesAlike):
+    def process_frame_task(self, sfm_conn: SfmConnection, frame: BytesAlike, on_done=None):
 
         if self.stopped:
+            if on_done:
+                on_done()
             return
 
         try:
             prefix = Prefix.from_bytes(frame)
             log.debug(f"Received frame: {prefix} on {sfm_conn.conn}")
 
+            mv = frame if isinstance(frame, memoryview) else memoryview(frame)
             if prefix.header_len == 0:
                 headers = None
             else:
-                headers = msgpack.unpackb(frame[PREFIX_LEN : PREFIX_LEN + prefix.header_len])
+                headers = msgpack.unpackb(mv[PREFIX_LEN : PREFIX_LEN + prefix.header_len])
 
             if prefix.type in (Types.HELLO, Types.READY):
                 data = self.get_dict_payload(prefix, frame)
@@ -467,14 +470,25 @@ class ConnManager(ConnMonitor):
                     # READY may arrive before the concurrent handshake task finishes attaching the endpoint.
                     log.debug("Ignoring DATA before endpoint attachment")
                     return
-                if prefix.length > PREFIX_LEN + prefix.header_len:
-                    payload = frame[PREFIX_LEN + prefix.header_len :]
-                else:
-                    payload = None
-
-                message = Message(headers, payload)
                 receiver = self.receivers.get(prefix.app_id)
                 if receiver:
+                    if prefix.length > PREFIX_LEN + prefix.header_len:
+                        wants_view = getattr(receiver, "wants_memoryview", None)
+                        use_view = (
+                            wants_view(headers)
+                            if callable(wants_view)
+                            else getattr(receiver, "accepts_memoryview", False)
+                        )
+                        if use_view:
+                            payload = mv[PREFIX_LEN + prefix.header_len :]
+                        elif getattr(sfm_conn.conn, "prefers_bytes_payload", False):
+                            payload = bytes(mv[PREFIX_LEN + prefix.header_len :])
+                        else:
+                            payload = frame[PREFIX_LEN + prefix.header_len :]
+                    else:
+                        payload = None
+
+                    message = Message(headers, payload)
                     receiver.process_message(sfm_conn.sfm_endpoint.endpoint, sfm_conn.conn, prefix.app_id, message)
                 else:
                     log.debug(f"No receiver registered for App ID {prefix.app_id}, message ignored")
@@ -490,16 +504,23 @@ class ConnManager(ConnMonitor):
         except Exception as ex:
             log.error(f"Error processing frame: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
+        finally:
+            if on_done:
+                on_done()
 
-    def process_frame(self, sfm_conn: SfmConnection, frame: BytesAlike):
+    def process_frame(self, sfm_conn: SfmConnection, frame: BytesAlike, on_done=None):
         if self.stopped:
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            if on_done:
+                on_done()
             return
 
         try:
             prefix = Prefix.from_bytes(frame)
         except RuntimeError:
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            if on_done:
+                on_done()
             return
         except Exception:
             # Keep malformed-frame reporting in process_frame_task, which owns
@@ -507,16 +528,30 @@ class ConnManager(ConnMonitor):
             prefix = None
 
         if prefix is not None and prefix.type == Types.PING:
+            if on_done:
+                on_done()
             sfm_conn.send_heartbeat_async(Types.PONG)
             return
         if prefix is not None and prefix.type == Types.PONG:
+            if on_done:
+                on_done()
             log.debug(f"PONG received for {sfm_conn.conn}")
             return
 
         try:
-            self.frame_mgr_executor.submit(self.process_frame_task, sfm_conn, frame)
+            future = self.frame_mgr_executor.submit(self.process_frame_task, sfm_conn, frame, on_done)
         except RuntimeError:
+            if on_done:
+                on_done()
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            return
+        except BaseException:
+            if on_done:
+                on_done()
+            raise
+
+        if on_done:
+            future.add_done_callback(lambda _fut: on_done())
 
     def update_endpoint(self, sfm_conn: SfmConnection, data: dict):
 
@@ -583,6 +618,7 @@ class ConnManager(ConnMonitor):
             evicted = sfm_endpoint.add_connection(sfm_conn)
             sfm_endpoint.endpoint = endpoint
             sfm_conn.sfm_endpoint = sfm_endpoint
+            sfm_conn.conn.handshake_complete = True
             self.sfm_endpoints[endpoint_name] = sfm_endpoint
 
         try:
@@ -715,13 +751,21 @@ class SfmFrameReceiver(FrameReceiver):
         self.conn = conn
 
     def process_frame(self, frame: BytesAlike):
-        self.conn.record_receive_activity()
+        self.process_frame_with_release(frame, None)
 
+    def process_frame_with_release(self, frame: BytesAlike, release):
         try:
-            self.conn_manager.process_frame(self.conn, frame)
+            self.conn.record_receive_activity()
+            self.conn_manager.process_frame(self.conn, frame, on_done=release)
         except Exception as ex:
+            if release:
+                release()
             log.error(f"Error processing frame: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
+        except BaseException:
+            if release:
+                release()
+            raise
 
     def on_receive_progress(self):
         self.conn.record_receive_activity()

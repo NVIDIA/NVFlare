@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import threading
 from asyncio import CancelledError, IncompleteReadError, StreamReader, StreamWriter
 from concurrent.futures import Future
+from typing import Sequence
 
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.connection import BytesAlike, Connection
@@ -25,9 +27,47 @@ from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 from nvflare.security.logging import secure_format_exception
 
 log = logging.getLogger(__name__)
+_PREALLOC_LIMIT = 4 * 1024 * 1024
+_PENDING_BYTES_LIMIT = 64 * 1024 * 1024
+_pending_bytes = 0
+_pending_lock = threading.Lock()
+
+
+class _PendingReservation:
+    def __init__(self):
+        self.amount = 0
+
+    def reserve(self, n: int):
+        global _pending_bytes
+        if n <= 0:
+            return
+        with _pending_lock:
+            if self.amount + n > _PREALLOC_LIMIT:
+                raise CommError(
+                    CommError.BAD_DATA,
+                    f"Pre-handshake frame pending bytes limit exceeded ({self.amount + n} > {_PREALLOC_LIMIT})",
+                )
+            if _pending_bytes + n > _PENDING_BYTES_LIMIT:
+                raise CommError(
+                    CommError.BAD_DATA,
+                    f"Pre-handshake pending bytes limit exceeded ({_pending_bytes + n} > {_PENDING_BYTES_LIMIT})",
+                )
+            _pending_bytes += n
+            self.amount += n
+
+    def release(self):
+        global _pending_bytes
+        with _pending_lock:
+            amount = self.amount
+            if amount <= 0:
+                return
+            self.amount = 0
+            _pending_bytes = max(0, _pending_bytes - amount)
 
 
 class AioConnection(Connection):
+    prefers_bytes_payload = True
+
     def __init__(
         self,
         connector: ConnectorInfo,
@@ -96,11 +136,55 @@ class AioConnection(Connection):
         except Exception as ex:
             log.error(f"Error calling send coroutine for connection {self}: {secure_format_exception(ex)}")
 
+    def send_frame_parts(self, parts: Sequence[BytesAlike]):
+        safe_parts = []
+        for p in parts:
+            if isinstance(p, bytearray):
+                safe_parts.append(bytes(p))
+            elif isinstance(p, memoryview):
+                if p.readonly and isinstance(p.obj, bytes) and p.c_contiguous:
+                    safe_parts.append(memoryview(p).cast("B"))
+                else:
+                    safe_parts.append(bytes(p))
+            else:
+                safe_parts.append(p)
+        try:
+            self.aio_ctx.run_coro(self._async_send_frame_parts(safe_parts))
+        except Exception as ex:
+            log.error(f"Error calling send coroutine for connection {self}: {secure_format_exception(ex)}")
+
+    def _process_frame_with_release(self, frame: BytesAlike, release):
+        receiver = self.frame_receiver
+        if receiver is None:
+            release()
+            log.error(f"Frame receiver not registered for {self}")
+            return
+        with_release = getattr(receiver, "process_frame_with_release", None)
+        if callable(with_release):
+            with_release(frame, release)
+            return
+        try:
+            receiver.process_frame(frame)
+        finally:
+            release()
+
     async def read_loop(self):
         try:
             while not self.closing:
-                frame = await self._async_read_frame()
-                self.process_frame(frame)
+                reservation = _PendingReservation()
+                try:
+                    frame = await self._async_read_frame(reservation=reservation)
+                except BaseException:
+                    reservation.release()
+                    raise
+                try:
+                    if reservation.amount:
+                        self._process_frame_with_release(frame, reservation.release)
+                    else:
+                        self.process_frame(frame)
+                except BaseException:
+                    reservation.release()
+                    raise
 
         except IncompleteReadError:
             if log.isEnabledFor(logging.DEBUG):
@@ -121,13 +205,23 @@ class AioConnection(Connection):
             if not self.closing:
                 log.error(f"Error sending frame for connection {self}: {secure_format_exception(ex)}")
 
-    async def _async_read_frame(self):
+    async def _async_send_frame_parts(self, parts: Sequence[BytesAlike]):
+        try:
+            self.writer.writelines(parts)
+            await self.writer.drain()
+        except Exception as ex:
+            if not self.closing:
+                log.error(f"Error sending frame for connection {self}: {secure_format_exception(ex)}")
 
-        prefix_buf = await self._read_with_progress(PREFIX_LEN)
+    async def _async_read_frame(self, reservation: _PendingReservation = None):
+        prefix_buf = bytearray(PREFIX_LEN)
+        await self._read_into_with_progress(prefix_buf, 0, PREFIX_LEN)
         prefix = Prefix.from_bytes(prefix_buf)
 
         # Prefix only message
         if prefix.length == PREFIX_LEN:
+            if reservation is not None and not self.handshake_complete:
+                reservation.reserve(PREFIX_LEN)
             return prefix_buf
 
         if prefix.length < PREFIX_LEN:
@@ -136,18 +230,67 @@ class AioConnection(Connection):
         if prefix.length > MAX_FRAME_SIZE:
             raise CommError(CommError.BAD_DATA, f"Frame exceeds limit ({prefix.length} > {MAX_FRAME_SIZE}")
 
-        remaining = await self._read_with_progress(prefix.length - PREFIX_LEN)
-        return prefix_buf + remaining
+        if prefix.length <= _PREALLOC_LIMIT and self.handshake_complete:
+            frame = bytearray(prefix.length)
+            frame[0:PREFIX_LEN] = prefix_buf
+            await self._read_into_with_progress(frame, PREFIX_LEN, prefix.length - PREFIX_LEN)
+            return frame
 
-    async def _read_with_progress(self, length: int) -> bytes:
-        data = bytearray()
-        while len(data) < length:
-            chunk = await self.reader.read(length - len(data))
+        frame = bytearray(prefix_buf)
+        await self._read_growing_with_progress(
+            frame,
+            prefix.length,
+            track_pending=not self.handshake_complete,
+            reservation=reservation,
+        )
+        return frame
+
+    async def _read_into_with_progress(self, buffer: bytearray, offset: int, length: int):
+        view = memoryview(buffer)[offset : offset + length]
+        pos = 0
+        while pos < length:
+            chunk = await self.reader.read(length - pos)
             if not chunk:
-                raise IncompleteReadError(bytes(data), length)
-            data.extend(chunk)
+                raise IncompleteReadError(bytes(buffer[: offset + pos]), offset + length)
+            n = len(chunk)
+            view[pos : pos + n] = chunk
+            pos += n
             self.report_receive_progress()
-        return bytes(data)
+
+    async def _read_growing_with_progress(
+        self,
+        buffer: bytearray,
+        total_length: int,
+        track_pending: bool = False,
+        reservation: _PendingReservation = None,
+    ):
+        own_reservation = reservation is None
+        if own_reservation:
+            reservation = _PendingReservation()
+
+        try:
+            if track_pending:
+                reservation.reserve(len(buffer))
+            while len(buffer) < total_length:
+                chunk = await self.reader.read(total_length - len(buffer))
+                if not chunk:
+                    raise IncompleteReadError(bytes(buffer), total_length)
+                if track_pending:
+                    if self.handshake_complete:
+                        reservation.release()
+                        track_pending = False
+                    else:
+                        reservation.reserve(len(chunk))
+                buffer.extend(chunk)
+                self.report_receive_progress()
+            if track_pending and self.handshake_complete:
+                reservation.release()
+        except BaseException:
+            reservation.release()
+            raise
+        finally:
+            if own_reservation:
+                reservation.release()
 
     def _get_aio_properties(self) -> dict:
 
