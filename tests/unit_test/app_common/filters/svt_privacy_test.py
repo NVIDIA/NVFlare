@@ -519,14 +519,8 @@ def test_svt_privacy_rejects_fraction_values_that_do_not_convert():
     with pytest.raises(ValueError, match="gamma"):
         SVTPrivacy(gamma=Fraction(10**400, 1))
     with pytest.raises(ValueError, match="derived threshold noise scale"):
-        svt_privacy_module._validate_derived_finite_positive(
-            "threshold noise scale", Fraction(1, 10**400)
-        )
+        svt_privacy_module._validate_derived_finite_positive("threshold noise scale", Fraction(1, 10**400))
     with pytest.raises(ValueError, match="derived threshold noise scale"):
-        svt_privacy_module._validate_derived_finite_positive(
-            "threshold noise scale", Fraction(10**400, 1)
-        )
-    with pytest.raises(ValueError, match="derived epsilon_release"):
-        svt_privacy_module._compute_release_epsilon(
-            4, noise_var=Fraction(1, 10**400)
-        )
+        svt_privacy_module._validate_derived_finite_positive("threshold noise scale", Fraction(10**400, 1))
+    with pytest.raises(ValueError, match="noise_var"):
+        svt_privacy_module._compute_release_epsilon(4, noise_var=Fraction(1, 10**400))
