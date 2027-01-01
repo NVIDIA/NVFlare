@@ -692,6 +692,8 @@ def simulator_gpu_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(simulator_runner_module.AuthorizationService, "initialize", Mock())
     monkeypatch.setattr(simulator_runner_module.AuditService, "the_auditor", None)
     monkeypatch.setattr(gpu_utils, "has_nvidia_smi", lambda: False)
+    monkeypatch.setattr(gpu_utils, "has_rocm_smi", lambda: False)
+    monkeypatch.setattr(gpu_utils, "has_amd_smi", lambda: False)
     query = Mock(side_effect=AssertionError("unexpected nvidia-smi execution"))
     monkeypatch.setattr(gpu_utils.subprocess, "run", query)
     return runner, query
