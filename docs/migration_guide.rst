@@ -6,87 +6,80 @@ Migration Guide
 
 This guide covers API and configuration changes when upgrading between FLARE releases.
 
-Unreleased changes
-==================
-
-PyTorch-native model exchange
------------------------------
-
-PyTorch jobs now exchange PyTorch tensors by default, on both the server and
-the client. Other frameworks continue to exchange NumPy arrays. The new default
-applies to:
-
-* ``PTFileModelPersistor`` and ``PTModel``: ``allow_numpy_conversion=False``.
-* ``ScriptRunner`` and ``ClientAPIExecutor``: ``server_expected_format`` follows
-  the training framework when it is omitted.
-* PyTorch ``FedAvgRecipe``, ``FedProxRecipe``, ``FedOptRecipe``,
-  ``ScaffoldRecipe``, ``CyclicRecipe`` and ``FedEvalRecipe``:
-  ``server_expected_format=ExchangeFormat.PYTORCH``.
-* ``SwarmLearningRecipe``: ``aggregation_format=ExchangeFormat.PYTORCH``.
-
-Weights keep their dtype, such as ``bfloat16``, and are held on the CPU after a
-checkpoint is loaded. The default FedAvg, FedOpt, Swarm and SCAFFOLD aggregators
-accumulate and normalize FP16 and BF16 model updates in FP32, then return the
-mean in the original dtype. This also applies to SCAFFOLD control updates.
-``FedAvgRecipeWithHE`` still uses NumPy because its encryption filters require arrays.
-
-Existing job files that omit these settings use the new defaults. Job files that
-explicitly select NumPy on a PyTorch client continue to work.
-
-Custom aggregators and filters now receive tensors. Aggregators can still return
-NumPy arrays; PyTorch clients receive them as tensors. To keep NumPy exchange for
-a recipe, pass ``server_expected_format=ExchangeFormat.NUMPY`` (or
-``aggregation_format`` for Swarm). For a job built from components, set
-``allow_numpy_conversion=True`` on the persistor and
-``server_expected_format=ExchangeFormat.NUMPY`` on each ``ScriptRunner``. Use
-these settings for custom executors or homomorphic encryption filters that
-require NumPy, or when a client's job process does not have PyTorch installed.
-
-PyTorch ``FedAvgRecipe`` and ``FedProxRecipe`` require all sites to use the same
-``server_expected_format``. Per-site overrides configure the clients after
-the server has already chosen how to load its initial weights.
-
-For NumPy exchange with a NumPy or TensorFlow trainer, set
-``server_expected_format=ExchangeFormat.NUMPY`` on the recipe. This tells the
-built-in persistor to load arrays and PyTorch clients to send arrays.
-If you supply a ``PTFileModelPersistor``, also set ``allow_numpy_conversion=True``
-on it. Setting NumPy only at the sites while the server loads tensors raises
-an error before export.
-
-If any site uses ``framework="raw"``, set the format on the recipe.
-RAW scripts bypass conversion on both receive and send. Explicit settings
-at every site are valid only when they match the recipe and its persistor.
-
-Setting ``server_expected_format=ExchangeFormat.RAW`` disables conversion for
-all sites. In that case, every script must produce compatible updates. Mixing
-this server setting with a concrete format raises an error.
-
 Upgrading from 2.9 to 2.10
 ==========================
 
-Copy each existing client kit to a **separate workspace** and start it in a
-2.10 environment, keeping the 2.9 client running. Shared workspaces conflict
-on PID and shutdown files. No certificate or endpoint changes are needed.
-The staged client probes under a distinct name without registering. It waits
-for a compatible server, retrying every 60 seconds (configurable via
-``client.upgrade_probe_interval``). Stop the process to cancel waiting.
+Sites can stage their 2.10 clients independently while the 2.9 federation
+continues to run. This moves client setup outside the maintenance window.
+Plan a coordinated cutover for the server, relays, and admin environments.
+FLARE 2.10 rejects 2.9 peers during the transport handshake. Running jobs
+cannot resume across the upgrade.
 
-At cutover, finish or abort jobs and issue ``shutdown all`` from the 2.9 admin
-console. Exit the old server process, then start 2.10 using its existing kit
-and workspace. Upgrade the admin environment and any relays; start upgraded
-relays **after the 2.10 server is ready**. A relay handshake identifies the
-relay's protocol, not the root server's protocol.
+If you are upgrading directly from 2.9.0 or 2.9.1, also review the
+`2.9.2 migration guide <https://nvflare.readthedocs.io/en/2.9.2/migration_guide.html>`_.
+Version 2.9.1 changed confidential computing provisioning, checkpoint path
+restrictions and security dependencies. Version 2.9.2 introduced the MLflow
+and Weights & Biases backend policies described below. If you already
+configured these policies for 2.9.2, keep them and check how your jobs
+forward metrics in 2.10.
 
-Staged clients join on a subsequent probe; late sites join when installed.
-Verify with ``nvflare system version``. Leftover 2.9 peers are rejected before
-endpoint attachment and cannot replace a 2.10 connection. This procedure
-includes a server outage and does not resume running jobs across the upgrade.
+Before the maintenance window, check the changes that apply to your jobs.
+
+- **Operators** — check the `Python version`_ and `site configuration and TLS`_.
+  Prepare the `secure server kit <Secure Server Kits and Site Policy_>`_ and
+  check `Kubernetes job cleanup requirements`_ where applicable.
+- **Job authors** — review `PyTorch-native model exchange`_,
+  `skipped Lightning training`_ and `experiment tracking <Experiment Tracking Always Streams to the Server_>`_.
+- **Data and monitoring teams** — update `FedStats generators and report readers`_,
+  `statistics pool names`_ and `audit log collectors <Audit Log File_>`_.
+
+Upgrade Procedure
+-----------------
+
+1. Prepare the 2.10 environments and review the changes below. For a secure
+   federation, prepare the :ref:`server kit with a job-signing CA
+   <per_job_certificates>` before cutover. Existing client and admin
+   certificates can be reused when the project CA and endpoints stay the same.
+2. To stage a client, copy its kit to a **separate workspace** and start it in
+   a 2.10 environment while the 2.9 client runs. Sharing a workspace causes
+   PID and shutdown file conflicts. The staged client probes under a distinct
+   name without registering. It checks its server or relay every 60 seconds
+   by default (``client.upgrade_probe_interval``). Stop the staged process
+   to cancel the wait.
+3. Finish or abort jobs and issue ``shutdown all`` from the 2.9 admin console.
+   Exit the old server, then start the 2.10 server using its prepared kit in
+   the existing server workspace. If you deploy to a new workspace instead,
+   carry over ``disabled_clients.json``, ``study_registry.json``, and any changes
+   in ``local/``. Otherwise disabled clients can rejoin and study changes are lost.
+   Switch to the 2.10 admin environment. Start upgraded relays **after the
+   server is ready**. A client behind a relay can check only the relay's
+   protocol version.
+4. Staged clients join automatically on the next successful probe. Sites
+   that missed the cutover can join when they start their 2.10 clients.
+   Verify the federation with ``nvflare system version``. Run a short job
+   before resubmitting interrupted work. Check that the expected sites
+   participate, the server saves the model and any tracked metrics appear
+   only at their intended destinations.
 
 Python Version
 --------------
 
 FLARE 2.10 supports Python 3.11 through 3.15. Create new virtual environments and
 rebuild any FLARE container images that use Python 3.10 before upgrading.
+
+Package Name for Source Builds
+------------------------------
+
+Source builds and editable installs are now named ``nvflare`` instead of
+``nvflare-nightly``. Pip treats the two names as separate packages, so
+installing one does not remove the other. Use a new virtual environment, or
+uninstall both before you install 2.10. Change any dependency on
+``nvflare-nightly`` to ``nvflare``. For NVFlight, make the equivalent change
+from ``nvflare-light-nightly`` to ``nvflare-light``. See :ref:`installation`
+for the uninstall commands and wheel names.
+
+If you build NVFlare from source without build isolation, update the build
+environment to ``setuptools>=77.0.3``. Isolated builds install it automatically.
 
 XGBoost Deprecation
 -------------------
@@ -96,72 +89,141 @@ as of NVFlare 2.10. This covers horizontal/vertical federated histogram
 training and encryption plugins. Existing APIs remain available in 2.10.
 Tree-based bagging/cyclic with standard XGBoost remains supported.
 
+PyTorch-native model exchange
+-----------------------------
+
+With the built-in PyTorch defaults, custom filters and aggregators now
+receive tensors. Check existing job files as well as new recipes. An
+omitted format picks up the new default even in a previously exported job.
+An explicit NumPy setting still works.
+
+- ``PTFileModelPersistor`` and ``PTModel`` default to
+  ``allow_numpy_conversion=False``. Checkpoint weights load onto the CPU
+  and keep their dtype, including ``bfloat16``.
+- ``ScriptRunner`` and ``ClientAPIExecutor`` infer the exchange format from
+  the training framework. PyTorch trainers use tensors. Other frameworks
+  keep their NumPy default.
+- PyTorch ``FedAvgRecipe``, ``FedProxRecipe``, ``FedOptRecipe``,
+  ``ScaffoldRecipe``, ``CyclicRecipe`` and ``FedEvalRecipe`` use
+  ``ExchangeFormat.PYTORCH`` by default with built-in persistence. Swarm
+  uses that default for ``aggregation_format``. ``FedAvgRecipeWithHE``
+  keeps NumPy for encryption.
+- For FedAvg and FedProx, a supplied ``PTFileModelPersistor`` selects
+  NumPy when ``allow_numpy_conversion=True`` and the recipe omits the
+  format. Other custom persistors retain the NumPy default.
+
+If your components accept tensors, you can keep the new defaults. PyTorch
+clients also convert NumPy aggregates to tensors. The default FedAvg,
+FedOpt, Swarm and SCAFFOLD aggregators accumulate and normalize FP16 and
+BF16 updates in FP32 and return the mean in the original dtype. This also
+applies to SCAFFOLD control updates.
+
+**Keeping NumPy exchange**
+
+If a custom component requires arrays or the client job process lacks
+PyTorch, select NumPy on the recipe. For example, with your existing
+``model`` and training script, use the following settings.
+
+.. code-block:: python
+
+   from nvflare.app_opt.pt.recipes import FedAvgRecipe
+   from nvflare.client.config import ExchangeFormat
+
+   recipe = FedAvgRecipe(
+       model=model,
+       min_clients=2,
+       train_script="client.py",
+       server_expected_format=ExchangeFormat.NUMPY,
+   )
+
+For Swarm, set ``aggregation_format=ExchangeFormat.NUMPY``. If you supply
+a ``PTFileModelPersistor``, set ``allow_numpy_conversion=True`` on it too.
+For a job built from components, set this on the persistor and set
+``server_expected_format=ExchangeFormat.NUMPY`` on each ``ScriptRunner``.
+Disk-backed PyTorch aggregation requires tensor exchange.
+
+**Mixed trainers and per-site settings**
+
+PyTorch FedAvg and FedProx require a common ``server_expected_format``
+across sites. The server chooses how to load its initial weights before
+applying site overrides. With a NumPy or TensorFlow trainer, selecting
+NumPy only at the sites while the server loads tensors fails before export.
+Set the format on the recipe and remove conflicting site overrides.
+
+If any site uses ``framework="raw"``, set the format explicitly on the
+recipe. RAW scripts bypass conversion on receive and send. Explicit
+settings at every site also work if they match the recipe and persistor.
+``server_expected_format=ExchangeFormat.RAW`` disables conversion for all
+sites. Every script must then produce compatible updates.
+
+Skipped Lightning Training
+--------------------------
+
+When Lightning skips the training loop entirely, a trainer patched with
+``flare.patch()`` now raises ``RuntimeError`` after cleanup. No result is sent
+for the pending round. Retrying unchanged can leave the server waiting.
+
+- Check for an empty training loader or ``limit_train_batches=0``. If you
+  run one ``fit()`` per round, make sure ``max_steps`` and ``max_epochs``
+  allow another round. A fit that starts training but takes no optimizer
+  steps can still report zero steps.
+- With step sync, FLARE lifts limits already reached when the fit starts.
+  When resuming from a checkpoint, Lightning can restore counters later.
+  Set limits above the saved counts or use ``max_steps=-1, max_epochs=-1``.
+- Fix the loader or limits before retrying. If the failed fit made progress,
+  restart with a fresh trainer and callback. Restore the last completed
+  round's state or the initial state if the first round failed.
+  See :ref:`Lightning step-level sync <user_guide/data_scientist_guide/client_api_usage:lightning step-level sync>`
+  for retry conditions and ``ddp_spawn``.
+
 Experiment Tracking Always Streams to the Server
 ------------------------------------------------
 
-``add_experiment_tracking()`` no longer accepts ``client_side``,
-``server_side``, or ``clients``. Passing any of them raises ``TypeError``.
-It always streams client metrics to the server and records them there, which was
-already the default:
+``add_experiment_tracking()`` records client metrics on the server. The
+arguments ``client_side``, ``server_side`` and ``clients`` now raise
+``TypeError``. Choose the destination before editing an existing call.
+
+- **Server tracking** — remove the old arguments. For example, use
+  ``add_experiment_tracking(recipe, "mlflow")``. The helper now works for
+  in-process Cyclic and Swarm scripts and for Flower jobs. If you set
+  ``{"events": ["analytix_log_stats"]}`` for Flower with MLflow, remove
+  ``events`` or the receiver will miss the forwarded metrics.
+- **Site-only tracking** — remove the entire call. Removing only the
+  arguments would send metrics to the server. Export the job and configure
+  a receiver at each client as described in :ref:`streaming_metrics_to_clients`.
+  This also works for external-process scripts.
+
+These settings affect writer output such as ``SummaryWriter`` events.
+Metrics returned in ``FLModel.metrics`` are part of the training result and
+still go to the server.
+
+**Custom jobs and previously exported jobs**
+
+In new 2.10 jobs, writer metrics stay local unless a client component
+forwards them. The tracking helper adds ``ConvertToFedEvent`` for this
+purpose. Histogram-based XGBoost recipes already include a converter and
+a TensorBoard receiver by default.
+
+If you add a tracking receiver to the server yourself, configure a converter
+on each client target. This example forwards writer events from ``site-1``.
 
 .. code-block:: python
 
-   add_experiment_tracking(recipe, "mlflow")
-
-Remove these arguments from your job scripts. If you used ``client_side=True``
-with ``server_side=False`` to keep metrics at each site, remove the whole call
-instead. Removing only the arguments turns on streaming to the server.
-
-This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did not
-send metrics from in-process training scripts, and Flower jobs recorded nothing
-in MLflow. If those jobs already call this function, their metrics now reach the
-server.
-
-Without this function, metrics that training scripts log stay at the site. In 2.9, FedAvg-style
-recipes, external-process scripts, and Flower jobs sent metrics to the server
-even when nothing there recorded them. Logged metrics now leave a site only through a
-``ConvertToFedEvent`` client component, which this function adds. The
-histogram-based XGBoost recipes still include that component and a TensorBoard
-receiver by default.
-
-This covers metrics logged with a tracking writer, such as ``SummaryWriter``.
-Metrics that a script returns in ``FLModel.metrics`` are part of the training
-result and still go to the server, with or without experiment tracking.
-
-If you set ``{"events": ["analytix_log_stats"]}`` to make MLflow record Flower
-metrics in 2.9, remove ``events``. The default now works, and the old setting
-records nothing.
-
-If your job adds a tracking receiver to the server itself, add that component to
-each client target too. Otherwise the receiver gets no metrics:
-
-.. code-block:: python
+   from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 
    job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), "site-1", id="event_to_fed")
 
-``BaseFedJob`` automatically adds the converter when ``analytics_receiver``
-subscribes to client metrics, unless you supply your own ``convert_to_fed_event``.
-If you supply one, make sure it forwards ``analytix_log_stats`` with the default
-``fed.`` prefix.
+``BaseFedJob`` adds the converter when ``analytics_receiver`` subscribes to
+client metrics, unless you supply ``convert_to_fed_event``. Keep the default
+``fed.`` prefix. An empty ``fed_event_prefix`` keeps events local.
 
-``ConvertToFedEvent`` with an empty ``fed_event_prefix`` no longer sends events to
-the server, because an event without a prefix is a local event. Use the default
-``fed.`` prefix.
-
-Keeping metrics at the site by default applies to jobs you create or export with
-2.10. Jobs exported with 2.9 keep their configuration, so FedAvg-style jobs still
-include ``ConvertToFedEvent`` and Flower jobs still send metrics to the server.
-Export them again to get the new behavior.
-
-One kind of 2.9 export does change: a job that uses ``ClientAPIExecutor`` in
-``external_process`` or ``attach`` mode without ``ConvertToFedEvent`` no longer
-sends metrics. If it has a tracking receiver on the server, export it again with
-2.10 or add the component to ``config_fed_client.json``.
-
-To record metrics at each site instead, do not call this function. Export the
-job and add a receiver to each client configuration, as described in
-:ref:`streaming_metrics_to_clients`. This now works for external-process scripts
-too.
+Inspect existing exports before reusing them. A 2.9 FedAvg-style job can
+still contain a converter, and a 2.9 Flower job can still forward metrics.
+Re-export with 2.10 to pick up the new defaults. Conversely, a 2.9 export
+using ``ClientAPIExecutor`` in ``external_process`` or ``attach`` mode
+without a converter stops forwarding writer metrics. To keep server
+tracking, re-export with the helper or add the converter to
+``config_fed_client.json``.
 
 MLflow Tracking Backend by Study
 --------------------------------
@@ -284,6 +346,13 @@ global rank zero exchanges models with FLARE and how the training script
 synchronizes models and shutdown across ranks. Port any custom component setup
 or FL event handling that relied on relaying between the parent and workers.
 
+If your script uses a shared checkpoint file to synchronize replicas, you
+can replace that step with ``flare.broadcast_model()``. All ranks must
+call it in the same order. Only the source rank supplies the full state
+dictionary. Keep the shutdown signal in your training loop. See
+:ref:`PyTorch DDP weight synchronization <user_guide/data_scientist_guide/client_api_usage:pytorch ddp weight synchronization>`
+for supported models and backends.
+
 Update any code that uses the removed rank context keys or message protocol.
 
 - ``FLContextKey`` and ``ReservedKey`` lose ``RANK_NUMBER``, ``NUM_OF_PROCESSES``,
@@ -377,82 +446,325 @@ A job that sets ``task_check_period`` now gets that period. A job with a shorter
 period and ``wait_time_after_min_received=0``, such as XGBoost bagging, can now
 end a round sooner and include fewer results beyond ``min_clients``.
 
-Upgrading from 2.7.2 to 2.8.0
-=============================
-
-Python and Removed Legacy Surfaces
+Secure Server Kits and Site Policy
 ----------------------------------
 
-FLARE 2.8.0 targets Python 3.10 through 3.14. Python 3.9 is no longer listed as
-a supported development target.
+Secure jobs require a job-signing CA on the server. A 2.9 server kit without
+one cannot deploy jobs. Each server and client job process uses a short-lived
+certificate issued for that job. There is no fallback to a site certificate.
+Setting ``enable_job_ca: false`` alone prevents secure job deployment.
+Non-secure deployments are unaffected.
 
-The deprecated FLAdminAPI surface has been removed. Use the FLARE API, Recipe
-API, Client API, and ``nvflare`` CLI workflows for new automation.
+- With default provisioning, rerun ``nvflare provision`` in the existing
+  provisioning workspace to reuse the project CA and participant certificates.
+  Redeploy the server kit with ``job_ca.crt`` and ``job_ca.key``. Keep the
+  private key on the server. This change alone requires no client or admin
+  kit replacement.
+- Check the CA expiry and set ``job_cert_valid_days`` (default 30) for
+  the longest job you expect to run. Job certificates cannot outlive the
+  signing CA and do not renew during a run.
+- With distributed provisioning, repeat ``nvflare cert request``,
+  ``nvflare cert approve``, and ``nvflare package`` for the server, each with
+  ``--force``. Then redeploy the new server kit. If your deployment supplies its
+  own job CA, follow :ref:`external_job_ca`.
+- For secure Docker and Slurm jobs connecting over TCP, provision the
+  client's internal listener with ``scheme: stcp`` and ``conn_sec: mtls``.
+  See :ref:`per_job_certificates` for certificate validity and launcher
+  requirements.
 
-HA/Overseer code has also been removed from the 2.8 branch.
+Check the site's ``authorization.json`` for any commands that operators
+with the ``super`` role need. The configured policy now applies to that role,
+and an authorization error denies the command. Access derived from an
+organization ends when its last site leaves a study.
 
-Client API Subprocess Timeout Validation
-----------------------------------------
+Site Configuration and TLS
+--------------------------
 
-Subprocess-mode Client API jobs now validate two large-model safety settings at
-job initialization:
+Keep communication settings in ``local/comm_config.json`` or its
+``.default`` fallback. Nested files and job folders can no longer supply
+those settings. Relays read ``startup/rootCA.pem``. If startup reports a
+configuration merge conflict, correct the conflicting key in the named
+files. Earlier releases could silently drop settings from the later file.
+See :ref:`site configuration file locations <config_file_locations>`.
 
-- ``download_complete_timeout`` must not be ``None``. The subprocess must stay
-  alive after ``send_to_peer()`` ACKs so the server can finish downloading
-  tensors from the subprocess ``DownloadService``.
-- ``max_resends`` must not be ``None`` when using ``ClientAPILauncherExecutor``.
-  Unlimited resends can turn one delayed large-model transfer into an unbounded
-  series of replacement download transactions.
+Verify that each outbound TLS peer's certificate chains to the configured
+CA bundle. TCP and WebSocket clients no longer add system trust roots to
+that bundle. To enable ``tls_verify_hostname`` across drivers, first ensure
+certificates cover the names clients use, including service names and aliases.
+See :ref:`communication_security`.
 
-If your 2.7.x job explicitly set either value to ``None``, update it before
-running on 2.8.0. Recipe-based external-process jobs already serialize the
-default ``max_resends=3`` in executor args, so the following setting is only
-needed when overriding a previous explicit ``None`` or choosing a different
-retry budget:
+With gRPC and mutual TLS, the connecting side now checks that the common name
+(CN) in the listener's certificate matches the identity of the endpoint it
+claims to be, and rejects a mismatch. If you supply your own certificates, use
+the participant's configured identity as the CN and put hostnames in the
+subject alternative names (SANs).
 
-.. code-block:: python
+The HTTP driver now honors ``wss_proxy``, ``no_proxy``, and ``.netrc``, which it
+previously ignored. Before upgrading a site that uses this driver, check that
+these settings are correct for the FLARE server, or add the server to
+``no_proxy``.
 
-   recipe.add_client_config({
-       "download_complete_timeout": 1800,
-       "max_resends": 3,  # finite non-negative integer; 0 disables retries
-   })
+Process Jobs Now Apply ``local/study_runtime.yaml``
+---------------------------------------------------
 
-For large tensor or NumPy payloads, also keep the related streaming timeouts
-consistent. If you explicitly raise ``tensor_streaming_per_request_timeout`` or
-``np_streaming_per_request_timeout``, set ``PEER_READ_TIMEOUT`` and
-``download_complete_timeout`` to values at least as large as the configured
-streaming per-request timeout, and keep ``tensor_min_download_timeout`` or
-``np_min_download_timeout`` at least as large as the same value.
+Process jobs previously ignored ``local/study_runtime.yaml``. They now apply
+the selected study's ``env`` and ``secret_env`` before each launch. Study
+values override inherited settings, and a missing secret source fails the
+launch before the process starts. Container and mount settings are rejected in
+Process mode.
 
-.. code-block:: python
+Check the environment variables and secret sources on Process sites before
+upgrading.
 
-   recipe.add_client_config({
-       "tensor_streaming_per_request_timeout": 600,
-       "tensor_min_download_timeout": 600,
-       "PEER_READ_TIMEOUT": 600,
-       "download_complete_timeout": 1800,
-       "max_resends": 3,
-   })
+Aggregation and Zero-Step Results
+---------------------------------
 
-Late Retry Handling for Finished Download Refs
-----------------------------------------------
+Weighted aggregation checks exact parameter shapes before accumulation.
+Match each client's parameter shapes to the global model. Arrays such as
+``(2,)`` and ``(1,)`` can no longer be silently broadcast together.
+Disk-backed FedAvg also checks tensor dtypes across contributions.
 
-FLARE 2.8.0 makes finished ``DownloadService`` refs retry-safe for the same
-requester. If a client completed a large download but retries because the final
-EOF response was delayed, the server returns the same terminal status instead of
-``INVALID_REQUEST`` / ``no ref found``. This is an internal reliability fix and
-does not require job-code changes, but it is most effective when the subprocess
-timeouts above are configured consistently for very large models.
+In-memory FedAvg rejects an entire contribution for an incompatible parameter
+or metric shape, an invalid configured aggregation weight, or a nonfinite parameter, and continues
+with the remaining valid clients. If all contributions are rejected, the round
+fails before updating or saving the model. A nonfinite metric is dropped and
+the client's model is kept. Disk-backed FedAvg fails the round if it rejects
+any contribution with a nonzero weight.
 
-Upcoming Main-Branch Changes
-============================
+Use ``NUM_STEPS_CURRENT_ROUND=0`` to report that no local training took
+place. FedAvg and the classic ScatterAndGather weighted aggregator skip
+zero-step updates and keep the model unchanged for an all-zero-step round.
+Omitting the step count still gives it a default of one.
+
+If you use ``LazyAggregator``, allow enough time for queued contributions in
+``accept_timeout`` (default 600 seconds). Expiry raises ``TimeoutError`` and
+fails the job before aggregation. Discard the failed aggregator instance.
+
+FedStats Generators and Report Readers
+--------------------------------------
+
+- **JSON reports.** ``JsonStatsFileWriter`` now writes ``"Infinity"``,
+  ``"-Infinity"`` and ``"NaN"`` as strings to produce valid JSON. Finite
+  values and counts remain numbers. In Python, use ``float(value)`` on
+  numeric fields to accept either representation. Leave site names, feature
+  names and other labels unchanged. The built-in viewer reads both formats.
+- **Missing bounds.** DataFrame ``min_value()`` and ``max_value()`` return a
+  finite bound or ``None``. Check for ``None`` before doing arithmetic.
+  A missing bound is omitted from the report. A feature can have a positive
+  count and no histogram. If every site has only infinities for a feature,
+  configure a finite range to count them in the outer bins. Privacy filters
+  can still withhold results.
+- **Custom histograms.** Existing five-argument ``Statistics.histogram()``
+  methods still work if their bins match the requested grid. To avoid
+  differences caused by the sample dtype, add ``*, bin_edges=None`` after
+  the existing arguments. When supplied, use
+  ``np.histogram(values, bins=bin_edges)`` for each batch. The server
+  rejects incompatible bins. Keep the original range calculation for
+  direct calls without ``bin_edges``.
+- **Precision.** To reproduce counts, use the original bin edges. Reported
+  edges can be rounded. If rounding would collapse a bin, the report keeps
+  full precision for that feature. Set ``precision`` on ``FedStatsRecipe``
+  or ``StatsJob`` to control report rounding. See :ref:`federated_statistics`.
+
+Statistics Pool Names
+---------------------
+
+If your monitoring code registers a pool with ``@`` in its base name,
+``StatsPoolManager`` now raises ``ValueError``. Pass the scope separately,
+for example ``name="results", scope="HospitalA"``. FLARE appends the scope
+when the base name is already in use. Use the registered name for lookup
+and deletion. Scopes are case-sensitive, so ``results@HospitalA`` and
+``results@hospitala`` can identify different pools. Existing summaries
+still load. Use the exact name from ``list_pools`` with ``show_pool``.
+
+Wildcard Task Filters
+---------------------
+
+Job filters configured with a ``*`` pattern, such as ``tasks=["*"]``, now apply
+to the matching tasks. In 2.9 the pattern was accepted but never matched, so the
+filters did not run. Review jobs that use a pattern: their filters can now
+change or block task data and results. An exact task name takes precedence over
+a pattern. Otherwise only the first configured pattern that matches is used.
+See :ref:`filters`.
+
+Privacy Filters
+---------------
+
+- For ``StatisticsPrivacyFilter``, set ``result_cleanser_ids`` to a nonempty
+  list. Register and enable every required ``StatisticsPrivacyCleanser``.
+  An empty list or an unavailable or invalid cleanser blocks the client
+  result. See :ref:`federated_statistics`.
+- For ``ExcludeVars``, use a list of exact variable names, a nonempty valid
+  regular expression, or ``None`` to skip filtering. Invalid specifications
+  now fail during setup.
+- ``PercentilePrivacy`` blocks an update that contains integer or boolean
+  entries, such as BatchNorm counters, or nonfinite values. Put
+  ``ExcludeVars`` before it in the same scope of ``local/privacy.json`` to
+  remove those buffers, for example with
+  ``"exclude_vars": "(^|[.])num_batches_tracked$"``. It also clips scalar
+  floating-point weights and rejects invalid ``percentile`` and ``gamma``
+  values at construction.
+- Filters configured for ``WEIGHTS`` or ``WEIGHT_DIFF`` now also apply to
+  native ``FLModel`` parameters, which they previously skipped. The built-in
+  variable exclusion, percentile, SVT, and quantization filters support both
+  forms. A custom ``DXOFilter`` that does not support native parameters now
+  blocks the result. Derive it from ``ModelParameterFilter`` or
+  ``ModelFilter``, or keep exchanging legacy weight DXOs.
+
+Container Streaming Types
+-------------------------
+
+Container streams support only exact ``dict``, ``list``, ``set``, and
+``collections.OrderedDict`` values. Convert custom container subclasses to one
+of these types before sending or registration. See the
+:github_nvflare_link:`streaming guide <examples/advanced/streaming/README.md>`
+for the supported wire types.
+
+Job Archives
+------------
+
+FLARE rejects a job ZIP with duplicate destinations, paths
+that differ only by case or Unicode normalization, backslashes, or empty,
+``.``, or ``..`` path components. This also applies to jobs stored before the
+upgrade. Repack affected jobs with unique canonical paths and resubmit them.
+
+Audit Log File
+--------------
+
+FLARE writes audit events to ``audit.jsonl`` as JSON Lines with UTC timestamps.
+It no longer writes ``audit.log``. Update log collectors and scripts that read
+the old name or format. Existing files are left unchanged.
+
+Custom Download References
+--------------------------
+
+This applies to custom code that passes its own ``ref_id`` when it registers an
+object or file for download. ``ref_id`` is now only a diagnostic label. Send
+receivers the reference that ``ObjectDownloader.add_object()`` or ``add_file()``
+returns; the label alone no longer works for downloading. Use
+``download_ref_label()`` to recover the label for logs and progress tracking.
+
+Job IDs in Server Parent Components
+-----------------------------------
+
+Custom components that handle job lifecycle events in the server parent process
+should call ``nvflare.apis.utils.job_utils.get_event_job_id(fl_ctx)``. A new
+context in that process no longer carries over the ID of the last job it
+handled. Code that runs inside a job process can continue to use
+``fl_ctx.get_job_id()``.
+
+Recipe ``PocEnv`` Workspaces
+----------------------------
+
+- Create a new ``PocEnv`` for each deployment. Reusing one now raises
+  ``RuntimeError``.
+- Read the workspace path from ``env.poc_workspace``. Each deployment gets its
+  own folder, such as ``/tmp/nvflare/poc.recipe-<unique-id>``, instead of
+  sharing ``/tmp/nvflare/poc``. Update scripts that read results from the shared
+  path. To keep the folder after the run, call
+  ``run.get_result(clean_up=False)``.
+- Run ``nvflare poc stop`` before starting a ``PocEnv``. It no longer stops a
+  running ``nvflare poc`` deployment for you.
+
+See :ref:`recipe_execution_environments`.
+
+Docker GPU Reservation
+----------------------
+
+For GPU-managed Docker clients, 2.10 reserves specific devices through the
+client's GPU resource manager and passes those device IDs to Docker, so
+concurrent jobs no longer receive the same GPUs.
+
+Client kits prepared with 2.9 are passthrough and keep that behavior until you
+prepare them again. To turn on reservation, provision the client with its
+``num_of_gpus`` capacity and rerun ``nvflare deploy prepare``. Site and study
+GPU defaults for a managed client must use ``Count``, not ``DeviceIDs``.
+
+- Omitted job GPU counts inherit the site or study defaults at admission.
+  Explicit job counts, including zero and legacy process counts, override the
+  defaults.
+- A failed job start now cancels pending client reservations immediately.
+- Passthrough clients keep their previous behavior: job GPU counts and
+  site or study ``device_requests`` (including pinned ``DeviceIDs``) go
+  directly to Docker, with no FLARE reservation, and need no re-provisioning.
+  Server containers keep native Docker GPU requests.
+
+Review the default GPU counts on sites that use the GPU resource manager.
+
+Dashboard Changes
+-----------------
+
+- During registration, users can request ``member``, ``lead``, or
+  ``org_admin``. The project administrator approves the role and organization.
+  Only a project administrator can change an existing or approved assignment.
+- Omit ``props`` from client creation and PATCH requests. The Dashboard
+  rejects these requests with HTTP 400 if they include that field.
+- Server, site, and FLARE Console kits now use AES-256 encrypted ZIP files.
+  Open the archive with an AES-capable extractor such as 7-Zip and the
+  32-character PIN from the download dialog. Update scripts that use
+  Info-ZIP ``unzip`` or Python's ``zipfile``, which cannot extract these kits.
+- Scripts that download kits must send a PIN of 32 to 128 ASCII letters or
+  digits. Other values return HTTP 400.
+- Scripts that approve users must send the user's current role and organization
+  as ``reviewed_role`` and ``reviewed_organization``. Missing or outdated values
+  return HTTP 409.
+
+Dashboard Dependencies Are Optional
+-----------------------------------
+
+The base ``nvflare`` package no longer installs Flask or the other Dashboard
+web dependencies. Install ``nvflare[dashboard]`` where you run the Dashboard
+and ``nvflare[edge-http]`` on HTTP routing-proxy hosts. Docker
+builds follow the same split.
+
+Collab API (Technical Preview)
+------------------------------
+
+Published calls and group response callbacks normally run one at a time
+per receiving object. Use separate objects for independent work that needs
+to run in parallel. A handler waiting on a blocking call or advancing a
+live result stream can run a nested call or callback before it returns.
+Release locks that the nested handler needs before waiting. A timeout can
+leave work running on the receiver, so check the outcome before retrying
+an operation with side effects.
+See :ref:`collab_api`.
+
+Update paths from ``async_aggregation`` to ``response_callbacks`` and run
+``job.py``.
+
+Task-Scoped Execution (Opt-In)
+------------------------------
+
+Job lifetime remains the default. To opt in, select a supported recipe
+and confirm that the site runs a compatible worker launcher. A Slurm
+worker can use a Slurm, Process, or Docker coordinator. A Kubernetes worker
+requires a Kubernetes coordinator. Local simulation uses job lifetime.
+
+For one external Client API trainer per task, set
+``launch_external_process=True`` and ``launch_once=False`` on recipes that
+expose these options. This supports single-node ``torchrun``. A job-long
+external trainer and attach mode still require job lifetime.
+
+With PyTorch, unfiltered Client Job input hooks receive local tensor
+references with metadata and byte sizes. Workers receive memory-mapped
+tensors by default. Before enabling either offload option, check the
+:ref:`input requirements <task_worker_input_offload>` and
+:ref:`result callback requirements <task_result_callbacks>`. See
+:ref:`task_scoped_execution` for checkpointing and recovery by launcher.
+
+Internal Renames With Compatibility Aliases
+-------------------------------------------
+
+Client terminal reports now use job outcome names. ``REPORT_JOB_FAILURE``,
+``JobFailureMsgKey``, and ``process_job_failure`` remain as aliases.
+The wire value remains ``report_job_failure``.
 
 Job Clone Deprecation
 ---------------------
 
 The ``nvflare job clone`` command, the legacy interactive Admin CLI
 ``clone_job`` command, and the Python FLARE API ``clone_job()`` method are
-deprecated for NVFlare 2.10.0. They remain functional during the compatibility
+deprecated in 2.10. They remain functional during the compatibility
 period, but cloning copies the stored job artifact without running the
 client-side signing path. The clone therefore retains the original
 ``.__nvfl_sig.json`` signatures and embedded ``.__nvfl_submitter.crt``
@@ -520,6 +832,60 @@ Impact:
   ``nvflare poc config --pw <dir>``.
 - ``nvflare job submit`` looks only for ``meta.json`` and ``config_fed_*.json``.
 
+Tensor Streaming Removed
+------------------------
+
+Remove ``TensorServerStreamer`` and ``TensorClientStreamer``
+(``nvflare.app_opt.tensor_stream``) from job configurations and remove calls
+to ``Recipe.enable_tensor_streaming()``. These APIs and the ``tensor-stream``
+example have been removed. The tensor downloader and disk offload
+(``enable_tensor_disk_offload``) remain available.
+
+Flower Integration Requires Flower 1.43 or Later
+------------------------------------------------
+
+Flower 1.40 removed the gRPC adapter protocol buffers that the previous
+integration used. The integration now uses the Flower HTTP Fleet API and
+requires ``flwr>=1.43``. Upgrade Flower on the server and clients before
+running Flower jobs. ``FlowerRecipe`` usage is unchanged.
+
+FLARE API Abort of a Starting Job
+---------------------------------
+
+In 2.10, :meth:`Session.abort_job<nvflare.fuel.flare_api.api_spec.SessionSpec.abort_job>`
+retries for up to 30 seconds when the server replies that the job is still
+starting ("is starting; retry abort."). Previously this reply raised
+``InternalError`` immediately.
+
+Impact:
+
+- Callers no longer need their own retry loop around ``abort_job`` for a job
+  that was just submitted. This includes the Recipe ``Run.abort()``, the POC and
+  production environments, and the ``nvflare job abort`` command.
+- A call can now block for up to 30 seconds before raising if the job is still
+  starting, for example while another thread holds the same ``Run`` lock.
+- All other errors, including authorization failures, are raised immediately and
+  are not retried. Existing handlers for them continue to work unchanged.
+
+New in 2.10 (No Migration Required)
+-----------------------------------
+
+- Single sign-on for administrators through ``admin_cert_provider`` with the
+  built-in ``step_ca`` provider (optional; off unless configured). Static admin
+  startup kits are unchanged and can coexist with provider-backed kits.
+- Disk-backed FedAvg and FedProx aggregation (``enable_disk_aggregation``).
+- Checkpoint history and final-model evaluation are off by default. To
+  include the last aggregate in best-model selection, enable
+  ``evaluate_final_model`` only after clients can answer validation requests
+  with metrics alone. See :ref:`final model evaluation <user_guide/data_scientist_guide/recipe_api:final model evaluation>`.
+- Lightning step-sync clients that already handle validation requests can
+  leave ``auto_validate`` off. Keep manual validation for one fit per round.
+- Certificate-derived study memberships (optional; registry-based study
+  access is unchanged).
+
+Upgrading from 2.8 to 2.9
+=========================
+
 Legacy Client API Stack Removal
 -------------------------------
 
@@ -537,11 +903,99 @@ listener bound to loopback. For custom model representation logic,
 transform parameters explicitly around ``flare.receive()`` and
 ``flare.send()`` or use helpers in :mod:`nvflare.client.converter_utils`.
 
+POC Start Defaults and Repeatable Selection
+-------------------------------------------
+
+The documented default behavior of ``nvflare poc start`` is clarified to
+reflect the actual runtime behavior: the default start set is the server plus client services, not every
+participant directory under the workspace.
+
+Impact:
+
+- Running ``nvflare poc start`` with no explicit ``-p`` / ``--service`` starts
+  the server and clients.
+- Admin consoles are not started unless explicitly selected.
+- ``-p`` / ``--service`` and ``-ex`` / ``--exclude`` can be repeated for
+  ``poc start`` and ``poc stop``. Earlier versions silently kept only the last
+  value when an option was repeated.
+- ``poc stop -ex <participant>`` now leaves each excluded participant running;
+  earlier versions ignored exclusions on the default coordinated shutdown path.
+
+The default-start behavior is a documentation/help clarification. Preserving
+repeated participant options is new CLI behavior in 2.9.
+
+Upgrading from 2.7.2 to 2.8.0
+=============================
+
+Python and Removed Legacy Surfaces
+----------------------------------
+
+FLARE 2.8.0 targets Python 3.10 through 3.14. Python 3.9 is no longer listed as
+a supported development target.
+
+The deprecated FLAdminAPI surface has been removed. Use the FLARE API, Recipe
+API, Client API, and ``nvflare`` CLI workflows for new automation.
+
+HA/Overseer code has also been removed from the 2.8 branch.
+
+Client API Subprocess Timeout Validation
+----------------------------------------
+
+Subprocess-mode Client API jobs now validate two large-model safety settings at
+job initialization:
+
+- ``download_complete_timeout`` must not be ``None``. The subprocess must stay
+  alive after ``send_to_peer()`` ACKs so the server can finish downloading
+  tensors from the subprocess ``DownloadService``.
+- ``max_resends`` must not be ``None`` when using ``ClientAPILauncherExecutor``.
+  Unlimited resends can turn one delayed large-model transfer into an unbounded
+  series of replacement download transactions.
+
+If your 2.7.x job explicitly set either value to ``None``, update it before
+running on 2.8.0. Recipe-based external-process jobs already serialize the
+default ``max_resends=3`` in executor args, so the following setting is only
+needed when overriding a previous explicit ``None`` or choosing a different
+retry budget:
+
+.. code-block:: python
+
+   recipe.add_client_config({
+       "download_complete_timeout": 1800,
+       "max_resends": 3,  # finite non-negative integer; 0 disables retries
+   })
+
+For large tensor or NumPy payloads, also keep the related streaming timeouts
+consistent. If you explicitly raise ``tensor_streaming_per_request_timeout`` or
+``np_streaming_per_request_timeout``, set ``PEER_READ_TIMEOUT`` and
+``download_complete_timeout`` to values at least as large as the configured
+streaming per-request timeout, and keep ``tensor_min_download_timeout`` or
+``np_min_download_timeout`` at least as large as the same value.
+
+.. code-block:: python
+
+   recipe.add_client_config({
+       "tensor_streaming_per_request_timeout": 600,
+       "tensor_min_download_timeout": 600,
+       "PEER_READ_TIMEOUT": 600,
+       "download_complete_timeout": 1800,
+       "max_resends": 3,
+   })
+
+Late Retry Handling for Finished Download Refs
+----------------------------------------------
+
+FLARE 2.8.0 makes finished ``DownloadService`` refs retry-safe for the same
+requester. If a client completed a large download but retries because the final
+EOF response was delayed, the server returns the same terminal status instead of
+``INVALID_REQUEST`` / ``no ref found``. This is an internal reliability fix and
+does not require job-code changes, but it is most effective when the subprocess
+timeouts above are configured consistently for very large models.
+
 FLARE API Compatibility Note
 ----------------------------
 
-On the current ``main`` branch, :class:`NoConnection<nvflare.fuel.flare_api.api_spec.NoConnection>`
-now subclasses Python's built-in ``ConnectionError`` instead of directly subclassing
+In 2.8.0, :class:`NoConnection<nvflare.fuel.flare_api.api_spec.NoConnection>`
+subclasses Python's built-in ``ConnectionError`` instead of directly subclassing
 ``Exception``.
 
 Impact:
@@ -552,48 +1006,14 @@ Impact:
 
 If your application distinguishes FLARE connection failures from broader OS or
 network exceptions, review any broad ``except ConnectionError:`` handlers before
-upgrading to the next release built from ``main``.
-
-FLARE API Lifecycle Restriction
--------------------------------
-
-On the current ``main`` branch, :meth:`Session.shutdown<nvflare.fuel.flare_api.api_spec.SessionSpec.shutdown>`
-and :meth:`Session.restart<nvflare.fuel.flare_api.api_spec.SessionSpec.restart>`
-are now restricted to ``TargetType.SERVER`` only.
-
-Impact:
-
-- Existing callers that pass ``TargetType.ALL`` or ``TargetType.CLIENT`` will now fail.
-- Server-scoped lifecycle control continues to work unchanged.
-- :meth:`Session.shutdown_system<nvflare.fuel.flare_api.api_spec.SessionSpec.shutdown_system>`
-  is unchanged and still supports whole-system shutdown.
-
-For whole local PoC lifecycle control, use the PoC start/stop flow instead of
-the general system admin API.
-
-FLARE API Abort of a Starting Job
----------------------------------
-
-On the current ``main`` branch, :meth:`Session.abort_job<nvflare.fuel.flare_api.api_spec.SessionSpec.abort_job>`
-retries for up to 30 seconds when the server replies that the job is still
-starting ("is starting; retry abort."). Previously this reply raised
-``InternalError`` immediately.
-
-Impact:
-
-- Callers no longer need their own retry loop around ``abort_job`` for a job
-  that was just submitted. This includes the Recipe ``Run.abort()``, the POC and
-  production environments, and the ``nvflare job abort`` command.
-- A call can now block for up to 30 seconds before raising if the job is still
-  starting, for example while another thread holds the same ``Run`` lock.
-- All other errors, including authorization failures, are raised immediately and
-  are not retried. Existing handlers for them continue to work unchanged.
+upgrading.
 
 CLI Startup Kit Resolution Change
 ---------------------------------
 
-On the current ``main`` branch, server-connected CLI commands use a shared
-active startup kit registry in ``~/.nvflare/config.json``.
+In 2.8.0, server-connected CLI commands use a shared
+active startup kit registry in ``~/.nvflare/config.conf``. FLARE 2.10 moves it to
+``~/.nvflare/config.json``.
 
 Impact:
 
@@ -613,7 +1033,7 @@ review them before upgrading because they override the active registry entry.
 CLI Config Flag Compatibility
 -----------------------------
 
-On the current ``main`` branch, ``nvflare config`` keeps the 2.7.x POC
+In 2.8.0, ``nvflare config`` keeps the 2.7.x POC
 workspace flag names.
 
 Impact:
@@ -649,7 +1069,7 @@ This is operational disablement, not certificate revocation.
 Study Name Validation Relaxation
 --------------------------------
 
-On the current ``main`` branch, study names now allow underscores in internal
+In 2.8.0, study names allow underscores in internal
 positions, so names such as ``my_study`` are valid.
 
 Impact:
@@ -663,8 +1083,8 @@ update those checks to match the new rule before upgrading.
 Site Log Configuration Restriction
 ----------------------------------
 
-On the current ``main`` branch, :meth:`Session.configure_site_log<nvflare.fuel.flare_api.api_spec.SessionSpec.configure_site_log>`
-and the corresponding ``nvflare system log-config`` path now accept only simple
+In 2.8.0, :meth:`Session.configure_site_log<nvflare.fuel.flare_api.api_spec.SessionSpec.configure_site_log>`
+and the corresponding ``nvflare system log-config`` path accept only simple
 log levels and built-in log modes.
 
 Impact:
@@ -676,30 +1096,7 @@ Impact:
 
 If you previously used advanced JSON/file-based configs with
 ``configure_site_log``, switch to the supported level/mode values before
-upgrading to the next release built from ``main``.
-For dict-based or file-path logging, use ``configure_job_log`` on a running job instead.
-
-POC Start Defaults and Repeatable Selection
--------------------------------------------
-
-On the current ``main`` branch, the documented default behavior of
-``nvflare poc start`` is clarified to reflect the actual runtime behavior:
-the default start set is the server plus client services, not every
-participant directory under the workspace.
-
-Impact:
-
-- Running ``nvflare poc start`` with no explicit ``-p`` / ``--service`` starts
-  the server and clients.
-- Admin consoles are not started unless explicitly selected.
-- ``-p`` / ``--service`` and ``-ex`` / ``--exclude`` can be repeated for
-  ``poc start`` and ``poc stop``. Earlier versions silently kept only the last
-  value when an option was repeated.
-- ``poc stop -ex <participant>`` now leaves each excluded participant running;
-  earlier versions ignored exclusions on the default coordinated shutdown path.
-
-The default-start behavior is a documentation/help clarification. Preserving
-repeated participant options is new CLI behavior on ``main``.
+upgrading. For dict-based or file-path logging, use ``configure_job_log`` on a running job instead.
 
 Upgrading from 2.7.0/2.7.1 to 2.7.2
 ======================================
