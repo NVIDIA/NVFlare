@@ -506,6 +506,8 @@ class Cell(StreamCell):
         num_receivers=1,
         receiver_ids=None,
         fobs_ctx_props: dict = None,
+        *,
+        reply_fobs_ctx_props: dict = None,
     ):
         """Stream one request to the target
 
@@ -520,6 +522,8 @@ class Cell(StreamCell):
             abort_signal: signal to abort the message
             fobs_ctx_props: optional call-scoped FOBS context properties used only
                 while serializing this request
+            reply_fobs_ctx_props: optional FOBS context properties used only when
+                decoding the reply matched to this request
 
         Returns: reply data
 
@@ -532,7 +536,16 @@ class Cell(StreamCell):
             fobs_ctx_props=fobs_ctx_props,
         )
         return self._send_one_request(
-            channel, target, topic, request, timeout, secure, optional, abort_signal, progress_wait_cb
+            channel,
+            target,
+            topic,
+            request,
+            timeout,
+            secure,
+            optional,
+            abort_signal,
+            progress_wait_cb,
+            reply_fobs_ctx_props=reply_fobs_ctx_props,
         )
 
     def _send_one_request(
@@ -546,6 +559,8 @@ class Cell(StreamCell):
         optional=False,
         abort_signal=None,
         progress_wait_cb=None,
+        *,
+        reply_fobs_ctx_props: dict = None,
     ):
         req_id = str(uuid.uuid4())
         request.add_headers({StreamHeaderKey.STREAM_REQ_ID: req_id})
@@ -653,6 +668,7 @@ class Cell(StreamCell):
                 encoding_key=StreamHeaderKey.PAYLOAD_ENCODING,
                 fobs_ctx=self.get_fobs_context(
                     props={
+                        **(reply_fobs_ctx_props or {}),
                         FOBSContextKey.ABORT_SIGNAL: abort_signal,
                         FOBSContextKey.PASS_THROUGH: pt,
                     }

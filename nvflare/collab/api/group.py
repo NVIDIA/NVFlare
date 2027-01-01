@@ -135,6 +135,8 @@ class Group:
                         p = self._get_work_proxy(p, func_name)
                         func_proxy, func_itf, call_args, call_kwargs = p.adjust_func_args(func_name, args, kwargs)
                         check_call_args(func_name, func_itf, call_args, call_kwargs)
+                        if self._call_opt.enable_tensor_disk_offload:
+                            func_proxy.backend.check_reply_offload_supported()
                         call_kwargs = copy.copy(call_kwargs)
                         call_ctx = self._app.new_context(
                             func_proxy.caller_name, func_proxy.name, target_group=self, set_call_ctx=False

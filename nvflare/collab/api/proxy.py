@@ -32,6 +32,8 @@ class _ProxyCall:
         optional: bool = False,
         secure: bool = False,
         target: str = None,
+        *,
+        enable_tensor_disk_offload: bool = False,
     ):
         self.proxy = proxy
         self.call_opt = CallOption(
@@ -41,6 +43,7 @@ class _ProxyCall:
             optional=optional,
             secure=secure,
             target=target,
+            enable_tensor_disk_offload=enable_tensor_disk_offload,
         )
 
     def __getattr__(self, func_name):
@@ -80,6 +83,8 @@ class Proxy:
         optional: bool = False,
         secure: bool = False,
         target: str = None,
+        *,
+        enable_tensor_disk_offload: bool = False,
     ):
         """Set options for the next published call to this target.
 
@@ -94,6 +99,7 @@ class Proxy:
             optional: Whether to log a call failure and return None.
             secure: Whether to use point-to-point secure messaging.
             target: Name of the Collab object to call at the site.
+            enable_tensor_disk_offload: receive supported streamed reply tensors on local disk.
 
         Returns:
             A callable proxy with the given options.
@@ -105,6 +111,7 @@ class Proxy:
             optional=optional,
             secure=secure,
             target=target,
+            enable_tensor_disk_offload=enable_tensor_disk_offload,
         )
 
     @property
@@ -246,6 +253,10 @@ class Proxy:
             if call_error is ex:
                 raise
             raise call_error from ex
+        finally:
+            # Raised errors reference this frame through their traceback.
+            # Drop local aliases so a caught error cannot keep the caller alive.
+            result = call_error = None
 
     def __getattr__(self, func_name):
         """

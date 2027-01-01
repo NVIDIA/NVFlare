@@ -20,17 +20,21 @@ not in TensorDownloadable itself. These tests verify the Downloadable's basic be
 
 import os
 import threading
+from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import psutil
 import pytest
 import torch
 from safetensors.torch import load as load_tensors
-from safetensors.torch import save_file
+from safetensors.torch import save, save_file
 
 import nvflare.app_opt.pt.tensor_downloader as tensor_downloader
+from nvflare.app_common.utils.tensor_disk_offload_context import create_scoped_tensor_disk_offload
+from nvflare.app_opt.pt import lazy_tensor_dict
 from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
-from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
+from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable, download_tensors_to_disk
 from nvflare.fuel.f3.streaming.download_service import ProduceRC
 from tests.pt_tensor_test_utils import TENSOR_LAYOUTS, make_tensor_for_layout
 from tests.timing_utils import WAIT_TIMEOUT, ThreadGroup
@@ -310,3 +314,149 @@ class TestTensorDownloadableBasic:
         ref = safetensors_refs(str(tmp_path / "model.safetensors"))["w"]
         with pytest.raises(ValueError, match="tensor streaming"):
             TensorDecomposer().native_decompose(ref)
+
+
+@pytest.fixture
+def scoped_reply_source(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+
+    def make_source(count):
+        context = create_scoped_tensor_disk_offload(None, "test", server=False)
+
+        def receive(*, consumer, **kwargs):
+            for index in range(count):
+                chunk = save({f"weight_{index}": torch.tensor(index)})
+                consumer.result = consumer.consume_items([chunk], consumer.result)
+
+        monkeypatch.setattr(tensor_downloader, "download_object", receive)
+        error, batch = download_tensors_to_disk(
+            "producer",
+            "reply",
+            0.1,
+            SimpleNamespace(get_fobs_context=lambda: {}),
+            root_dir=context.root_dir,
+            offload_context=context,
+        )
+        assert error is None
+        source = TensorDownloadable({key: batch.make_lazy_ref(key) for key in batch.keys()}, max_chunk_size=1024)
+        files = [Path(ref.file_path) for ref in source.base_obj.values()]
+        assert len(set(files)) == count
+        return source, files
+
+    return make_source
+
+
+def test_scoped_reply_forwarding_bounds_open_readers(scoped_reply_source, monkeypatch):
+    count = 48
+    source, files = scoped_reply_source(count)
+    real_open = lazy_tensor_dict.safe_open
+    opened = set()
+    peak = 0
+
+    class TrackedReader:
+        def __init__(self, path, **kwargs):
+            nonlocal peak
+            if len(opened) >= 4:
+                raise OSError("test reader budget exhausted")
+            self.reader = real_open(path, **kwargs)
+            opened.add(id(self))
+            peak = max(peak, len(opened))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            if id(self) in opened:
+                opened.remove(id(self))
+                self.reader.__exit__(*args)
+
+        def __del__(self):
+            self.__exit__(None, None, None)
+
+        def __getattr__(self, name):
+            return getattr(self.reader, name)
+
+    monkeypatch.setattr(tensor_downloader, "safe_open", TrackedReader)
+    monkeypatch.setattr(lazy_tensor_dict, "safe_open", TrackedReader)
+    try:
+        for index in range(count):
+            assert load_tensors(source.produce_item(index))[f"weight_{index}"].item() == index
+        assert peak == 1
+        assert not opened
+        assert all(path.exists() for path in files)
+    finally:
+        source.release()
+    assert not opened
+    assert all(not path.exists() for path in files)
+
+
+def test_scoped_reply_files_survive_release_during_concurrent_reads(scoped_reply_source, monkeypatch):
+    source, files = scoped_reply_source(2)
+    real_open = lazy_tensor_dict.safe_open
+    started = {f"weight_{index}": threading.Event() for index in range(2)}
+    finish = threading.Event()
+    results = {}
+
+    @contextmanager
+    def gated_open(*args, **kwargs):
+        with real_open(*args, **kwargs) as reader:
+
+            def read(key):
+                started[key].set()
+                finish.wait()
+                return reader.get_tensor(key)
+
+            yield SimpleNamespace(metadata=reader.metadata, get_tensor=read)
+
+    def produce(index):
+        results[index] = load_tensors(source.produce_item(index))[f"weight_{index}"].item()
+
+    monkeypatch.setattr(lazy_tensor_dict, "safe_open", gated_open)
+    try:
+        with ThreadGroup(finish) as threads:
+            for index in range(2):
+                threads.start(produce, index)
+            assert all(event.wait(WAIT_TIMEOUT) for event in started.values())
+            source.release()
+            assert all(path.is_file() for path in files)
+    finally:
+        source.release()
+    assert results == {0: 0, 1: 1}
+    assert all(not path.exists() for path in files)
+
+
+def test_scoped_reply_rejects_replacement_during_open(scoped_reply_source, monkeypatch, tmp_path):
+    source, (path,) = scoped_reply_source(1)
+    real_open = lazy_tensor_dict.safe_open
+    replacement = tmp_path / "replacement.safetensors"
+    save_file({"weight_0": torch.tensor(-1)}, replacement)
+
+    @contextmanager
+    def replace_during_open(*args, **kwargs):
+        with real_open(*args, **kwargs) as reader:
+            os.replace(replacement, path)
+            yield reader
+
+    monkeypatch.setattr(lazy_tensor_dict, "safe_open", replace_during_open)
+    try:
+        with pytest.raises(RuntimeError, match="model was replaced"):
+            source.produce_item(0)
+    finally:
+        source.release()
+    assert not path.exists()
+
+
+def test_scoped_reply_rejects_file_replaced_between_forwarded_reads(scoped_reply_source, tmp_path):
+    source, (path,) = scoped_reply_source(1)
+    replacement = tmp_path / "replacement.safetensors"
+    save_file({"weight_0": torch.tensor(77)}, replacement)
+    try:
+        rc, items, _ = source.produce({}, "receiver")
+        assert rc == ProduceRC.OK
+        assert load_tensors(items[0])["weight_0"].item() == 0
+        os.replace(replacement, path)
+        with pytest.raises(RuntimeError, match="model was replaced"):
+            source.produce({}, "receiver")
+    finally:
+        source.release()
+    assert not path.exists()

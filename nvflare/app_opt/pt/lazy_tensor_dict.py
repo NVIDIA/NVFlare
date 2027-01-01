@@ -161,8 +161,9 @@ class _TempDirRef:
     The directory is deleted only when ALL holders are garbage collected.
     """
 
-    def __init__(self, temp_dir: str):
+    def __init__(self, temp_dir: str, root_owner=None):
         self.path = temp_dir
+        self.root_owner = root_owner
         self._deleted = False
 
     def cleanup(self):
@@ -207,17 +208,26 @@ class _LazyRef:
         self._model_id = model_id
         self._open_path = open_path
         self.verified_fingerprint = verified_fingerprint
+        # Keep the received file identity across reads without pinning a reader.
+        self._file_identity = os.stat(file_path) if self._has_scoped_storage else None
+
+    def _check_file_identity(self, path):
+        if self._file_identity is not None and not os.path.samestat(os.stat(path), self._file_identity):
+            raise RuntimeError("disk-backed model was replaced before tensor read")
 
     @contextmanager
     def open(self, file_path=None, *, backend="mmap"):
         """Open the backing file or a pinned hard link, rejecting a replaced model."""
         path = self.file_path if file_path is None else file_path
-        with self._open_path(path) as opened_path, safe_open(opened_path, framework="pt", backend=backend) as f:
-            if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
-                raise RuntimeError("disk-backed model was replaced before tensor read")
-            if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
-                raise ValueError("verified task tensor has unexpected keys")
-            yield f
+        with self._open_path(path) as opened_path:
+            self._check_file_identity(opened_path)
+            with safe_open(opened_path, framework="pt", backend=backend) as f:
+                self._check_file_identity(opened_path)
+                if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
+                    raise RuntimeError("disk-backed model was replaced before tensor read")
+                if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
+                    raise ValueError("verified task tensor has unexpected keys")
+                yield f
 
     def materialize(self):
         """Load one tensor, rejecting replacement of a fixed checkpoint slot."""
@@ -238,9 +248,16 @@ class _LazyRef:
     def nbytes(self) -> int:
         return self.get_metadata().nbytes
 
+    @property
+    def _has_scoped_storage(self) -> bool:
+        return self._temp_ref is not None and self._temp_ref.root_owner is not None
+
+    def is_owned_by(self, root_owner) -> bool:
+        return self._temp_ref is not None and self._temp_ref.root_owner is root_owner
+
     def release(self) -> None:
-        """Delete the owned temp directory behind this ref now; refs into user checkpoints are left alone."""
-        if self._temp_ref is not None:
+        """Delete unscoped temporary storage. Shared reply storage follows its readers."""
+        if self._temp_ref is not None and not self._has_scoped_storage:
             self._temp_ref.cleanup()
 
     def __repr__(self):
@@ -269,9 +286,11 @@ class LazyTensorDict:
         key_to_file: dict[str, tuple[str, str]],
         temp_dir: str,
         metadata: Optional[dict[str, TensorMetadata]] = None,
+        *,
+        root_owner=None,
     ):
         self._key_to_file = key_to_file
-        self._temp_ref = _TempDirRef(temp_dir)
+        self._temp_ref = _TempDirRef(temp_dir, root_owner)
         self._metadata = metadata or {}
 
     def __getitem__(self, key):

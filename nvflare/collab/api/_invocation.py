@@ -21,16 +21,6 @@ from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.security.logging import secure_format_traceback
 
 
-class _SingleTargetCallContext(GroupCallContext):
-    """Group call context that leaves direct-call result filtering to Proxy."""
-
-    def set_result(self, result):
-        if isinstance(result, Exception):
-            self.set_exception(result)
-        else:
-            self.waiter.set_result(self.target_name, result)
-
-
 class _InvocationDispatcher(ABC):
     """Internal strategy for dispatching calls to a logical Collab target."""
 
@@ -54,8 +44,10 @@ class _InvocationDispatcher(ABC):
 
         Returns: the result from the single target, or None when no result is expected.
         """
+        if call_opt.enable_tensor_disk_offload:
+            self.check_reply_offload_supported()
         waiter = ResultWaiter([target_name], abort_signal=self.abort_signal)
-        gcc = _SingleTargetCallContext(
+        gcc = GroupCallContext(
             app=context.app,
             target_name=target_name,
             call_opt=call_opt,
@@ -72,9 +64,14 @@ class _InvocationDispatcher(ABC):
 
         waiter.wait_for_responses(self.abort_signal)
         if waiter.results.failures:
-            return next(iter(waiter.results.failures.values()))
+            # Transfer the single failure out of this private waiter. An eager
+            # error's traceback can reference the worker that owns the waiter.
+            return waiter.results.failures.popitem()[1]
         _, result = next(iter(waiter.results))
         return result
+
+    def check_reply_offload_supported(self):
+        raise ValueError("enable_tensor_disk_offload requires a remote streaming Cell")
 
     @abstractmethod
     def call_target_in_group(self, gcc: GroupCallContext, func_name: str, *args, **kwargs):

@@ -94,8 +94,9 @@ class TensorDownloadable(CacheableObject):
         if isinstance(tensor, _TensorFileRef):
             return tensor.serialize(key)
         if isinstance(tensor, _LazyRef):
-            if tensor.verified_fingerprint is not None:
-                # Use the opener bound to the verified task artifact.
+            if tensor._has_scoped_storage or tensor.verified_fingerprint is not None:
+                # A reply can have a file per tensor. Close each reader when
+                # the item is read, and use the pinned opener for task artifacts.
                 with tensor.open(backend="pread") as reader:
                     tensor = reader.get_tensor(tensor.key)
             else:
@@ -405,4 +406,9 @@ def download_tensors_to_disk(
         return consumer.error, None
 
     key_to_file = consumer.result if consumer.result is not None else {}
-    return None, LazyTensorDict(key_to_file=key_to_file, temp_dir=temp_dir, metadata=consumer.metadata)
+    # Once the decode succeeds, each reader (including outgoing transfers)
+    # shares the batch's ownership of the receive root.
+    root_owner = offload_context if offload_context and offload_context.scoped_root_cleanup else None
+    return None, LazyTensorDict(
+        key_to_file=key_to_file, temp_dir=temp_dir, metadata=consumer.metadata, root_owner=root_owner
+    )

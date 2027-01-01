@@ -16,11 +16,14 @@ import hashlib
 import os
 import shutil
 import tempfile
+import weakref
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Optional
 
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.fobs import FOBSContextKey
+from nvflare.private.defs import RequestHeader
 
 _ENABLE_TENSOR_DISK_OFFLOAD = FOBSContextKey.TENSOR_DISK_OFFLOAD
 _TENSOR_DISK_OFFLOAD_ROOT_DIR = "tensor_disk_offload_root_dir"
@@ -36,6 +39,14 @@ class TensorDiskOffloadContext:
     previous_context: Optional["TensorDiskOffloadContext"] = None
     lock: Any = field(default_factory=Lock, repr=False)
     closed: bool = False
+    scoped_root_cleanup: Optional[weakref.finalize] = field(default=None, repr=False)
+
+    def get_fobs_props(self) -> dict:
+        return {
+            _ENABLE_TENSOR_DISK_OFFLOAD: True,
+            _TENSOR_DISK_OFFLOAD_ROOT_DIR: self.root_dir,
+            _TENSOR_DISK_OFFLOAD_CONTEXT: self,
+        }
 
 
 def _get_cell(engine):
@@ -56,9 +67,28 @@ def server_root_dir_prefix(workspace_root: str, job_id: str) -> str:
     return f"nvflare_tensor_offload_server_{owner}_{job_id}+"
 
 
+def client_root_dir_prefix(workspace_root: str, job_id: str, launch_id: str) -> str:
+    """Keep each client launch distinct, including replacements for the same job."""
+    owner = f"{os.path.realpath(workspace_root)}\0{job_id}\0{launch_id}"
+    return f"nvflare_tensor_offload_collab_{hashlib.sha256(owner.encode()).hexdigest()[:32]}+"
+
+
 def _workspace_root(engine) -> str:
     get_workspace = getattr(engine, "get_workspace", None)
     return get_workspace().get_root_dir() if get_workspace else ""
+
+
+def create_scoped_tensor_disk_offload(engine, job_id: str, *, server: bool) -> TensorDiskOffloadContext:
+    """Create a private receive root kept alive by its successful downloads."""
+    workspace = _workspace_root(engine)
+    if server:
+        prefix = server_root_dir_prefix(workspace, job_id)
+    else:
+        prefix = client_root_dir_prefix(workspace, job_id, ConfigService.get_str_var(RequestHeader.CJ_LAUNCH_ID))
+    root_dir = tempfile.mkdtemp(prefix=prefix)
+    context = TensorDiskOffloadContext(root_dir=root_dir)
+    context.scoped_root_cleanup = weakref.finalize(context, shutil.rmtree, root_dir, ignore_errors=True)
+    return context
 
 
 def setup_tensor_disk_offload(
@@ -94,13 +124,7 @@ def setup_tensor_disk_offload(
         previous_context=fobs_ctx.get(_TENSOR_DISK_OFFLOAD_CONTEXT),
     )
     try:
-        cell.update_fobs_context(
-            {
-                _ENABLE_TENSOR_DISK_OFFLOAD: True,
-                _TENSOR_DISK_OFFLOAD_ROOT_DIR: offload_dir,
-                _TENSOR_DISK_OFFLOAD_CONTEXT: context,
-            }
-        )
+        cell.update_fobs_context(context.get_fobs_props())
     except Exception:
         shutil.rmtree(offload_dir, ignore_errors=True)
         raise
@@ -138,5 +162,7 @@ def cleanup_tensor_disk_offload(engine, context: TensorDiskOffloadContext) -> No
                     }
                 )
     finally:
-        if context.root_dir:
+        if context.scoped_root_cleanup:
+            context.scoped_root_cleanup()
+        elif context.root_dir:
             shutil.rmtree(context.root_dir, ignore_errors=True)

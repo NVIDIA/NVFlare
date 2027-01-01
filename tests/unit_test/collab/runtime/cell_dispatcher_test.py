@@ -157,6 +157,8 @@ def test_remote_error_preserves_type_and_traceback():
                 target_name="site-1.trainer",
                 call_opt=CallOption(),
                 func_name="train",
+                args=(),
+                kwargs={},
             )
     finally:
         set_call_context(None)

@@ -247,6 +247,9 @@ example ``collab.clients(blocking=False, timeout=30).train(weights)``:
 * ``target`` -- name of a specific collab object at the remote site to
   call, for a site that registers more than one (via
   ``server_objects``/``client_objects`` on ``CollabRecipe``).
+* ``enable_tensor_disk_offload`` (keyword-only, default ``False``) --
+  receive supported streamed PyTorch reply tensors in local temporary
+  files. Set it on an individual proxy or a group before calling the method.
 * ``parallel`` (group calls only, default unlimited) -- caps how many
   calls may be in flight for that group call at once.
 * ``process_resp_cb`` (group calls only) -- a callback invoked as each
@@ -262,7 +265,15 @@ not raise for a per-site call failure: it returns the successful results and
 records each failure in the result collection's ``failures`` dict (site name
 to ``CollabCallError``). Callers must inspect ``failures`` and enforce their
 required successful-response quorum before aggregating; ``aggregate`` above
-shows the minimum quorum guard.
+shows the minimum quorum guard. A local job abort raises ``RunAborted`` while
+waiting for a reply, including optional direct calls and live group results.
+
+Eager response callbacks preserve the original exception in ``error.cause``.
+Offloaded reply failures, including callback failures, preserve common local
+cause types such as ``TimeoutError`` in a fresh exception with the original
+message. Custom local errors on offloaded calls preserve their message and
+``cause_type``. Remote errors retain the reported type and traceback text.
+
 For a nonblocking group call, outcomes continue to populate the live stream
 and its ``failures`` dict in the background. Iterate the stream to exhaustion
 before inspecting the complete failure set or making a final aggregation
@@ -319,6 +330,61 @@ same-object call inline may only observe the timeout once the method
 returns. Fire-and-forget calls have no receiver queue deadline. Make
 operations safe to repeat or check their outcome before retrying a
 timed-out call.
+
+Receive Tensor Replies on Disk
+------------------------------
+
+Set the option when the calling process would otherwise hold several
+clients' tensor replies in memory. The published trainer can keep its
+existing signature and return ordinary Python values. Request arguments
+such as ``weights`` are still delivered eagerly.
+
+.. code-block:: python
+
+   replies = collab.clients(enable_tensor_disk_offload=True).train(weights)
+   if replies.failures:
+       raise next(iter(replies.failures.values()))
+   for site, reply in replies:
+       ref = reply["weights"]["layer.weight"]
+       shape = ref.get_metadata().shape
+       weight = ref.materialize()
+       print(site, shape, weight.dtype)
+
+The caller owns the downloaded files. A client can also pull from the server
+with ``collab.server(enable_tensor_disk_offload=True).get_weights()`` or
+call a reachable peer through ``collab.other_clients``. Select named objects
+with ``target=`` as usual. The option requires a remote streamed reply and
+``expect_result=True``. A group that contains the caller's own Cell is
+rejected before dispatch. On a client, use ``collab.other_clients`` to
+select remote peers.
+
+A successful reply must contain at least one streamed PyTorch tensor.
+Supported containers are dictionaries and ordered dictionaries with string
+keys, lists, and tuples. Booleans, integers, floats, strings, and ``None``
+can accompany the tensors. Replies containing eager tensors, NumPy arrays,
+or custom objects fail through the usual call-error handling. Use a caller
+version that provides the option. Older group proxies can accept that
+keyword as callback data. With this option available,
+``enable_tensor_disk_offload`` is reserved and other callback keyword
+arguments are forwarded as usual.
+
+Blocking group snapshots can be iterated more than once. A nonblocking group
+still delivers each successful result once. The files are ready before a
+response callback runs. All references backed by the same download share its
+storage, including references kept by a callback. Drop consumed results and
+references when you finish using them. NVFlare removes temporary files after
+the last reader or outgoing transfer releases them.
+
+Choose a disk-backed temporary directory with sufficient space at each
+receiving site. With the local process launcher, a surviving client parent
+can reclaim reply files after confirming the worker process group has exited.
+Both processes must share the same workspace and temporary directory.
+For Docker, Kubernetes, Slurm, simulators or jobs where the parent may also
+be killed, use job-private temporary storage and arrange for its removal
+after the workers have stopped.
+
+See the :github_nvflare_link:`tensor reply offload example <examples/advanced/collab/tensor_reply_offload>`
+for a two-field CPU run and a comparison with eager replies.
 
 Versioning and Authorization
 -----------------------------

@@ -17,6 +17,7 @@ import math
 import os
 import shlex
 import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -40,6 +41,8 @@ from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobHandleSpec, JobLauncherSpec, JobProcessArgs, JobReturnCode
 from nvflare.apis.resource_manager_spec import ResourceManagerSpec
 from nvflare.apis.workspace import Workspace
+from nvflare.app_common.job_launcher.process_launcher import ProcessHandle
+from nvflare.app_common.utils.tensor_disk_offload_context import client_root_dir_prefix
 from nvflare.fuel.common.exit_codes import PROCESS_EXIT_REASON, ProcessExitCode
 from nvflare.fuel.f3.cellnet.core_cell import FQCN
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
@@ -1219,6 +1222,28 @@ class JobExecutor(ClientExecutor):
             fl_ctx.remove_prop(FLContextKey.JOB_RESTART_HANDLE)
         return True
 
+    def _cleanup_reply_files(self, handle, workspace, job_id, launch_id):
+        # Scheduler completion can be reported without physical exit. Only a
+        # confirmed local process group exit authorizes reclaiming its files.
+        try:
+            if not isinstance(handle, ProcessHandle) or not handle.owns_process_group:
+                return
+            if handle._is_cleanup_complete() is not True:
+                return
+            prefix = client_root_dir_prefix(workspace, job_id, launch_id)
+            with os.scandir(tempfile.gettempdir()) as entries:
+                for entry in entries:
+                    if not entry.name.startswith(prefix):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            shutil.rmtree(entry.path)
+                    except OSError as error:
+                        self.logger.warning(f"job {job_id}: cannot remove tensor offload dir {entry.path}: {error}")
+        except Exception as error:
+            # A scratch failure must not turn a confirmed exit into another wait.
+            self.logger.warning(f"job {job_id}: cannot locate tensor offload files: {secure_format_exception(error)}")
+
     def _wait_child_process_finish(
         self, client, job_id, allocated_resource, token, resource_manager, workspace, fl_ctx
     ):
@@ -1248,6 +1273,9 @@ class JobExecutor(ClientExecutor):
             try:
                 if not state.observed:
                     job_handle.wait()
+                    restart = process.get(_RESTART_KEY)
+                    if restart:
+                        self._cleanup_reply_files(backend_handle, workspace, job_id, restart.launch_id)
                     state.observed = True
             except Exception as e:
                 if state.cleanup_since is None:
