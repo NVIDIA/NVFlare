@@ -6,61 +6,6 @@ Migration Guide
 
 This guide covers API and configuration changes when upgrading between FLARE releases.
 
-Unreleased changes
-==================
-
-PyTorch-native model exchange
------------------------------
-
-PyTorch jobs now exchange PyTorch tensors by default, on both the server and
-the client. Other frameworks continue to exchange NumPy arrays. The new default
-applies to:
-
-* ``PTFileModelPersistor`` and ``PTModel``: ``allow_numpy_conversion=False``.
-* ``ScriptRunner`` and ``ClientAPIExecutor``: ``server_expected_format`` follows
-  the training framework when it is omitted.
-* PyTorch ``FedAvgRecipe``, ``FedProxRecipe``, ``FedOptRecipe``,
-  ``ScaffoldRecipe``, ``CyclicRecipe`` and ``FedEvalRecipe``:
-  ``server_expected_format=ExchangeFormat.PYTORCH``.
-* ``SwarmLearningRecipe``: ``aggregation_format=ExchangeFormat.PYTORCH``.
-
-Weights keep their dtype, such as ``bfloat16``, and are held on the CPU after a
-checkpoint is loaded. The default FedAvg, FedOpt, Swarm and SCAFFOLD aggregators
-accumulate and normalize FP16 and BF16 model updates in FP32, then return the
-mean in the original dtype. This also applies to SCAFFOLD control updates.
-``FedAvgRecipeWithHE`` still uses NumPy because its encryption filters require arrays.
-
-Existing job files that omit these settings use the new defaults. Job files that
-explicitly select NumPy on a PyTorch client continue to work.
-
-Custom aggregators and filters now receive tensors. Aggregators can still return
-NumPy arrays; PyTorch clients receive them as tensors. To keep NumPy exchange for
-a recipe, pass ``server_expected_format=ExchangeFormat.NUMPY`` (or
-``aggregation_format`` for Swarm). For a job built from components, set
-``allow_numpy_conversion=True`` on the persistor and
-``server_expected_format=ExchangeFormat.NUMPY`` on each ``ScriptRunner``. Use
-these settings for custom executors or homomorphic encryption filters that
-require NumPy, or when a client's job process does not have PyTorch installed.
-
-PyTorch ``FedAvgRecipe`` and ``FedProxRecipe`` require all sites to use the same
-``server_expected_format``. Per-site overrides configure the clients after
-the server has already chosen how to load its initial weights.
-
-For NumPy exchange with a NumPy or TensorFlow trainer, set
-``server_expected_format=ExchangeFormat.NUMPY`` on the recipe. This tells the
-built-in persistor to load arrays and PyTorch clients to send arrays.
-If you supply a ``PTFileModelPersistor``, also set ``allow_numpy_conversion=True``
-on it. Setting NumPy only at the sites while the server loads tensors raises
-an error before export.
-
-If any site uses ``framework="raw"``, set the format on the recipe.
-RAW scripts bypass conversion on both receive and send. Explicit settings
-at every site are valid only when they match the recipe and its persistor.
-
-Setting ``server_expected_format=ExchangeFormat.RAW`` disables conversion for
-all sites. In that case, every script must produce compatible updates. Mixing
-this server setting with a concrete format raises an error.
-
 Upgrading from 2.9 to 2.10
 ==========================
 
@@ -70,11 +15,23 @@ Plan a coordinated cutover for the server, relays, and admin environments.
 FLARE 2.10 rejects 2.9 peers during the transport handshake. Running jobs
 cannot resume across the upgrade.
 
-If you run 2.9.0 or 2.9.1, first review the 2.9.1 and 2.9.2 sections of the
+If you are upgrading directly from 2.9.0 or 2.9.1, also review the
 `2.9.2 migration guide <https://nvflare.readthedocs.io/en/2.9.2/migration_guide.html>`_.
-Those changes also apply when you upgrade directly to 2.10. They include the
-confidential computing provisioning format, checkpoint path restrictions, and
-updated security dependencies.
+Version 2.9.1 changed confidential computing provisioning, checkpoint path
+restrictions and security dependencies. Version 2.9.2 introduced the MLflow
+and Weights & Biases backend policies described below. If you already
+configured these policies for 2.9.2, keep them and check how your jobs
+forward metrics in 2.10.
+
+Before the maintenance window, check the changes that apply to your jobs.
+
+- **Operators** — check the `Python version`_ and `site configuration and TLS`_.
+  Prepare the `secure server kit <Secure Server Kits and Site Policy_>`_ and
+  check `Kubernetes job cleanup requirements`_ where applicable.
+- **Job authors** — review `PyTorch-native model exchange`_,
+  `skipped Lightning training`_ and `experiment tracking <Experiment Tracking Always Streams to the Server_>`_.
+- **Data and monitoring teams** — update `FedStats generators and report readers`_,
+  `statistics pool names`_ and `audit log collectors <Audit Log File_>`_.
 
 Upgrade Procedure
 -----------------
@@ -99,8 +56,10 @@ Upgrade Procedure
    protocol version.
 4. Staged clients join automatically on the next successful probe. Sites
    that missed the cutover can join when they start their 2.10 clients.
-   Verify the federation with ``nvflare system version`` and resubmit any
-   interrupted work.
+   Verify the federation with ``nvflare system version``. Run a short job
+   before resubmitting interrupted work. Check that the expected sites
+   participate, the server saves the model and any tracked metrics appear
+   only at their intended destinations.
 
 Python Version
 --------------
@@ -115,8 +74,12 @@ Source builds and editable installs are now named ``nvflare`` instead of
 ``nvflare-nightly``. Pip treats the two names as separate packages, so
 installing one does not remove the other. Use a new virtual environment, or
 uninstall both before you install 2.10. Change any dependency on
-``nvflare-nightly`` to ``nvflare``. See "Migrating an existing nvflare-nightly
-installation" in :ref:`installation`.
+``nvflare-nightly`` to ``nvflare``. For NVFlight, make the equivalent change
+from ``nvflare-light-nightly`` to ``nvflare-light``. See :ref:`installation`
+for the uninstall commands and wheel names.
+
+If you build NVFlare from source without build isolation, update the build
+environment to ``setuptools>=77.0.3``. Isolated builds install it automatically.
 
 XGBoost Deprecation
 -------------------
@@ -126,72 +89,141 @@ as of NVFlare 2.10. This covers horizontal/vertical federated histogram
 training and encryption plugins. Existing APIs remain available in 2.10.
 Tree-based bagging/cyclic with standard XGBoost remains supported.
 
+PyTorch-native model exchange
+-----------------------------
+
+With the built-in PyTorch defaults, custom filters and aggregators now
+receive tensors. Check existing job files as well as new recipes. An
+omitted format picks up the new default even in a previously exported job.
+An explicit NumPy setting still works.
+
+- ``PTFileModelPersistor`` and ``PTModel`` default to
+  ``allow_numpy_conversion=False``. Checkpoint weights load onto the CPU
+  and keep their dtype, including ``bfloat16``.
+- ``ScriptRunner`` and ``ClientAPIExecutor`` infer the exchange format from
+  the training framework. PyTorch trainers use tensors. Other frameworks
+  keep their NumPy default.
+- PyTorch ``FedAvgRecipe``, ``FedProxRecipe``, ``FedOptRecipe``,
+  ``ScaffoldRecipe``, ``CyclicRecipe`` and ``FedEvalRecipe`` use
+  ``ExchangeFormat.PYTORCH`` by default with built-in persistence. Swarm
+  uses that default for ``aggregation_format``. ``FedAvgRecipeWithHE``
+  keeps NumPy for encryption.
+- For FedAvg and FedProx, a supplied ``PTFileModelPersistor`` selects
+  NumPy when ``allow_numpy_conversion=True`` and the recipe omits the
+  format. Other custom persistors retain the NumPy default.
+
+If your components accept tensors, you can keep the new defaults. PyTorch
+clients also convert NumPy aggregates to tensors. The default FedAvg,
+FedOpt, Swarm and SCAFFOLD aggregators accumulate and normalize FP16 and
+BF16 updates in FP32 and return the mean in the original dtype. This also
+applies to SCAFFOLD control updates.
+
+**Keeping NumPy exchange**
+
+If a custom component requires arrays or the client job process lacks
+PyTorch, select NumPy on the recipe. For example, with your existing
+``model`` and training script, use the following settings.
+
+.. code-block:: python
+
+   from nvflare.app_opt.pt.recipes import FedAvgRecipe
+   from nvflare.client.config import ExchangeFormat
+
+   recipe = FedAvgRecipe(
+       model=model,
+       min_clients=2,
+       train_script="client.py",
+       server_expected_format=ExchangeFormat.NUMPY,
+   )
+
+For Swarm, set ``aggregation_format=ExchangeFormat.NUMPY``. If you supply
+a ``PTFileModelPersistor``, set ``allow_numpy_conversion=True`` on it too.
+For a job built from components, set this on the persistor and set
+``server_expected_format=ExchangeFormat.NUMPY`` on each ``ScriptRunner``.
+Disk-backed PyTorch aggregation requires tensor exchange.
+
+**Mixed trainers and per-site settings**
+
+PyTorch FedAvg and FedProx require a common ``server_expected_format``
+across sites. The server chooses how to load its initial weights before
+applying site overrides. With a NumPy or TensorFlow trainer, selecting
+NumPy only at the sites while the server loads tensors fails before export.
+Set the format on the recipe and remove conflicting site overrides.
+
+If any site uses ``framework="raw"``, set the format explicitly on the
+recipe. RAW scripts bypass conversion on receive and send. Explicit
+settings at every site also work if they match the recipe and persistor.
+``server_expected_format=ExchangeFormat.RAW`` disables conversion for all
+sites. Every script must then produce compatible updates.
+
+Skipped Lightning Training
+--------------------------
+
+When Lightning skips the training loop entirely, a trainer patched with
+``flare.patch()`` now raises ``RuntimeError`` after cleanup. No result is sent
+for the pending round. Retrying unchanged can leave the server waiting.
+
+- Check for an empty training loader or ``limit_train_batches=0``. If you
+  run one ``fit()`` per round, make sure ``max_steps`` and ``max_epochs``
+  allow another round. A fit that starts training but takes no optimizer
+  steps can still report zero steps.
+- With step sync, FLARE lifts limits already reached when the fit starts.
+  When resuming from a checkpoint, Lightning can restore counters later.
+  Set limits above the saved counts or use ``max_steps=-1, max_epochs=-1``.
+- Fix the loader or limits before retrying. If the failed fit made progress,
+  restart with a fresh trainer and callback. Restore the last completed
+  round's state or the initial state if the first round failed.
+  See :ref:`Lightning step-level sync <user_guide/data_scientist_guide/client_api_usage:lightning step-level sync>`
+  for retry conditions and ``ddp_spawn``.
+
 Experiment Tracking Always Streams to the Server
 ------------------------------------------------
 
-``add_experiment_tracking()`` no longer accepts ``client_side``,
-``server_side``, or ``clients``. Passing any of them raises ``TypeError``.
-It always streams client metrics to the server and records them there, which was
-already the default:
+``add_experiment_tracking()`` records client metrics on the server. The
+arguments ``client_side``, ``server_side`` and ``clients`` now raise
+``TypeError``. Choose the destination before editing an existing call.
+
+- **Server tracking** — remove the old arguments. For example, use
+  ``add_experiment_tracking(recipe, "mlflow")``. The helper now works for
+  in-process Cyclic and Swarm scripts and for Flower jobs. If you set
+  ``{"events": ["analytix_log_stats"]}`` for Flower with MLflow, remove
+  ``events`` or the receiver will miss the forwarded metrics.
+- **Site-only tracking** — remove the entire call. Removing only the
+  arguments would send metrics to the server. Export the job and configure
+  a receiver at each client as described in :ref:`streaming_metrics_to_clients`.
+  This also works for external-process scripts.
+
+These settings affect writer output such as ``SummaryWriter`` events.
+Metrics returned in ``FLModel.metrics`` are part of the training result and
+still go to the server.
+
+**Custom jobs and previously exported jobs**
+
+In new 2.10 jobs, writer metrics stay local unless a client component
+forwards them. The tracking helper adds ``ConvertToFedEvent`` for this
+purpose. Histogram-based XGBoost recipes already include a converter and
+a TensorBoard receiver by default.
+
+If you add a tracking receiver to the server yourself, configure a converter
+on each client target. This example forwards writer events from ``site-1``.
 
 .. code-block:: python
 
-   add_experiment_tracking(recipe, "mlflow")
-
-Remove these arguments from your job scripts. If you used ``client_side=True``
-with ``server_side=False`` to keep metrics at each site, remove the whole call
-instead. Removing only the arguments turns on streaming to the server.
-
-This now works for every recipe. In 2.9, recipes such as Cyclic and Swarm did not
-send metrics from in-process training scripts, and Flower jobs recorded nothing
-in MLflow. If those jobs already call this function, their metrics now reach the
-server.
-
-Without this function, metrics that training scripts log stay at the site. In 2.9, FedAvg-style
-recipes, external-process scripts, and Flower jobs sent metrics to the server
-even when nothing there recorded them. Logged metrics now leave a site only through a
-``ConvertToFedEvent`` client component, which this function adds. The
-histogram-based XGBoost recipes still include that component and a TensorBoard
-receiver by default.
-
-This covers metrics logged with a tracking writer, such as ``SummaryWriter``.
-Metrics that a script returns in ``FLModel.metrics`` are part of the training
-result and still go to the server, with or without experiment tracking.
-
-If you set ``{"events": ["analytix_log_stats"]}`` to make MLflow record Flower
-metrics in 2.9, remove ``events``. The default now works, and the old setting
-records nothing.
-
-If your job adds a tracking receiver to the server itself, add that component to
-each client target too. Otherwise the receiver gets no metrics:
-
-.. code-block:: python
+   from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 
    job.to(ConvertToFedEvent(events_to_convert=["analytix_log_stats"]), "site-1", id="event_to_fed")
 
-``BaseFedJob`` automatically adds the converter when ``analytics_receiver``
-subscribes to client metrics, unless you supply your own ``convert_to_fed_event``.
-If you supply one, make sure it forwards ``analytix_log_stats`` with the default
-``fed.`` prefix.
+``BaseFedJob`` adds the converter when ``analytics_receiver`` subscribes to
+client metrics, unless you supply ``convert_to_fed_event``. Keep the default
+``fed.`` prefix. An empty ``fed_event_prefix`` keeps events local.
 
-``ConvertToFedEvent`` with an empty ``fed_event_prefix`` no longer sends events to
-the server, because an event without a prefix is a local event. Use the default
-``fed.`` prefix.
-
-Keeping metrics at the site by default applies to jobs you create or export with
-2.10. Jobs exported with 2.9 keep their configuration, so FedAvg-style jobs still
-include ``ConvertToFedEvent`` and Flower jobs still send metrics to the server.
-Export them again to get the new behavior.
-
-One kind of 2.9 export does change: a job that uses ``ClientAPIExecutor`` in
-``external_process`` or ``attach`` mode without ``ConvertToFedEvent`` no longer
-sends metrics. If it has a tracking receiver on the server, export it again with
-2.10 or add the component to ``config_fed_client.json``.
-
-To record metrics at each site instead, do not call this function. Export the
-job and add a receiver to each client configuration, as described in
-:ref:`streaming_metrics_to_clients`. This now works for external-process scripts
-too.
+Inspect existing exports before reusing them. A 2.9 FedAvg-style job can
+still contain a converter, and a 2.9 Flower job can still forward metrics.
+Re-export with 2.10 to pick up the new defaults. Conversely, a 2.9 export
+using ``ClientAPIExecutor`` in ``external_process`` or ``attach`` mode
+without a converter stops forwarding writer metrics. To keep server
+tracking, re-export with the helper or add the converter to
+``config_fed_client.json``.
 
 MLflow Tracking Backend by Study
 --------------------------------
@@ -313,6 +345,13 @@ For PyTorch DDP training, use the job-based Client API with
 global rank zero exchanges models with FLARE and how the training script
 synchronizes models and shutdown across ranks. Port any custom component setup
 or FL event handling that relied on relaying between the parent and workers.
+
+If your script uses a shared checkpoint file to synchronize replicas, you
+can replace that step with ``flare.broadcast_model()``. All ranks must
+call it in the same order. Only the source rank supplies the full state
+dictionary. Keep the shutdown signal in your training loop. See
+:ref:`PyTorch DDP weight synchronization <user_guide/data_scientist_guide/client_api_usage:pytorch ddp weight synchronization>`
+for supported models and backends.
 
 Update any code that uses the removed rank context keys or message protocol.
 
@@ -500,6 +539,43 @@ Omitting the step count still gives it a default of one.
 If you use ``LazyAggregator``, allow enough time for queued contributions in
 ``accept_timeout`` (default 600 seconds). Expiry raises ``TimeoutError`` and
 fails the job before aggregation. Discard the failed aggregator instance.
+
+FedStats Generators and Report Readers
+--------------------------------------
+
+- **JSON reports.** ``JsonStatsFileWriter`` now writes ``"Infinity"``,
+  ``"-Infinity"`` and ``"NaN"`` as strings to produce valid JSON. Finite
+  values and counts remain numbers. In Python, use ``float(value)`` on
+  numeric fields to accept either representation. Leave site names, feature
+  names and other labels unchanged. The built-in viewer reads both formats.
+- **Missing bounds.** DataFrame ``min_value()`` and ``max_value()`` return a
+  finite bound or ``None``. Check for ``None`` before doing arithmetic.
+  A missing bound is omitted from the report. A feature can have a positive
+  count and no histogram. If every site has only infinities for a feature,
+  configure a finite range to count them in the outer bins. Privacy filters
+  can still withhold results.
+- **Custom histograms.** Existing five-argument ``Statistics.histogram()``
+  methods still work if their bins match the requested grid. To avoid
+  differences caused by the sample dtype, add ``*, bin_edges=None`` after
+  the existing arguments. When supplied, use
+  ``np.histogram(values, bins=bin_edges)`` for each batch. The server
+  rejects incompatible bins. Keep the original range calculation for
+  direct calls without ``bin_edges``.
+- **Precision.** To reproduce counts, use the original bin edges. Reported
+  edges can be rounded. If rounding would collapse a bin, the report keeps
+  full precision for that feature. Set ``precision`` on ``FedStatsRecipe``
+  or ``StatsJob`` to control report rounding. See :ref:`federated_statistics`.
+
+Statistics Pool Names
+---------------------
+
+If your monitoring code registers a pool with ``@`` in its base name,
+``StatsPoolManager`` now raises ``ValueError``. Pass the scope separately,
+for example ``name="results", scope="HospitalA"``. FLARE appends the scope
+when the base name is already in use. Use the registered name for lookup
+and deletion. Scopes are case-sensitive, so ``results@HospitalA`` and
+``results@hospitala`` can identify different pools. Existing summaries
+still load. Use the exact name from ``list_pools`` with ``show_pool``.
 
 Wildcard Task Filters
 ---------------------
@@ -798,9 +874,14 @@ New in 2.10 (No Migration Required)
   built-in ``step_ca`` provider (optional; off unless configured). Static admin
   startup kits are unchanged and can coexist with provider-backed kits.
 - Disk-backed FedAvg and FedProx aggregation (``enable_disk_aggregation``).
+- Checkpoint history and final-model evaluation are off by default. To
+  include the last aggregate in best-model selection, enable
+  ``evaluate_final_model`` only after clients can answer validation requests
+  with metrics alone. See :ref:`final model evaluation <user_guide/data_scientist_guide/recipe_api:final model evaluation>`.
+- Lightning step-sync clients that already handle validation requests can
+  leave ``auto_validate`` off. Keep manual validation for one fit per round.
 - Certificate-derived study memberships (optional; registry-based study
   access is unchanged).
-- Outbound HTTP proxy support for the HTTPS transport.
 
 Upgrading from 2.8 to 2.9
 =========================
