@@ -92,6 +92,17 @@ tests:
     setup:
       - rm -rf ./data/recipe_jobs/numpy/hello-log-streaming
       - /bin/sh -c "cd ../../examples/hello-world/hello-log-streaming && python job.py --export --export-dir ../../../tests/integration_test/data/recipe_jobs/numpy --n_clients 2 --num_rounds 1 --update_type full"
+      # On 2.9 a client can sleep for two seconds after submitting its update.
+      # Poll sooner in this job so both clients can flush their logs before the server exits.
+      - |
+        python -c "
+        import json
+        from pathlib import Path
+        path = Path('data/recipe_jobs/numpy/hello-log-streaming/app/config/config_fed_server.json')
+        config = json.loads(path.read_text(encoding='utf-8'))
+        config.setdefault('server', {})['task_request_interval'] = 0.1
+        path.write_text(json.dumps(config, indent=4), encoding='utf-8')
+        "
     event_sequence:
       - trigger:
           type: server_log
