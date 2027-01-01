@@ -7,16 +7,22 @@ it adds. The job uses CPU and generates its own data.
 
 ## Install
 
-In a virtual environment, run these commands from the NVFlare source checkout.
+Use a virtual environment. If you have the NVFlare examples CLI, download
+the example and enter its folder.
 
 ```bash
-python -m pip install -e ".[PT]"
-cd examples/advanced/collab/manual_memory
+nvflare examples get collab-manual-memory
+cd collab-manual-memory
 ```
 
-The PyTorch extra and standard NVFlare dependencies include everything this
-example uses. See the
-[NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html).
+From the downloaded folder or the example folder in a source checkout, run
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+See the [NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html)
+for other installation options.
 
 ## Code Structure
 

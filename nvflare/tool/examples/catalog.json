@@ -115,6 +115,10 @@
     "source_path": "examples/advanced/collab/pt_llm_sft",
     "category": "advanced"
   },
+  "collab-manual-memory": {
+    "source_path": "examples/advanced/collab/manual_memory",
+    "category": "advanced"
+  },
   "collab-numpy-async": {
     "source_path": "examples/advanced/collab/fedbuff/numpy_async",
     "destination_path": "collab/numpy_async",
