@@ -35,7 +35,7 @@ from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.utils import encode_payload, new_cell_message
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
-from tests.timing_utils import WAIT_TIMEOUT, ManualClock
+from tests.timing_utils import WAIT_TIMEOUT, ManualClock, wait_for
 
 
 class _Runtime:
@@ -228,6 +228,47 @@ def test_completed_group_releases_result_buffer_without_cycle_collection(runtime
     finally:
         if gc_enabled:
             gc.enable()
+
+
+@pytest.mark.parametrize("blocking", [True, False])
+def test_memory_cleanup_preserves_pending_and_retained_results(runtime, monkeypatch, blocking):
+    sender = runtime.add_site("sender", _Accumulator())
+    receiver_obj = _Accumulator()
+    receiver = runtime.add_site("receiver", receiver_obj)
+    proxy = runtime.proxy(sender, receiver)
+    group = Group(sender, runtime.abort, [proxy], CallOption(blocking=blocking))
+    reply_ready = threading.Event()
+    deliver_reply = threading.Event()
+    send = runtime._send
+
+    def delay_reply(caller, target, request):
+        reply = send(caller, target, request)
+        reply_ready.set()
+        deliver_reply.wait()
+        return reply
+
+    monkeypatch.setattr(runtime, "_send", delay_reply)
+    payload = {"weights": [1, 2]}
+    try:
+        pending = runtime.inbound.submit(group.record, payload)
+        if not blocking:
+            pending.result(timeout=WAIT_TIMEOUT)
+        assert reply_ready.wait(WAIT_TIMEOUT)
+        runtime.inbound.submit(collab.cleanup_memory).result(timeout=WAIT_TIMEOUT)
+        assert receiver_obj.updates == [payload]
+    finally:
+        deliver_reply.set()
+
+    results = pending.result(timeout=WAIT_TIMEOUT)
+    del pending
+    wait_for(lambda: len(results) or results.failures, message="delayed reply did not reach the consumer")
+    assert not results.failures
+    assert list(results) == [("receiver", payload)]
+    collab.cleanup_memory()
+    assert list(results) == ([("receiver", payload)] if blocking else [])
+    del results
+    collab.cleanup_memory()
+    assert receiver_obj.updates == [payload]
 
 
 class _SwarmMember:

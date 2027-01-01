@@ -75,6 +75,8 @@ Facade Members
   configuration.
 * ``collab.get_prop()`` / ``collab.set_prop()`` -- sharing data within a
   single call context.
+* ``collab.cleanup_memory(cuda_empty_cache=False)`` and ``collab.log_rss(tag)``
+  run in the calling process. See :ref:`collab_memory_cleanup`.
 
 Lifecycle Decorators
 ^^^^^^^^^^^^^^^^^^^^
@@ -399,6 +401,60 @@ For controlled simulator participation and virtual-time execution, see
    :maxdepth: 1
 
    fedbuff_recipe
+
+.. _collab_memory_cleanup:
+
+Explicit Memory Cleanup and RSS Logging
+---------------------------------------
+
+First find the process that holds the memory. Set
+``NVFLARE_CLIENT_MEMORY_PROFILE=1`` before starting the server or client
+process, then use ``collab.log_rss(tag)`` around the boundary you want to
+measure. The setting is read at import time and enables explicit calls on
+either site. Measurements use ``psutil`` and INFO logging for
+``nvflare.fuel.utils.mem_utils``. RSS measures resident host memory for
+the calling process. Measure GPU memory and scratch disk usage separately.
+
+Start by releasing finished references. For example, adapt the coordinator's
+round loop in `A Minimal Example`_ to drop the blocking snapshot once it has
+produced the next global weights:
+
+.. code-block:: python
+
+   client_results = collab.clients.train(global_weights)
+   global_weights = aggregate(client_results)
+   collab.log_rss("after aggregation")
+   del client_results
+   collab.log_rss("after releasing replies")
+
+Avoid holding a second reference in a copied list, loop variable, or
+callback. A nonblocking stream yields each reply once. Consume it and drop
+your local reference after use. Exhaust the stream before inspecting the
+complete failure set.
+
+A trainer can measure after the local training or evaluation function returns
+and after it releases finished objects. Keep model and optimizer state if the
+next call uses them. Leave outgoing replies and their data available for
+Collab to transfer. Use the call result or stream to observe completion and
+manage application scratch files according to their own lifetime.
+
+If the process still runs close to its host memory budget, compare the same
+work with ``collab.cleanup_memory()`` at the release point. The call runs
+Python garbage collection and attempts to return free heap pages on glibc.
+Live references, allocator caches, and memory mappings can keep RSS high.
+When an object remains alive through a hook or callback, close or unregister
+it when its work is finished. Skip manual cleanup if ordinary release keeps
+memory within budget or if the measurements show no repeatable benefit.
+Collection can pause Python work.
+
+For PyTorch on CUDA, pass ``cuda_empty_cache=True`` to also release unused
+cached CUDA allocations. GPU allocations held by live tensors remain in use.
+Compare GPU allocation and cache metrics separately from RSS because clearing
+the cache can make later GPU allocations more expensive.
+
+Run the :github_nvflare_link:`manual memory comparison
+<examples/advanced/collab/manual_memory>` to compare ordinary snapshot
+lifetime, early release, and optional cleanup on a CPU.
 
 Examples
 --------

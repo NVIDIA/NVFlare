@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from nvflare.fuel.utils import mem_utils, memory_utils
+
 from .constants import FL_CONTEXT_PROP, ContextKey
 from .context import get_call_context as _get_call_context
 from .decorators import classproperty
@@ -283,3 +285,27 @@ class Facade:
 
         """
         return Facade.get_prop(ContextKey.RESULT, default)
+
+    @staticmethod
+    def cleanup_memory(cuda_empty_cache: bool = False) -> None:
+        """Collect unreachable objects and attempt to trim free host memory locally.
+
+        Call after dropping references to values the application has finished using.
+        Live objects and in-flight Collab data stay available.
+
+        Args:
+            cuda_empty_cache: Also release unused PyTorch CUDA cache if CUDA is available.
+        """
+        memory_utils.cleanup_memory(cuda_empty_cache=cuda_empty_cache)
+
+    @staticmethod
+    def log_rss(tag: str) -> None:
+        """Log the calling process's host resident set size at INFO level.
+
+        Set NVFLARE_CLIENT_MEMORY_PROFILE=1 before the process starts and
+        make psutil available to enable logging on either server or client.
+
+        Args:
+            tag: Label for the measurement.
+        """
+        mem_utils.log_rss(tag)
