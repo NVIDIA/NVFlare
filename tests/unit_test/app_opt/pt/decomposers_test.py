@@ -95,12 +95,23 @@ class TestTensorDecomposer:
         assert result["w"].dtype == parameter.dtype
         assert torch.equal(result["w"], parameter.detach())
 
-    def test_unregistered_receiver_rejects_tensor_payload(self):
-        # A receiving process that has not registered TensorDecomposer must fail cleanly
-        # instead of loading tensor data through an unregistered decomposer.
+    def test_builtin_tensor_decomposer_loads_without_registration(self):
         data = self._dump_as_sender({"w": torch.nn.Parameter(torch.ones(2, 2))})
 
         fobs.reset()  # receiver without TensorDecomposer
+        result = fobs.loads(data)
+        assert type(result["w"]) is torch.Tensor
+        assert torch.equal(result["w"], torch.ones(2, 2))
+
+    def test_unlisted_decomposer_still_requires_registration(self, monkeypatch):
+        from nvflare.fuel.utils.fobs.builtin_decomposers import BUILTIN_DECOMPOSERS
+
+        data = self._dump_as_sender({"w": torch.ones(2, 2)})
+        fobs.reset()
+        monkeypatch.setattr(
+            "nvflare.fuel.utils.fobs.fobs.BUILTIN_DECOMPOSERS",
+            BUILTIN_DECOMPOSERS - {"nvflare.app_opt.pt.decomposers.TensorDecomposer"},
+        )
         with pytest.raises(ValueError, match="must be registered"):
             fobs.loads(data)
 

@@ -649,10 +649,12 @@ class TestSwarmLearningRecipeTensorDiskOffload:
 
     def test_disk_offload_warns_when_payloads_are_numpy(self, mock_file_system, simple_pt_model):
         from nvflare.app_opt.pt.recipes.swarm import SwarmLearningRecipe
+        from nvflare.client.config import ExchangeFormat
 
         with pytest.warns(UserWarning, match="only applies to streamed PyTorch tensors"):
             SwarmLearningRecipe(
                 name="test_swarm_tensor_disk_offload_warning",
+                aggregation_format=ExchangeFormat.NUMPY,
                 model=simple_pt_model,
                 num_rounds=1,
                 train_script="train.py",

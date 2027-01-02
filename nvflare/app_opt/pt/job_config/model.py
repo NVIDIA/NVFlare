@@ -29,7 +29,7 @@ class PTModel:
         model: Union[nn.Module, Dict[str, Any]],
         persistor: Optional[ModelPersistor] = None,
         locator: Optional[ModelLocator] = None,
-        allow_numpy_conversion: bool = True,
+        allow_numpy_conversion: bool = False,
         initial_ckpt: Optional[str] = None,
         best_model_filename: Optional[str] = None,
     ):
@@ -48,8 +48,8 @@ class PTModel:
                 - dict: {"path": "fully.qualified.Class", "args": {...}}
             persistor (optional, ModelPersistor): Custom persistor. If None, creates default.
             locator (optional, ModelLocator): Custom locator. If None, creates default.
-            allow_numpy_conversion (bool): If True, enables conversion between PyTorch
-                tensors and NumPy arrays. Defaults to True.
+            allow_numpy_conversion (bool): If True, loads model weights as NumPy arrays.
+                Defaults to False, which keeps PyTorch tensors.
             initial_ckpt (str, optional): Absolute path to checkpoint file.
                 May not exist locally (server-side path). Used to load pre-trained weights.
             best_model_filename (str, optional): Filename for saving the best global model.

@@ -26,7 +26,7 @@ from nvflare.fuel.utils.log_utils import log_progress
 
 class KM_HE(ModelController):
     def __init__(self, min_clients: int, he_context_path: str):
-        super(KM_HE, self).__init__()
+        super(KM_HE, self).__init__(persistor_id="")
         self.logger = logging.getLogger(self.__class__.__name__)
         self.min_clients = min_clients
         self.he_context_path = he_context_path

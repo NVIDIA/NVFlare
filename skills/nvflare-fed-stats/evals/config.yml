@@ -5,7 +5,7 @@ schema_version: 1
 
 harbor:
   runtime_env:
-    NVFLARE_EVAL_SDK_URL: '${NVCARPS_NVFLARE_SDK_URL:-https://github.com/NVIDIA/NVFlare/archive/c534663abe4ef17b51e153293eb33e8d187d8420.tar.gz}'
+    NVFLARE_EVAL_SDK_URL: '${NVCARPS_NVFLARE_SDK_URL:-https://github.com/NVIDIA/NVFlare/archive/ef9b31dae43e9c805e4ff4676dea96661a596055.tar.gz}'
     NVFLARE_EVAL_PIP_INDEX_URL: '${NVCARPS_NVFLARE_PIP_INDEX_URL:-https://pypi.org/simple}'
   pre_agent_setup:
     - |-

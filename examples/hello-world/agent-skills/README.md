@@ -10,7 +10,9 @@ easy to try before using it with a real project or data.
 Use Codex or Claude Code with a Python virtual environment. Install Node.js
 22.20.0 or later with `npx` to run the skill setup commands.
 
-- A Git checkout or source ZIP requires NVFLARE 2.9.0 or later.
+- For a Git checkout or source ZIP, the training examples require NVFLARE
+  2.9.0 or later. Both FedStats examples require NVFLARE 2.10.x for shared
+  histogram edges.
 - A standalone download requires NVFLARE 2.10.0 or later for
   `nvflare examples get` and `nvflare examples revision`. Keep the environment
   you used to download the example active during setup.

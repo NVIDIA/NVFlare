@@ -179,6 +179,22 @@ class TestInTimeAccumulateWeightedAggregator:
         np.testing.assert_array_equal(aggregator.aggregate(fl_ctx).data["w"], [2.0])
         assert aggregator.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "second"]
 
+    @pytest.mark.parametrize("kind", [DataKind.WEIGHTS, DataKind.WEIGHT_DIFF])
+    def test_bfloat16_mean_preserves_small_contributions(self, kind):
+        torch = pytest.importorskip("torch")
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        aggregator = DXOAggregator(expected_data_kind=kind, aggregation_weights={"a": 256, "b": 1, "c": 1})
+        update = torch.ones(1, dtype=torch.bfloat16)
+        # Adding either unit contribution to 256 in BF16 rounds back to 256.
+        for site in ("a", "b", "c"):
+            dxo = DXO(kind, {"w": update}, {MetaKey.NUM_STEPS_CURRENT_ROUND: 1})
+            assert aggregator.accept(dxo, site, 0, fl_ctx)
+
+        result = aggregator.aggregate(fl_ctx).data["w"]
+        assert result.dtype == torch.bfloat16
+        assert result.item() == 1.0
+
     @pytest.mark.parametrize("large_weight_first", [False, True])
     def test_fp16_large_weight_contribution_is_accepted_in_either_order(self, large_weight_first):
         torch = pytest.importorskip("torch")

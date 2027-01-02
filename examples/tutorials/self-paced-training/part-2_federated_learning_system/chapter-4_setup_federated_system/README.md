@@ -2,7 +2,7 @@
 
 Plan a federation, provision its participants and check their startup kits. Choose Docker, Kubernetes or Slurm to explore deployment.
 
-[Setup and requirements](../README.md) · [Videos](video.md)
+[Setup and requirements](../README.md) · [Archived videos (NVFlare 2.6)](video.md)
 
 ## Lessons
 

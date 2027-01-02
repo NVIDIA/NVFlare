@@ -599,6 +599,19 @@ def test_recipe_list_omits_tensorflow_fedprox_without_a_concrete_recipe(monkeypa
     assert "fedprox-tf" not in str(payload)
 
 
+def test_recipe_show_fedstats_has_numeric_precision_default(monkeypatch, capsys):
+    from nvflare.tool import cli_output
+    from nvflare.tool.recipe.recipe_cli import cmd_recipe_show
+
+    monkeypatch.setattr(cli_output, "_output_format", "json")
+    cmd_recipe_show(Namespace(name="fedstats"))
+    parameters = json.loads(capsys.readouterr().out)["data"]["parameters"]
+    precision = next(p for p in parameters if p["name"] == "precision")
+    assert precision["type"] == "int"
+    assert precision["required"] is False
+    assert precision["default"] == 4
+
+
 def test_recipe_show_fedprox_uses_concrete_recipe(monkeypatch, capsys):
     import json
 

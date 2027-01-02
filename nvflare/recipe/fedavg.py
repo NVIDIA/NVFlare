@@ -122,6 +122,8 @@ class FedAvgRecipe(Recipe):
         evaluate_final_model: Evaluate the final aggregate and include it in best-model selection. Defaults to False.
             Clients must handle evaluation-only tasks and return metrics only.
         final_evaluation_timeout: Positive timeout in seconds for final evaluation. Defaults to 6000.
+        keep_model_history: Keep round-numbered native checkpoints. Defaults to False.
+        model_history_interval: Save history at this many rounds when enabled. Defaults to 1.
         name: Name of the federated learning job. Defaults to "fedavg".
         model: Initial model to start federated training with. Can be:
             - Model instance (nn.Module, tf.keras.Model, etc.)
@@ -261,6 +263,8 @@ class FedAvgRecipe(Recipe):
         execution_lifetime: str = "job",
         evaluate_final_model: bool = False,
         final_evaluation_timeout: int = 6000,
+        keep_model_history: bool = False,
+        model_history_interval: int = 1,
     ):
         explicit_best_model_filename = best_model_filename is not None
         explicit_save_filename = save_filename is not None
@@ -416,7 +420,7 @@ class FedAvgRecipe(Recipe):
         )
         job.to_server(controller)
 
-        Recipe.__init__(self, job)
+        Recipe.__init__(self, job, keep_model_history=keep_model_history, model_history_interval=model_history_interval)
         job.set_execution_lifetime(execution_lifetime)
 
         if legacy_per_site_config is not None:
@@ -427,7 +431,7 @@ class FedAvgRecipe(Recipe):
         value = site_config.get(key)
         return default if value is None else value
 
-    def _create_client_runner(self, site_config: Dict) -> ScriptRunner:
+    def _create_client_runner(self, site_config: Dict, *, auto_validate: bool = False) -> ScriptRunner:
         return ScriptRunner(
             script=self._site_value(site_config, "train_script", self.train_script),
             script_args=self._site_value(site_config, "train_args", self.train_args),
@@ -443,6 +447,7 @@ class FedAvgRecipe(Recipe):
             shutdown_timeout=self._site_value(site_config, "shutdown_timeout", self.shutdown_timeout),
             memory_gc_rounds=self.client_memory_gc_rounds,
             cuda_empty_cache=self.cuda_empty_cache,
+            auto_validate=auto_validate,
         )
 
     def _apply_per_site_config(self, config: Dict[str, Dict]) -> None:

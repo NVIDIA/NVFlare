@@ -1,2 +1,5 @@
+# TensorFlow 2.22 cannot import with NumPy 2.6.
+numpy<2.5
 tensorflow[and-cuda]
+tensorboard
 filelock>=3.12.0

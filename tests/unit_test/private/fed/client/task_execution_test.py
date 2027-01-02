@@ -925,7 +925,8 @@ def test_task_client_registers_framework_codecs_before_receiving_tensors(tmp_pat
     from nvflare.fuel.utils import fobs
     from nvflare.fuel.utils.fobs import dots
 
-    assert fobs.get_dot_handler(dots.TENSOR_DOWNLOAD) is None
+    # get_dot_handler() can load the decoder itself; inspect the registry to check setup.
+    assert dots.TENSOR_DOWNLOAD not in fobs.fobs._dot_handlers
     config = _config(params_exchange_format="pytorch", server_expected_format="pytorch")
     spec = config["executors"][0]["executor"]
     if wrapped:
@@ -934,7 +935,7 @@ def test_task_client_registers_framework_codecs_before_receiving_tensors(tmp_pat
         spec["name"] = "ClientAPIExecutor"
         del spec["path"]
     _configure(tmp_path, config)
-    assert isinstance(fobs.get_dot_handler(dots.TENSOR_DOWNLOAD), TensorDecomposer)
+    assert isinstance(fobs.fobs._dot_handlers.get(dots.TENSOR_DOWNLOAD), TensorDecomposer)
 
 
 def test_task_adapter_scopes_pass_through_to_get_task_and_releases_its_route():

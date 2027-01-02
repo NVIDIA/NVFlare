@@ -10,7 +10,10 @@ This course covers everything from the fundamentals to advanced applications, sy
 
 .. note::
 
-   The course is being updated in stages. The application and system lessons that use the NVFlare 2.10 Recipe API have their own setup instructions. Some earlier notebooks and videos still cover NVFlare 2.6.
+   Use the **NVFlare 2.10 notebooks** for hands-on exercises.
+   The archived videos accompany the
+   `original NVFlare 2.6 course <https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training>`_.
+   They explain the concepts, but the examples, APIs and commands may differ.
 
 What You'll Learn
 -----------------
@@ -27,7 +30,7 @@ What You'll Learn
   Discover real-world use in healthcare, life sciences, and finance.
 - **Practical Skills:**  
   Transition from standard ML code to federated workflows; customize client/server logic, job structure, and configuration.
-- **Course materials** include more than 100 notebooks. The videos accompany the original 2.6 edition.
+- **Course materials** include more than 100 notebooks.
 
 .. tip::
 
@@ -58,8 +61,8 @@ This section provides a hands-on introduction to federated learning using NVIDIA
 
 .. tip::
 
-    `Chapter 1 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/01.0_introduction/introduction.ipynb>`_,
-    `Chapter 1 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md>`_
+    `Chapter 1 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/01.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md>`
 
 **Chapter 2: Developing Federated Learning Applications**
 
@@ -70,8 +73,8 @@ This section provides a hands-on introduction to federated learning using NVIDIA
 
 .. tip::
 
-    `Chapter 2 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/02.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 2 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/video.md>`_
+    `Chapter 2 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/02.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/video.md>`
 
 Part 2: Federated Learning System
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -85,14 +88,16 @@ to run a local two-site federation with the NVFlare 2.10 Recipe API.
 - Submit an exported recipe through the FLARE API and retrieve the final model and site evaluations.
 - Inspect job resource statistics and explore live monitoring with StatsD, Prometheus and Grafana.
 
-:github_nvflare_link:`Open the platform notebooks <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb>`
+:github_nvflare_link:`Open the platform notebooks <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb>` |
+:github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-3_federated_computing_platform/video.md>`
 
 **Set up a federated system**
 
 - Try centralized and distributed provisioning, check participant kits and use ``ProdEnv`` to submit to local services.
 - Explore the maintained deployment examples for Docker, Kubernetes and HPC clusters with Slurm.
 
-:github_nvflare_link:`Open the deployment notebooks <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb>`
+:github_nvflare_link:`Open the deployment notebooks <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb>` |
+:github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-2_federated_learning_system/chapter-4_setup_federated_system/video.md>`
 
 Security and Privacy
 ^^^^^^^^^^^^^^^^^^^^
@@ -100,7 +105,7 @@ Security and Privacy
 Follow an update from a client to the aggregation service. Decide what each participant can see,
 who may run a job and which controls a site can enforce. The
 `NVFlare 2.10 lab guide <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/README.md>`_
-lists the dependencies and local service requirements. The recordings cover the earlier course.
+lists the dependencies and local service requirements.
 
 **Privacy in Federated Learning**
 
@@ -108,7 +113,7 @@ lists the dependencies and local service requirements. The recordings cover the 
 - Run encrypted FedAvg and compare plaintext and encrypted survival estimates.
 
 `Privacy notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb>`_ |
-`Privacy videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/video.md>`_
+:github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/video.md>`
 
 **Security in Federated Systems**
 
@@ -116,12 +121,12 @@ lists the dependencies and local service requirements. The recordings cover the 
 - Trace communication security, message serialization and confidential computing trust boundaries.
 
 `Security notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb>`_ |
-`Security videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/video.md>`_
+:github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/video.md>`
 
 Part 4: Advanced Topics in Federated Learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Explore training algorithms and language models, then use NVFlare 2.10 to build custom workflows and train federated XGBoost models. The low-level API and XGBoost recordings follow the earlier 2.6 course.
+Explore training algorithms and language models, then use NVFlare 2.10 to build custom workflows and train federated XGBoost models.
 
 **What You'll Learn**
 
@@ -137,8 +142,8 @@ Explore training algorithms and language models, then use NVFlare 2.10 to build 
 
 .. tip::
 
-    `Chapter 7 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 7 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/video.md>`_
+    `Chapter 7 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/video.md>`
 
 **Chapter 8: Federated LLM Training**
 
@@ -146,8 +151,8 @@ Explore training algorithms and language models, then use NVFlare 2.10 to build 
 
 .. tip::
 
-    `Chapter 8 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 8 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-8_federated_LLM_training/video.md>`_
+    `Chapter 8 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-8_federated_LLM_training/08.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-8_federated_LLM_training/video.md>`
 
 **Chapter 9: NVIDIA FLARE Low-level APIs**
 
@@ -155,8 +160,8 @@ Explore training algorithms and language models, then use NVFlare 2.10 to build 
 
 .. tip::
 
-    `Chapter 9 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 9 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/video.md>`_
+    `Chapter 9 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/09.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/video.md>`
 
 **Chapter 10: Federated XGBoost**
 
@@ -164,8 +169,8 @@ Explore training algorithms and language models, then use NVFlare 2.10 to build 
 
 .. tip::
 
-    `Chapter 10 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-10_federated_XGBoost/10.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 10 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-10_federated_XGBoost/video.md>`_
+    `Chapter 10 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-10_federated_XGBoost/10.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-10_federated_XGBoost/video.md>`
 
 Part 5: Federated Learning Applications in Industries
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -193,8 +198,8 @@ This section demonstrates how NVIDIA FLARE is applied in real-world industry set
 
 .. tip::
 
-    `Chapter 11 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/11.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 11 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/video.md>`_
+    `Chapter 11 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/11.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/video.md>`
 
 
 **Chapter 12: Federated Learning in Financial Services**
@@ -203,8 +208,8 @@ This section demonstrates how NVIDIA FLARE is applied in real-world industry set
 
 .. tip::
 
-    `Chapter 12 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/12.0_introduction/introduction.ipynb>`_ ,
-    `Chapter 12 Videos <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/video.md>`_
+    `Chapter 12 Notebooks <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/12.0_introduction/introduction.ipynb>`_ |
+    :github_nvflare_link:`Archived videos (NVFlare 2.6) <examples/tutorials/self-paced-training/part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/video.md>`
 
 
 Getting Started

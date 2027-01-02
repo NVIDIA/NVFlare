@@ -114,13 +114,8 @@ class Stream(ABC):
 
 
 class StreamTaskSpec(ABC):
-    def cancel(self):
-        """Cancel the task
-
-        Returns:
-
-        """
-        pass
+    def cancel(self, *, notify: bool = True):
+        """Cancel the task, optionally notifying the receiver."""
 
 
 class StreamFuture:
@@ -166,11 +161,11 @@ class StreamFuture:
     def set_progress(self, progress: int):
         self.progress = progress
 
-    def cancel(self):
-        """Cancel the future if possible.
+    def cancel(self, *, notify: bool = True):
+        """Cancel an unfinished stream. Return False if it already finished.
 
-        Returns True if the future was cancelled, False otherwise. A future
-        cannot be cancelled if it is running or has already completed.
+        Set notify=False to stop local sends and retries without waiting for
+        an in-flight transport write or sending an error to the receiver.
         """
 
         with self.lock:
@@ -186,7 +181,10 @@ class StreamFuture:
         # holding the future's non-reentrant lock deadlocks in set_exception().
         try:
             if task_handle:
-                task_handle.cancel()
+                if notify:
+                    task_handle.cancel()
+                else:
+                    task_handle.cancel(notify=False)
         finally:
             self._invoke_callbacks()
         return True

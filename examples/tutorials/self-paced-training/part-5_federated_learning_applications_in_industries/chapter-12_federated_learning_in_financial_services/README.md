@@ -16,4 +16,4 @@ Follow these steps to see how one bank prepares its data. The last two steps cov
 - [Graph construction](12.1_end_to_end_federated_fraud_detection/notebooks/graph_construct.ipynb)
 - [GNN training and encoding](12.1_end_to_end_federated_fraud_detection/notebooks/gnn_train_encode.ipynb)
 
-[Recordings](video.md) · [Industry applications](../part-5_introduction.ipynb) · [Course guide](../../README.md)
+[Archived videos (NVFlare 2.6)](video.md) · [Industry applications](../part-5_introduction.ipynb) · [Course guide](../../README.md)

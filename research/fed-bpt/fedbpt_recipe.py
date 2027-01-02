@@ -18,6 +18,8 @@ import sys
 from contextlib import contextmanager
 from typing import Iterable, Optional
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.app_opt.tracking.tb.tb_receiver import TBAnalyticsReceiver
 from nvflare.client.config import ExchangeFormat, TransferType
 from nvflare.fuel.utils.constants import FrameworkType
@@ -164,6 +166,7 @@ class FedBPTRecipe(Recipe):
             )
             job.to_clients(runner, tasks=["train"])
         job.to_clients(RegisterDecomposer(), id="register_decomposer")
+        job.to_clients(ConvertToFedEvent(events_to_convert=[ANALYTIC_EVENT_TYPE]), id="event_to_fed")
         super().__init__(job)
 
     def export(

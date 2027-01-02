@@ -578,8 +578,6 @@ class TestInitializeAndFinalize:
             assert CellChannel.SERVER_COMMAND not in env.cell.decode_pass_through_channels
             for topic in PROTOCOL_TOPICS:
                 assert topic in env.cell.cbs, f"backend must register a handler for {topic}"
-            # LOG analytics go out federation-scoped (MetricRelay ex-process parity)
-            executor.set_analytics_fire_fed_event.assert_called_once_with(True)
             # process launched in its own group with the bootstrap path in its env
             process = env.harness.processes[0]
             assert process.kwargs["start_new_session"] is (os.name == "posix")
@@ -680,6 +678,7 @@ class TestInitializeAndFinalize:
             train_task_name="my_train",
             evaluate_task_name="my_eval",
             submit_model_task_name="my_submit",
+            auto_validate=True,
             memory_gc_rounds=3,
             cuda_empty_cache=True,
         )
@@ -704,6 +703,7 @@ class TestInitializeAndFinalize:
             assert exchange[ConfigKey.TRAIN_TASK_NAME] == "my_train"
             assert exchange[ConfigKey.EVAL_TASK_NAME] == "my_eval"
             assert exchange[ConfigKey.SUBMIT_MODEL_TASK_NAME] == "my_submit"
+            assert exchange[ConfigKey.AUTO_VALIDATE] is True
         finally:
             backend.finalize(FLContext())
 

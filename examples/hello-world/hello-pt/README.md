@@ -54,6 +54,11 @@ persisted model after the last aggregation, use the `SRV_FL_global_model.pt` res
 `cross_val_results.json`. A `best` model can also appear because training-round metrics score the global model received
 at the start of a round; the final aggregate is produced after the last such score. The final model can therefore
 outperform both the last reported training-round accuracy and the model selected earlier as `best` in this short run.
+With `--num_rounds 1`, training can save `FL_global_model.pt` without creating
+`best_FL_global_model.pt`: the first round evaluates the initial model, which the best-model selector skips.
+The post-training evaluation still scores the final aggregate, but does not automatically promote it to the
+training-time best checkpoint.
+
 The automated acceptance test requires initial global-model accuracy at or below 20%,
 at least 60% final accuracy on both sites, and at least a 40 percentage-point improvement over the initial global model.
 These thresholds are calibrated to the fixed model and data seeds with the three-round default. They verify that this

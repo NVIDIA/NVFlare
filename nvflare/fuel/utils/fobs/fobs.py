@@ -16,6 +16,7 @@ import inspect
 import logging
 import os
 import sys
+import threading
 from enum import Enum
 from os.path import dirname, join
 from typing import Any, BinaryIO, Dict, Type, TypeVar, Union
@@ -23,6 +24,7 @@ from typing import Any, BinaryIO, Dict, Type, TypeVar, Union
 import msgpack
 
 from nvflare.fuel.utils.class_loader import get_class_name, load_class
+from nvflare.fuel.utils.fobs import dots
 from nvflare.fuel.utils.fobs.builtin_decomposers import BUILTIN_DECOMPOSERS, BUILTIN_TYPES
 from nvflare.fuel.utils.fobs.datum import Datum, DatumManager, DatumType
 from nvflare.fuel.utils.fobs.decomposer import (
@@ -49,6 +51,7 @@ __all__ = [
     "add_type_name_whitelist",
 ]
 
+from nvflare.fuel.utils.import_utils import optional_import
 from nvflare.security.logging import secure_format_exception
 
 FOBS_TYPE = "__fobs_type__"
@@ -62,6 +65,8 @@ T = TypeVar("T")
 log = logging.getLogger(__name__)
 _decomposers: Dict[str, Decomposer] = {}
 _dot_handlers: Dict[int, Decomposer] = {}  # decomposers that handle Datum Object Types (DOT)
+_TENSOR_DOTS = (dots.TENSOR_BYTES, dots.TENSOR_FILE, dots.TENSOR_DOWNLOAD)
+_registry_lock = threading.RLock()
 _decomposers_registered = False
 # If this is enabled, FOBS will try to register generic decomposers automatically
 _enum_auto_registration = True
@@ -81,45 +86,46 @@ def register(decomposer: Union[Decomposer, Type[Decomposer]]) -> None:
     global _decomposers
     global _dot_handlers
 
-    if inspect.isclass(decomposer):
-        instance = decomposer()
-    else:
-        instance = decomposer
+    with _registry_lock:
+        if inspect.isclass(decomposer):
+            instance = decomposer()
+        else:
+            instance = decomposer
 
-    name = get_class_name(instance.supported_type())
-    if name in _decomposers:
-        return
+        name = get_class_name(instance.supported_type())
+        if name in _decomposers:
+            return
 
-    if not isinstance(instance, Decomposer):
-        log.error(f"Class {instance.__class__} is not a decomposer")
-        return
+        if not isinstance(instance, Decomposer):
+            log.error(f"Class {instance.__class__} is not a decomposer")
+            return
 
-    _decomposers[name] = instance
-    for alias_type in instance.supported_aliases() or []:
-        alias_name = get_class_name(alias_type)
-        existing = _decomposers.get(alias_name)
-        if existing is not None and existing is not instance:
-            log.error(f"Duplicate registration for type {alias_name}: {type(existing)} and {type(instance)}")
-            continue
-        _decomposers[alias_name] = instance
-
-    supported_dots = instance.supported_dots()
-    if supported_dots:
-        for d in supported_dots:
-            if not isinstance(d, int):
-                log.error(f"Bad DOT {d} - it must be a positive int but got {type(d)}")
+        _decomposers[name] = instance
+        for alias_type in instance.supported_aliases() or []:
+            alias_name = get_class_name(alias_type)
+            existing = _decomposers.get(alias_name)
+            if existing is not None and existing is not instance:
+                log.error(f"Duplicate registration for type {alias_name}: {type(existing)} and {type(instance)}")
                 continue
+            _decomposers[alias_name] = instance
 
-            if d <= 0:
-                log.error(f"Bad DOT {d} - it must be a positive int")
-                continue
+        supported_dots = instance.supported_dots()
+        if supported_dots:
+            for d in supported_dots:
+                if not isinstance(d, int):
+                    log.error(f"Bad DOT {d} - it must be a positive int but got {type(d)}")
+                    continue
 
-            h = _dot_handlers.get(d)
-            if h:
-                log.error(f"Duplicate registration for DOT {d}: {type(h)} and {type(instance)}")
-                continue
+                if d <= 0:
+                    log.error(f"Bad DOT {d} - it must be a positive int")
+                    continue
 
-            _dot_handlers[d] = instance
+                h = _dot_handlers.get(d)
+                if h:
+                    log.error(f"Duplicate registration for DOT {d}: {type(h)} and {type(instance)}")
+                    continue
+
+                _dot_handlers[d] = instance
 
 
 class Packer:
@@ -173,10 +179,8 @@ class Packer:
             return obj
 
         type_name = obj[FOBS_TYPE]
-        # Security boundary: types already present in _decomposers are implicitly trusted and
-        # bypass the whitelist and BUILTIN_DECOMPOSERS checks below. This is intentional — only
-        # explicitly registered decomposers are allowed, and registration is the trust grant.
-        # The whitelist only gates the first deserialization of a type (before it is registered).
+        # Registered types are trusted. Unregistered types remain subject to the built-in
+        # decomposer and type-name checks below, including the optional tensor decoder.
         if type_name not in _decomposers:
             registered = False
             decomposer_name = obj.get(FOBS_DECOMPOSER)
@@ -459,7 +463,15 @@ def deserialize_stream(stream: BinaryIO, manager: DatumManager = None, **kwargs)
 
 def get_dot_handler(dot: int):
     global _dot_handlers
-    return _dot_handlers.get(dot)
+    with _registry_lock:
+        handler = _dot_handlers.get(dot)
+        if handler is None and dot in _TENSOR_DOTS:
+            # A receiver can get tensors without declaring a tensor format. Load PyTorch only when that happens.
+            decomposer, ok = optional_import(module="nvflare.app_opt.pt.decomposers", name="TensorDecomposer")
+            if ok:
+                register(decomposer)
+                handler = _dot_handlers.get(dot)
+        return handler
 
 
 def reset():

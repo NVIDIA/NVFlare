@@ -51,6 +51,7 @@ def main():
         train_script=train_script,
         train_args=train_args,
         launch_external_process=True,  # DDP modes require external process launch
+        shutdown_timeout=30,  # Let rank 0 signal the other ranks and torchrun exit cleanly.
     )
     set_per_site_config(
         recipe,

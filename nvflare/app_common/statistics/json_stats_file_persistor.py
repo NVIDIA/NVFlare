@@ -13,6 +13,7 @@
 # limitations under the License.
 import json
 import os
+import re
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.fl_constant import FLContextKey
@@ -24,6 +25,8 @@ from nvflare.fuel.utils.class_loader import load_class
 
 OBJECT_ENCODER_PATH = "nvflare.app_common.utils.json_utils.ObjectEncoder"
 _BUILT_IN_JSON_ENCODER_PATHS = {"", OBJECT_ENCODER_PATH}
+# Match complete JSON strings first, including escapes, so only bare constants are captured.
+_STRING_OR_NONFINITE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|(-?Infinity|NaN)')
 
 
 class JsonStatsFileWriter(StatisticsWriter):
@@ -48,6 +51,9 @@ class JsonStatsFileWriter(StatisticsWriter):
 
         full_uri = self.get_output_path(fl_ctx)
         content = json.dumps(data, cls=self._get_json_encoder_class(fl_ctx))
+        # Re-parsing the encoder's finite number literals as floats can round or overflow them.
+        if "Infinity" in content or "NaN" in content:
+            content = _STRING_OR_NONFINITE.sub(lambda m: f'"{m[1]}"' if m[1] else m[0], content)
         self._validate_directory(full_uri)
 
         self.log_info(fl_ctx, f"trying to save data to {full_uri}")

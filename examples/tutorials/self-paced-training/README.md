@@ -3,9 +3,9 @@
 Welcome to the five-part course on Federated Learning with NVIDIA FLARE!  
 This course covers everything from the fundamentals to advanced applications, system deployment, privacy, security, and real-world industry use cases.
 
-> [Running Federated Learning Applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) and [Federated Learning System](part-2_federated_learning_system/README.md) use the NVFlare 2.10 Recipe API. The remaining lessons are being updated incrementally. Check each section’s setup instructions.
+> All five parts of this course have been updated for NVFlare 2.10. Follow each lesson’s setup instructions for its dependencies and hardware requirements.
 
-> Earlier videos show older workflows. Use the updated notebooks for commands and code. The [application video page](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) links to the matching archived material.
+> Follow the **NVFlare 2.10 notebooks** for setup, commands and code. Use the [archived videos (NVFlare 2.6)](#archived-videos) to review concepts.
 
 ---
 
@@ -23,7 +23,7 @@ This course covers everything from the fundamentals to advanced applications, sy
   Discover real-world use in healthcare, life sciences, and finance.
 - **Practical Skills:**  
   Transition from standard ML code to federated workflows; customize client/server logic, job structure, and configuration.
-- **Course materials** include more than 100 notebooks. The videos accompany the original 2.6 edition.
+- **Course materials** include more than 100 notebooks.
 
 > **Tip:**  
 > Follow each chapter's setup and prerequisites. Each revised hands-on application lesson has its own runnable code and variation beside the notebook. Follow the learning sequence, or open a section independently after completing its prerequisites.
@@ -75,7 +75,7 @@ This section provides a hands-on introduction to federated learning using NVIDIA
 
 ### [Security and Privacy](./part-3_security_and_privacy/part-3_introduction.ipynb)
 
-Use the [NVFlare 2.10 setup and lab guide](part-3_security_and_privacy/README.md) for these lessons. The recordings cover the earlier course.
+Use the [NVFlare 2.10 setup and lab guide](part-3_security_and_privacy/README.md) for these lessons.
 
 #### Privacy in Federated Learning [[Open notebooks](part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb)]
 - Follow an update through client filters and compare SVT accounting with DP-SGD.
@@ -87,7 +87,7 @@ Use the [NVFlare 2.10 setup and lab guide](part-3_security_and_privacy/README.md
 
 ### [Advanced Topics in Federated Learning](./part-4_advanced_federated_learning/part-4_introduction.ipynb)
 
-Explore training algorithms and language models, then build custom workflows and train federated XGBoost models. The [setup and lesson guide](./part-4_advanced_federated_learning/README.md) covers hardware, environments and the original course recordings.
+Explore training algorithms and language models, then build custom workflows and train federated XGBoost models. The [setup and lesson guide](./part-4_advanced_federated_learning/README.md) covers hardware, environments and the archived NVFlare 2.6 videos.
 
 #### What You'll Learn
 
@@ -114,31 +114,39 @@ This section demonstrates how NVIDIA FLARE is applied in real-world industry set
 
 #### What You'll Learn
 
-- How NVIDIA FLARE powers collaborative machine learning in healthcare and life sciences, including:
-  - Medical image analysis (e.g., cancer detection, radiology)
-  - Survival analysis (e.g., Kaplan-Meier)
-  - Genomics and multi-institutional research
-  - Drug discovery (if specifically covered)
-- Financial services applications, such as:
-  - Fraud detection
-  - Anomaly detection in transactions
- 
+- Healthcare and life sciences
+  - Medical image classification and segmentation with MONAI
+  - Drug discovery with BioNeMo and AMPLIFY
+  - Federated analytics for medical devices with Holoscan
+- Financial services
+  - Transaction feature enrichment across banks
+  - Fraud detection with XGBoost and optional GraphSAGE embeddings
 
 #### Federated Learning in Healthcare and Life Sciences [[Open notebooks](./part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/11.0_introduction/introduction.ipynb)]
 - Use cases for NVIDIA FLARE in medical research, diagnostics, and drug discovery
 - How to train robust, privacy-preserving models across hospitals and research centers
 
 #### Federated Learning in Financial Services [[Open notebooks](./part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/12.0_introduction/introduction.ipynb)]
-- Collaborative model training for fraud detection, credit risk, and regulatory compliance
+- Collaborative model training for fraud detection across banks
 
 ---
 
 ## Getting Started
 
 - Start with the [Running Federated Learning Applications guide](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) for the Recipe API and 2.10 environment setup.
-- Check each other section's migration status before using its notebooks with 2.10.
+- Use the setup guide for each part to choose the right Python environment.
 - Refer to the official [NVIDIA FLARE documentation](https://nvflare.readthedocs.io/) for deeper dives and troubleshooting.
 
 ---
+
+## Archived videos
+
+These recordings accompany the [original NVFlare 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). The examples and commands may differ from the NVFlare 2.10 notebooks.
+
+- [Running applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) · [Developing applications](part-1_federated_learning_introduction/chapter-2_develop_federated_learning_applications/video.md)
+- [Computing platform](part-2_federated_learning_system/chapter-3_federated_computing_platform/video.md) · [System deployment](part-2_federated_learning_system/chapter-4_setup_federated_system/video.md)
+- [Privacy](part-3_security_and_privacy/chapter-5_Privacy_In_Federated_Learning/video.md) · [Security](part-3_security_and_privacy/chapter-6_Security_in_federated_compute_system/video.md)
+- [Algorithms and workflows](part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/video.md) · [Language models](part-4_advanced_federated_learning/chapter-8_federated_LLM_training/video.md) · [Low-level APIs](part-4_advanced_federated_learning/chapter-9_flare_low_level_apis/video.md) · [XGBoost](part-4_advanced_federated_learning/chapter-10_federated_XGBoost/video.md)
+- [Healthcare and life sciences](part-5_federated_learning_applications_in_industries/chapter-11_federated_learning_in_healthcare_lifescience/video.md) · [Financial services](part-5_federated_learning_applications_in_industries/chapter-12_federated_learning_in_financial_services/video.md)
 
 Happy learning!

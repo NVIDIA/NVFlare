@@ -20,9 +20,10 @@ from nvflare.apis.controller_spec import Task
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
-from nvflare.app_common.abstract.statistics_spec import Histogram, StatisticConfig
+from nvflare.app_common.abstract.statistics_spec import StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.hierarchical_numeric_stats import get_global_stats
+from nvflare.app_common.statistics.statistics_config_utils import round_statistic
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.fuel.utils import fobs
 
@@ -34,7 +35,7 @@ class HierarchicalStatisticsController(StatisticsController):
         writer_id: str,
         wait_time_after_min_received: int = 1,
         result_wait_timeout: int = 10,
-        precision=4,
+        precision: int = StC.DEFAULT_PRECISION,
         min_clients: Optional[int] = None,
         enable_pre_run_task: bool = True,
         hierarchy_config: str = None,
@@ -49,7 +50,7 @@ class HierarchicalStatisticsController(StatisticsController):
             result_wait_timeout: numbers of seconds to wait until we received all results.
                Notice this is after the min_clients have arrived, and we wait for result process
                callback, this becomes important if the data size to be processed is large
-            precision:  number of precision digits
+            precision: decimal places for reported statistics
             min_clients: if specified, min number of clients we have to wait before process.
             hierarchy_config: Hierarchy specification file providing details about all the clients and their hierarchy.
 
@@ -274,36 +275,33 @@ class HierarchicalStatisticsController(StatisticsController):
         self.log_info(fl_ctx, f"task {self.task_name} statistics_flow for {statistic_task} flow end.")
 
     def _recursively_round_global_stats(self, global_stats):
-        """Apply given precision to the calculated global statistics.
+        """Round each feature's histograms together across datasets and hierarchy levels."""
 
-        Args:
-            global_stats: Global stats.
+        def statistics_levels(node):
+            if isinstance(node, list):
+                for item in node:
+                    yield from statistics_levels(item)
+            elif isinstance(node, dict):
+                for key, value in node.items():
+                    if key in (StC.GLOBAL, StC.LOCAL):
+                        yield value
+                    elif isinstance(value, list):
+                        yield from statistics_levels(value)
 
-        Returns:
-            A dict containing global stats with applied precision.
-        """
-        if isinstance(global_stats, dict):
-            for key, value in global_stats.items():
-                if key == StC.GLOBAL or key == StC.LOCAL:
-                    for key, metric in value.items():
-                        if key == StC.STATS_HISTOGRAM:
-                            for ds in metric:
-                                for name, val in metric[ds].items():
-                                    hist: Histogram = metric[ds][name]
-                                    buckets = StatisticsController._apply_histogram_precision(hist.bins, self.precision)
-                                    metric[ds][name] = buckets
+        histograms = {}
+        for level in statistics_levels(global_stats):
+            for statistic, datasets in level.items():
+                for features in datasets.values():
+                    for name, metric in features.items():
+                        if statistic == StC.STATS_HISTOGRAM:
+                            histograms.setdefault(name, []).append(features)
                         else:
-                            for ds in metric:
-                                for name, val in metric[ds].items():
-                                    metric[ds][name] = round(metric[ds][name], self.precision)
-                    continue
-                if isinstance(value, list):
-                    for item in value:
-                        self._recursively_round_global_stats(item)
-        elif isinstance(global_stats, list):
-            for item in global_stats:
-                self._recursively_round_global_stats(item)
+                            features[name] = round_statistic(metric, self.precision)
 
+        for name, levels in histograms.items():
+            rounded = self._round_histograms([level[name].bins for level in levels], self.precision)
+            for level, bins in zip(levels, rounded):
+                level[name] = bins
         return global_stats
 
     def _combine_all_statistics(self):

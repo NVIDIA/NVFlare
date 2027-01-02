@@ -307,17 +307,18 @@ class TestExecutionModeSelection:
 
     @pytest.mark.parametrize("mode", ["in_process", "external_process"])
     @pytest.mark.parametrize(
-        "framework,native_format",
+        "framework,native_format,server_format",
         [
-            (FrameworkType.PYTORCH, ExchangeFormat.PYTORCH),
-            (FrameworkType.TENSORFLOW, ExchangeFormat.KERAS_LAYER_WEIGHTS),
-            (FrameworkType.NUMPY, ExchangeFormat.NUMPY),
-            (FrameworkType.RAW, ExchangeFormat.RAW),
+            (FrameworkType.PYTORCH, ExchangeFormat.PYTORCH, ExchangeFormat.PYTORCH),
+            (FrameworkType.TENSORFLOW, ExchangeFormat.KERAS_LAYER_WEIGHTS, ExchangeFormat.NUMPY),
+            (FrameworkType.NUMPY, ExchangeFormat.NUMPY, ExchangeFormat.NUMPY),
+            (FrameworkType.RAW, ExchangeFormat.RAW, ExchangeFormat.NUMPY),
         ],
     )
     def test_recipe_declares_trainer_and_server_formats_without_conversion_filters(
-        self, mode, framework, native_format
+        self, mode, framework, native_format, server_format
     ):
+        from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
         from nvflare.job_config.api import FedJob
 
         with patch("os.path.isfile", return_value=True), patch("os.path.exists", return_value=True):
@@ -330,7 +331,14 @@ class TestExecutionModeSelection:
         app = job._deploy_map["site-1"].app_config
         executor = app.executors[0].executor
         assert executor._params_exchange_format == native_format
-        assert executor._server_expected_format == ExchangeFormat.NUMPY
+        assert executor._server_expected_format == server_format
+        # Job files that omit the server format resolve to the same default.
+        assert (
+            ClientAPIExecutor(
+                execution_mode="in_process", task_script_path="c.py", params_exchange_format=native_format
+            )._server_expected_format
+            == server_format
+        )
         assert app.task_data_filters == []
         assert app.task_result_filters == []
 
@@ -356,7 +364,7 @@ class TestExecutionModeSelection:
         assert executor._command == ["python3", "-u", "custom/client.py", "--update_type", "full"]
         assert executor._task_script_path is None
         assert executor._params_exchange_format == ExchangeFormat.PYTORCH
-        assert executor._server_expected_format == ExchangeFormat.NUMPY
+        assert executor._server_expected_format == ExchangeFormat.PYTORCH
         assert executor._params_transfer_type == TransferType.DIFF
         # Zero means do not wait for natural exit before process-group termination. It must
         # not be rewritten to None, which asks the backend to use its 30-second fallback.

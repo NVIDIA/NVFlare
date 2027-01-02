@@ -187,7 +187,7 @@ FOBS enforces two independent security checks during deserialization to prevent 
 Non-Builtin Decomposers Must Be Registered
 -------------------------------------------
 
-When the serialized data specifies a decomposer by name, FOBS checks whether it is a builtin decomposer (i.e., listed in ``BUILTIN_DECOMPOSERS``). Builtin decomposers — such as ``NumpyArrayDecomposer``, ``DXODecomposer``, ``EnumTypeDecomposer``, ``DataClassDecomposer``, and others shipped with FLARE — are always trusted without explicit registration. Any decomposer *not* in ``BUILTIN_DECOMPOSERS`` must be explicitly registered before deserialization, otherwise FOBS raises::
+When the serialized data specifies a decomposer by name, FOBS checks whether it is a builtin decomposer (i.e., listed in ``BUILTIN_DECOMPOSERS``). Builtin decomposers — such as ``NumpyArrayDecomposer``, ``TensorDecomposer`` (safetensors data), ``DXODecomposer``, ``EnumTypeDecomposer``, ``DataClassDecomposer``, and others shipped with FLARE — are always trusted without explicit registration. Any decomposer *not* in ``BUILTIN_DECOMPOSERS`` must be explicitly registered before deserialization, otherwise FOBS raises::
 
    ValueError: Decomposer <name> must be registered
 
