@@ -25,7 +25,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from nvflare.apis.client import Client
-from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
+from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus, TaskPropKey
 from nvflare.apis.dxo import DXO, DataKind, from_file
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode, TaskResultReceipt
@@ -1109,3 +1109,153 @@ def test_simulator_client_failure_survives_workflow_transition_and_delayed_activ
         wf.client_is_active("site-1", "queued task check", fl_ctx)
         wf._check_dead_clients()
         assert wf.get_client_disconnect_time("site-1") == disconnected
+
+
+@pytest.mark.parametrize("share_tensors", [None, False, 1])
+def test_broadcast_isolates_torch_tensor_mutation_by_default(share_tensors):
+    torch = pytest.importorskip("torch")
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+
+    weight = torch.tensor([1.0], dtype=torch.float32)
+    shared = DXO(data_kind=DataKind.WEIGHTS, data={"w": weight}).to_shareable()
+    props = None if share_tensors is None else {TaskPropKey.SHARE_BROADCAST_TENSORS: share_tensors}
+    task = Task("train", shared, props=props)
+    wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
+
+    _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
+    assert data1["DXO"]["data"]["w"].item() == 1.0
+    weight.add_(10)
+    _, _, data2 = wf.process_task_request(clients[1], fl_ctx)
+
+    assert data1["DXO"]["data"]["w"].item() == 1.0
+    assert data2["DXO"]["data"]["w"].item() == 1.0
+    assert data1["DXO"]["data"]["w"].data_ptr() != weight.data_ptr()
+    assert data2["DXO"]["data"]["w"].data_ptr() != weight.data_ptr()
+
+
+def test_broadcast_preserves_torch_tensor_storage_and_isolates_headers_and_containers():
+    torch = pytest.importorskip("torch")
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+
+    weight = torch.arange(16, dtype=torch.float32)
+    param = torch.nn.Parameter(torch.ones(8, dtype=torch.float32), requires_grad=True)
+    listed = torch.full((4,), 2.0, dtype=torch.float32)
+    tupled = torch.full((4,), 3.0, dtype=torch.float32)
+    shared = DXO(
+        data_kind=DataKind.WEIGHTS,
+        data={"w": weight, "p": param, "list": [listed], "tuple": (tupled,)},
+        meta={"tags": ["init"], "nested": {"k": 1}},
+    ).to_shareable()
+    shared.set_header("custom", "orig")
+    shared.add_cookie("c", "orig_cookie")
+
+    task = Task("train", shared, props={TaskPropKey.SHARE_BROADCAST_TENSORS: True})
+    wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
+
+    _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
+    task.data["DXO"]["meta"]["tags"].append("mutated_after_first_send")
+    task.data["DXO"]["meta"]["nested"]["k"] = 99
+    _, _, data2 = wf.process_task_request(clients[1], fl_ctx)
+
+    for data in (data1, data2):
+        assert data["DXO"]["data"]["w"].data_ptr() == weight.data_ptr()
+        assert data["DXO"]["data"]["p"].data_ptr() == param.data_ptr()
+        assert data["DXO"]["data"]["list"][0].data_ptr() == listed.data_ptr()
+        assert data["DXO"]["data"]["tuple"][0].data_ptr() == tupled.data_ptr()
+        assert data["DXO"]["data"]["w"] is weight
+        assert data["DXO"]["data"]["p"] is param
+
+    data1.set_header("custom", "client1")
+    data1.add_cookie("c", "cookie1")
+    data1["top_level"] = "only_client1"
+
+    assert data2.get_header("custom") == "orig"
+    assert data2.get_cookie("c") == "orig_cookie"
+    assert "top_level" not in data2
+    assert task.data.get_header("custom") == "orig"
+    assert task.data.get_cookie("c") == "orig_cookie"
+    assert "top_level" not in task.data
+
+    assert data1["DXO"]["meta"]["tags"] == ["init"]
+    assert data2["DXO"]["meta"]["tags"] == ["init"]
+    assert data1["DXO"]["meta"]["nested"]["k"] == 1
+    assert data2["DXO"]["meta"]["nested"]["k"] == 1
+    assert data1["DXO"]["data"] is not task.data["DXO"]["data"]
+    assert data1["DXO"]["data"]["list"] is not task.data["DXO"]["data"]["list"]
+
+
+def test_broadcast_handles_cyclic_containers_and_still_deepcopies_numpy():
+    np = pytest.importorskip("numpy")
+    torch = pytest.importorskip("torch")
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+
+    weight = torch.arange(8, dtype=torch.float32)
+    arr = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    cycle = {}
+    cycle["self"] = cycle
+    cycle["w"] = weight
+    data = Shareable({"cycle": cycle, "arr": arr})
+
+    task = Task("train", data, props={TaskPropKey.SHARE_BROADCAST_TENSORS: True})
+    wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
+
+    _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
+    arr[0] = 999.0
+    _, _, data2 = wf.process_task_request(clients[1], fl_ctx)
+
+    assert data1["cycle"]["self"] is data1["cycle"]
+    assert data1["cycle"]["w"] is weight
+    assert data2["cycle"]["w"].data_ptr() == weight.data_ptr()
+    assert data1["arr"][0] == 1.0
+    assert data2["arr"][0] == 1.0
+
+
+@pytest.mark.parametrize("stub_torch", [None, SimpleNamespace(Tensor=object())])
+def test_broadcast_fallback_without_real_torch_module(monkeypatch, stub_torch):
+    if stub_torch is None:
+        monkeypatch.delitem(sys.modules, "torch", raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "torch", stub_torch)
+
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+
+    data = Shareable({"nested": {"items": [1, 2]}})
+    task = Task("train", data, props={TaskPropKey.SHARE_BROADCAST_TENSORS: True})
+    wf.broadcast(task, fl_ctx, targets=clients, min_responses=2)
+
+    _, _, data1 = wf.process_task_request(clients[0], fl_ctx)
+    data["nested"]["items"].append(3)
+    _, _, data2 = wf.process_task_request(clients[1], fl_ctx)
+
+    if stub_torch is None:
+        assert "torch" not in sys.modules
+    assert data1["nested"] is not data["nested"]
+    assert data1["nested"]["items"] == [1, 2]
+    assert data2["nested"]["items"] == [1, 2]
+
+
+def test_deepcopy_broadcast_data_skips_scalars_in_cycle_guard():
+    pytest.importorskip("torch")
+    import tracemalloc
+
+    from nvflare.apis.impl.wf_comm_server import _deepcopy_broadcast_data
+
+    data = [float(i) for i in range(200_000)]
+    tracemalloc.start()
+    try:
+        copied = _deepcopy_broadcast_data(data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert copied == data
+    assert copied is not data
+    assert peak < 4 * 1024 * 1024

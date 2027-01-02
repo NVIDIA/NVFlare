@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import copy
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -58,6 +60,32 @@ _CLIENT_TASK_RESULT_IN_TIME = "___result_in_time"
 _SUBMISSION_CLAIM = "__submission_claim"
 _CLIENT_TASK_JOB_ID = "___job_id"
 _COMPLETED_CLIENT_TASK_CACHE_SIZE = 10000
+
+
+def _deepcopy_broadcast_data(data):
+    torch = sys.modules.get("torch")
+    tensor_type = getattr(torch, "Tensor", None)
+    if not isinstance(tensor_type, type):
+        return copy.deepcopy(data)
+
+    memo = {}
+    seen = set()
+
+    def _collect_tensors(obj):
+        if isinstance(obj, tensor_type):
+            memo[id(obj)] = obj
+            return
+        if not isinstance(obj, (dict, list, tuple, set, frozenset)):
+            return
+        obj_id = id(obj)
+        if obj_id in seen:
+            return
+        seen.add(obj_id)
+        for v in dict.values(obj) if isinstance(obj, dict) else obj:
+            _collect_tensors(v)
+
+    _collect_tensors(data)
+    return copy.deepcopy(data, memo)
 
 
 def _check_positive_int(name, value):
@@ -355,10 +383,11 @@ class WFCommServer(FLComponent, WFCommSpec):
             if not hasattr(task, "_broadcast_data"):
                 manager = task.props.get(_TASK_KEY_MANAGER)
                 if isinstance(manager, (BcastTaskManager, BcastForeverTaskManager)):
-                    import copy
-
                     try:
-                        task._broadcast_data = copy.deepcopy(task.data)
+                        if task.get_prop(TaskPropKey.SHARE_BROADCAST_TENSORS) is True:
+                            task._broadcast_data = _deepcopy_broadcast_data(task.data)
+                        else:
+                            task._broadcast_data = copy.deepcopy(task.data)
                     except Exception as e:
                         self.log_error(
                             fl_ctx,
@@ -933,6 +962,10 @@ class WFCommServer(FLComponent, WFCommSpec):
               first client whose callback runs before the snapshot is taken.
             - Modifications to task.data AFTER broadcast returns (e.g., in-place aggregation) do NOT
               affect clients - they receive the protected copy.
+            - Callers that guarantee ``torch.Tensor`` values remain immutable until the broadcast finishes may set
+              ``task.set_prop(TaskPropKey.SHARE_BROADCAST_TENSORS, True)`` to share tensor storage instead of cloning
+              it during the snapshot copy; in-place tensor mutations in ``task_data_filters`` or after ``broadcast()``
+              then affect both all clients and the caller's live tensors.
             - Per-client data customization in before_task_sent_cb is NOT supported: although the callback
               runs for every client, only modifications from the first client's callback are reflected in the
               shared snapshot, and all clients receive that same snapshot.
@@ -1015,6 +1048,10 @@ class WFCommServer(FLComponent, WFCommSpec):
             for all subsequent clients. As a result:
             - Modifications to task.data in before_task_sent_cb ARE captured in the copy (for first client only)
             - Modifications to task.data after the first client receives the task do NOT affect clients
+            - Callers that guarantee ``torch.Tensor`` values remain immutable until the broadcast finishes may set
+              ``task.set_prop(TaskPropKey.SHARE_BROADCAST_TENSORS, True)`` to share tensor storage instead of cloning
+              it; in-place tensor mutations in ``task_data_filters`` or after ``broadcast_forever()`` then affect
+              both all clients and the caller's live tensors.
             - Per-client data customization in before_task_sent_cb is NOT supported (all clients get same copy)
 
         Args:
